@@ -32,6 +32,10 @@ from robotics_bench.paths_config import (  # noqa: E402
     add_paths_file_argument,
     resolve_path_args,
 )
+from robotics_bench.provenance import (  # noqa: E402
+    egl_index as egl_device_index,
+    file_hash,
+)
 
 PI05_RESOURCE_ENV = {
     "sim_source": "ROBOTICS_SIM_SOURCE",
@@ -50,14 +54,6 @@ def read_object(path):
     if not isinstance(data, dict):
         raise ValueError(f"Expected a JSON object: {path}")
     return data
-
-
-def file_hash(path):
-    digest = hashlib.sha256()
-    with path.open("rb") as stream:
-        for block in iter(lambda: stream.read(8 * 1024 * 1024), b""):
-            digest.update(block)
-    return digest.hexdigest()
 
 
 def required_file(path):
@@ -437,21 +433,6 @@ def build_plan(args):
             for key, value in arguments.items()
         ],
     }
-
-
-def egl_device_index(selector):
-    if selector.isdigit():
-        return selector
-    listing = subprocess.check_output(
-        ["nvidia-smi", "--query-gpu=index,uuid", "--format=csv,noheader,nounits"],
-        text=True,
-        timeout=10,
-    )
-    for line in listing.splitlines():
-        index, uuid = (part.strip() for part in line.split(",", 1))
-        if uuid == selector:
-            return index
-    raise ValueError("Cannot resolve GPU UUID to an EGL device index")
 
 
 def execute(plan):

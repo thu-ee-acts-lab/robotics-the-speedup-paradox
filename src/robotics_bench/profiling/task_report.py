@@ -3,6 +3,8 @@
 import math
 from statistics import mean
 
+from robotics_bench.statistics import summarize_episodes
+
 
 def failure_budget_time(row, *, inference_ms, action_steps, action_time_ms):
     """Keep measured work; estimate only unexecuted requests/actions after failure."""
@@ -55,19 +57,33 @@ def summarize(runs):
                 if not math.isfinite(row[key]) or row[key] <= 0:
                     raise ValueError("Task durations must be finite and positive")
         successful = [r for r in rows if r["success"]]
+        step_summary = summarize_episodes(
+            [
+                {
+                    "task": f"{r.get('task')}#{idx}",
+                    "init_state_id": idx,
+                    "success": r["success"],
+                    "primitive_steps": r["primitive_steps"],
+                }
+                for idx, r in enumerate(rows)
+            ],
+            task_max_steps={
+                f"{r.get('task')}#{idx}": r["max_primitive_steps"]
+                for idx, r in enumerate(rows)
+            },
+        )["overall"]
         result = {
             "id": run["id"],
-            "episodes": len(rows),
-            "successes": len(successful),
-            "success_rate": len(successful) / len(rows),
+            "episodes": step_summary["episodes"],
+            "successes": step_summary["successes"],
+            "success_rate": step_summary["success_rate"],
             "inference_ms": run["inference_ms"],
-            "mean_control_steps_failure_budget": mean(
-                r["primitive_steps"] if r["success"] else r["max_primitive_steps"]
-                for r in rows
-            ),
-            "mean_control_steps_success": mean(r["primitive_steps"] for r in successful)
-            if successful
-            else None,
+            "mean_control_steps_failure_budget": step_summary["failure_penalized"][
+                "mean_control_steps"
+            ],
+            "mean_control_steps_success": step_summary["successful_episodes"][
+                "mean_control_steps"
+            ],
             "mean_task_success_paper_model_ms": mean(
                 r["paper_model_task_ms"] for r in successful
             )

@@ -1,18 +1,23 @@
 """Run one native Cosmos Policy / LIBERO environment at a time."""
 
-from contextlib import contextmanager, redirect_stderr, redirect_stdout
 from datetime import datetime, timezone
 import importlib.metadata
 import importlib.util
 import json
 import os
 from pathlib import Path
-import subprocess
 import sys
 import time
 import traceback
 
 ROOT = Path(__file__).resolve().parents[3]
+if str(ROOT / "src") not in sys.path:
+    sys.path.insert(0, str(ROOT / "src"))
+from robotics_bench.provenance import (  # noqa: E402
+    console_log,
+    egl_index,
+    write_json,
+)
 
 
 def load_file(path, name):
@@ -20,54 +25,6 @@ def load_file(path, name):
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
-
-
-def write_json(path, value):
-    temporary = path.with_name(path.name + ".tmp")
-    temporary.write_text(json.dumps(value, indent=2, allow_nan=False) + "\n")
-    temporary.replace(path)
-
-
-class _Tee:
-    def __init__(self, original, log):
-        self.original, self.log = original, log
-
-    def write(self, text):
-        self.log.write(text)
-        self.log.flush()
-        return self.original.write(text)
-
-    def flush(self):
-        self.log.flush()
-        self.original.flush()
-
-    def __getattr__(self, name):
-        return getattr(self.original, name)
-
-
-@contextmanager
-def console_log(path):
-    with path.open("x", encoding="utf-8", buffering=1) as log:
-        with (
-            redirect_stdout(_Tee(sys.stdout, log)),
-            redirect_stderr(_Tee(sys.stderr, log)),
-        ):
-            yield
-
-
-def egl_index(selector):
-    if selector.isdigit():
-        return selector
-    listing = subprocess.check_output(
-        ["nvidia-smi", "--query-gpu=index,uuid", "--format=csv,noheader,nounits"],
-        text=True,
-        timeout=10,
-    )
-    for line in listing.splitlines():
-        index, uuid = (part.strip() for part in line.split(",", 1))
-        if uuid == selector:
-            return index
-    raise ValueError("GPU UUID is not present in the NVIDIA device list")
 
 
 def allocate_episodes(tasks, count, selected_ids=None):
