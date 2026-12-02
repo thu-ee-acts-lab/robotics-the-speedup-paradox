@@ -10,7 +10,7 @@
 
 模型可以同步调用，也可以放在编译后的 rollout 中。“动作就绪”表示调用方已经能读取输出，因此设备 enqueue 和完成要分别记录。批量执行可先在设备数组中记录事件，再导出实际时钟域和发生时刻。
 
-adapter 提供 reset 行为，声明历史状态、cache、随机流和输出 buffer 生命周期。reset 的完成确认、跨任务 cache scope 和加载模式遵循 [后端状态协议](backend-state.md)。VLA 的 action horizon、实际执行动作数、denoise/refinement steps、cache chunk 数分别记录；原生 RL 按自身动作和状态定义字段，不编造不适用的去噪/chunk 参数。配置序列化为 resolved manifest；公开选项必须真正进入调用路径，新增元数据先遵循契约演进流程。
+adapter 提供 reset 行为，声明历史状态、cache、随机流和输出 buffer 生命周期。VLA 的 action horizon、实际执行动作数、denoise/refinement steps、cache chunk 数分别记录；原生 RL 按自身动作和状态定义字段，不编造不适用的去噪/chunk 参数。配置序列化为 resolved manifest；公开选项必须真正进入调用路径。
 
 建议先对齐固定输入的动作输出，再跑通单回合闭环，最后比较优化配置。配置、shape、错误路径和 trace 格式可在 CPU 上检查；模型计时和任务质量在对应 GPU 环境中评估。
 
@@ -40,7 +40,7 @@ backend 共用 capability、输入输出和计时约定；图、KV 格式与量�
 
 ## 仿真接入接口
 
-LIBERO、RoboCasa、RoboTwin、Kinetix、DOM 采用各自 adapter。公共接口定义实验语义；运行环境、批量/JIT 或独立进程方式按 [后端协议](simulator-backends.md) 保留，不要求统一逐步 Python 调用或底层状态格式。
+LIBERO、RoboCasa、RoboTwin、Kinetix、DOM 采用各自 adapter。公共接口定义实验语义；运行环境、批量/JIT 或独立进程方式按各后端原生特点保留，不要求统一逐步 Python 调用或底层状态格式。
 
 模型与环境按 case 匹配。静态控制循环与动态时钟/历史/过期动作协议分别实现；DOM 和 Kinetix 各有 runner。任务类型与同步/异步调度分别配置。
 

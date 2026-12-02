@@ -34,18 +34,17 @@ For stacked work, explicitly name the prerequisite branch/PR and use it as the b
 
 ## 3. 创建PR / Open a pull request
 
-使用 [.github/PULL_REQUEST_TEMPLATE.md](.github/PULL_REQUEST_TEMPLATE.md)，四部分均提供中英文：
+使用 [.github/PULL_REQUEST_TEMPLATE.md](.github/PULL_REQUEST_TEMPLATE.md)，正文用中文或英文均可（大型或发布 PR 再补双语），包含三部分：
 
 | 部分 / Section | 要说明的内容 / Content |
 | --- | --- |
-| 目的 / Purpose | 具体问题与改动后的行为 / Problem and resulting behavior |
-| 范围 / Changes | 关键文件、职责、case及依赖 / Key files, responsibilities, case and dependencies |
+| 背景与改动 / Context & Changes | 具体问题、关键改动、默认行为及依赖 / Problem, key changes, defaults and dependencies |
 | 验证 / Validation | 实际命令、结果、未验证范围 / Commands, observed results and unverified scope |
-| 影响与回退 / Impact and rollback | 兼容性、数值或协议影响，以及回退方式 / Compatibility, numerical or protocol impact and rollback |
+| 兼容性与回退 / Impact & Rollback | 兼容性勾选；有破坏性变更时说明影响与回退方式 / Compatibility check and rollback notes if breaking |
 
-每节提供中英文，小改动各一句即可。验收期间使用Draft，完成后请求review。正文保留改动事实、验证结果和证据位置。
+小改动每节一句话即可。验收期间使用Draft，完成后请求review。正文保留改动事实、验证结果和证据位置。
 
-Use the four bilingual sections and a bilingual PR title. Keep small changes concise. Open a draft while work is incomplete; report checks that were not run explicitly.
+Use the three concise sections (Chinese or English; bilingual only when needed) and a bilingual PR title. Open a draft while work is incomplete; report checks that were not run explicitly.
 
 可以使用GitHub网页，或在已登录的GitHub CLI中执行：
 
@@ -82,7 +81,6 @@ For behavior changes, run from the repository root:
 ```bash
 python -m ruff check tools tests benchmarks src
 python -m ruff format --check tools tests benchmarks src
-python tools/validate_contracts.py --examples
 python -m pytest -q
 python -m compileall -q tools benchmarks src
 ```

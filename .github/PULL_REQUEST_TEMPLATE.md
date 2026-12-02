@@ -1,29 +1,15 @@
-<!-- 每节中英文各一句起；按改动复杂度补充。 / Start with one sentence per language; expand as needed. -->
+<!-- 正文用中文或英文均可；仅对外发布或大型 PR 补双语。小改动每节一句话即可。 -->
+<!-- Write in Chinese or English; add bilingual text only for release or major PRs. -->
 
-- Scope / case: <!-- static/<case>, dynamic/<case>, or shared -->
-- Related Issue / prerequisite PR: <!-- Optional -->
-- Base branch: <!-- main or the prerequisite branch -->
+- Scope: <!-- static/<case> | dynamic/<case> | shared -->
+- Issue / Prerequisite PR: <!-- optional -->
 
-## 改动目的 / Purpose
+## 背景与改动 / Context & Changes
+<!-- 具体问题、关键改动、默认行为变化及依赖。 -->
 
-**中文：** <!-- 问题与改动后的行为 -->
+## 验证 / Validation
+<!-- 实际命令、结果及未验证范围；模型/性能/仿真改动注明 baseline、设备、精度与预算。 -->
 
-**English:** <!-- Problem and resulting behavior -->
-
-## 改动范围 / Changes
-
-**中文：** <!-- 模块、职责、默认值及依赖 -->
-
-**English:** <!-- Modules, behavior, defaults and dependencies -->
-
-## 验证结果 / Validation
-
-**中文：** <!-- 命令、结果和未运行项；性能附baseline/设备/输入/dtype/backend/质量/完整计时，仿真附初态/调度/预算/成功判据/验证范围 -->
-
-**English:** <!-- Commands, results and checks not run; performance: baseline/device/input/dtype/backend/quality/full-call timing; simulation: initial state/schedule/budget/success criteria/validation scope -->
-
-## 影响与回退 / Impact and Rollback
-
-**中文：** <!-- 兼容性、数值/协议影响及回退方法 -->
-
-**English:** <!-- Compatibility, numerical/protocol impact and rollback -->
+## 兼容性与回退 / Impact & Rollback
+- [ ] 无接口、协议或默认行为破坏（默认可通过 revert 回退）
+<!-- 若有破坏性变更或特殊回退步骤，在此补充说明。 -->

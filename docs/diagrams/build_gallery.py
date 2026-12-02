@@ -129,7 +129,7 @@ parts.extend(
         "本轮使用 Mermaid CLI 11.15.0、Noto Sans CJK SC 字体和 `render-config.json`。渲染依赖只用于文档导出，不加入模型/CPU 契约运行环境。\n",
         "```bash\n# 已安装 Mermaid CLI 的文档环境中，从本目录运行\nmmdc -i 01-architecture.mmd -o rendered/01-architecture.svg \\\n  -I fig-01-architecture -c render-config.json -b white -w 1800\n```\n",
         "其余图使用对应文件名与唯一 SVG ID。浏览器路径按自己的导出环境配置。更新全部 SVG 后运行 `python build_gallery.py`，重新生成 HTML、索引与来源 hash。图册是架构说明，不是模拟器状态可视化的实现。\n",
-        "对应规范：[架构](../architecture.md)、[仿真](../protocols/simulation.md)、[多模拟器后端](../protocols/simulator-backends.md)、[模型 adapter](../protocols/model-adapters.md)、[协作](../../CONTRIBUTING.md)。\n",
+        "对应规范：[架构](../architecture.md)、[仿真](../protocols/simulation.md)、[模型 adapter](../protocols/model-adapters.md)、[协作](../../CONTRIBUTING.md)。\n",
     ]
 )
 (root / "gallery.md").write_text("\n".join(parts))

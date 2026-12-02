@@ -75,7 +75,6 @@ python -m venv .venv
 source .venv/bin/activate
 python -m pip install -r requirements-dev.txt
 
-python tools/validate_contracts.py --examples
 python tools/compare_speedups.py --input examples/speedups/synthetic.json --markdown
 python tools/embodied/trajectory_metrics.py --input tools/embodied/examples/smooth.csv
 ```
@@ -117,10 +116,9 @@ robotics-the-speedup-paradox/
 │   │   ├── profiling/             # profile 数据处理与可视化支持
 │   │   └── statistics.py          # 回合统计与失败预算惩罚
 │   └── robotics_kernels/          # 独立 BF16、INT 算子及硬件后端
-├── tools/                         # 资源准备、契约校验、加速比与轨迹分析
-├── schemas/                       # 通用 manifest / trace 数据契约
+├── tools/                         # 资源准备、加速比与轨迹分析
 ├── examples/                      # 小型合成输入与使用示例
-├── tests/                         # CPU 行为、契约与边界检查
+├── tests/                         # CPU 行为与边界检查
 ├── docs/                          # 环境、架构与实验协议
 └── .github/                       # CPU CI、Issue 和 PR 模板
 ```
@@ -147,7 +145,7 @@ flowchart TB
 
 ## 指标与实验输出
 
-每次运行按入口保存配置与资源身份、逐回合记录、请求轨迹、日志和可选视频。静态入口与 KINETIX 的视频默认关闭，DOM 默认开启。产物字段与时间范围见各 case 的输出表及[产物协议](docs/protocols/artifacts.md)。
+每次运行按入口保存配置与资源身份、逐回合记录、请求轨迹、日志和可选视频。静态入口与 KINETIX 的视频默认关闭，DOM 默认开启。产物字段与时间范围见各 case 的输出表。
 
 | 指标 | 口径 |
 | --- | --- |

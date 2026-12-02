@@ -131,7 +131,7 @@ Cosmos 的 `paper_async` 在控制步 t 读取 t−n′ 时刻的图像和 propr
 
 `run.sh` 选定解释器，CLI 读取资源路径和实验参数。先用 `--dry-run` 检查配置，再执行实验；运行结束后查看 manifest、权重加载检查、逐回合结果和汇总。RoboCasa 还保存初始状态、XML 和观测 hash，可用 `--reference-run` 对照起点。
 
-[schemas](../schemas/README.md) 定义通用 manifest 和 trace 格式。各 case 的实际输出文件见[产物说明](protocols/artifacts.md)，统计工具按对应格式读取回合记录。
+各 case 按自身 manifest 与回合记录格式输出，统计工具按对应格式读取回合记录。
 
 路径与缓存设置见[环境指南](environment_setup.md)。日志、视频、权重和个人记录保存在忽略目录。
 

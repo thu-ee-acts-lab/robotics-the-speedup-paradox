@@ -1,6 +1,6 @@
 # 模拟器源码修改、版本与协作
 
-需要修改模拟器内部代码时，本页说明改动放在哪里、如何固定版本，以及怎样随主仓发布。KINETIX/Jax2D 已按 MIT 许可维护仓内副本，DOM 执行源码也在本仓；Isaac SDK 和资产独立安装。来源见各模块 PROVENANCE 及 [第三方记录](../../THIRD_PARTY_NOTICES.md)。下文 fork/submodule 目录是扩展设计，现有环境见 [后端指南](simulator-backends.md)。
+需要修改模拟器内部代码时，本页说明改动放在哪里、如何固定版本，以及怎样随主仓发布。KINETIX/Jax2D 已按 MIT 许可维护仓内副本，DOM 执行源码也在本仓；Isaac SDK 和资产独立安装。来源见各模块 PROVENANCE 及 [第三方记录](../../THIRD_PARTY_NOTICES.md)。下文 fork/submodule 目录是扩展设计。
 
 先检查公开 API 或 adapter 能否满足需求。确实需要持续修改内部源码且许可允许时，再维护 fork 并用 submodule 固定提交。SDK、引擎和资产按上游方式安装；调度、实验与展示代码留在主仓。
 

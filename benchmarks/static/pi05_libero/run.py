@@ -32,7 +32,6 @@ from robotics_bench.optimizations.entry import add_arguments, configuration, fro
 
 DEFAULT_CONFIG = Path(__file__).with_name("case.json")
 SUITES = {"libero_spatial", "libero_object", "libero_goal", "libero_10", "libero_90"}
-LADDERS = {"none", "fp16_to_w8a8", "fp16_to_w4a4", "w8a8_to_w4a4"}
 
 
 def read_object(path):
@@ -58,7 +57,7 @@ def required_file(path):
 
 def source_identity(root):
     files = {}
-    for directory in ("vlash", "benchmarks", "mini_qserve_gemm", "eval"):
+    for directory in ("vlash", "benchmarks", "eval"):
         for path in sorted((root / directory).rglob("*.py")):
             files[path.relative_to(root).as_posix()] = file_hash(path)
     identity = {"python_files_sha256": files}
@@ -129,16 +128,6 @@ def load_options(path, cli_options=None):
         raise ValueError(
             "This case requires images and state from the same observation"
         )
-    if options["quant_ladder"] not in LADDERS:
-        raise ValueError("Unsupported quant_ladder")
-    if options["quant_compute_dtype"] not in {"float16", "bfloat16", "float32"}:
-        raise ValueError("Unsupported quant_compute_dtype")
-    if options["quant_selected_profile"] is not None and not isinstance(
-        options["quant_selected_profile"], str
-    ):
-        raise ValueError("quant_selected_profile must be a string or null")
-    if options["quant_ladder"] != "none" and options["compile_model"]:
-        raise ValueError("Quantized smoke runs require compile_model=false")
     paper_contract(options)
     return options
 
@@ -182,8 +171,6 @@ def build_parser():
         "checkpoint",
         "tokenizer",
         "libero-config-dir",
-        "quant-source",
-        "kernel-source",
     ):
         env_name = "ROBOTICS_" + name.upper().replace("-", "_")
         value = os.environ.get(env_name)
@@ -192,7 +179,7 @@ def build_parser():
             f"--{name}",
             type=Path,
             default=default,
-            required=default is None and name not in {"quant-source", "kernel-source"},
+            required=default is None,
             help=f"Path; defaults to ${env_name} when set",
         )
     parser.add_argument(
@@ -207,7 +194,6 @@ def build_parser():
         help="Optional JSON preset; ordinary experiments can use flags only",
     )
     parser.add_argument("--gpu", help="One physical GPU index or full GPU UUID")
-    parser.add_argument("--quant-profile", type=Path)
     experiment = parser.add_argument_group("experiment options (override JSON)")
     experiment.add_argument(
         "--suite", choices=sorted(SUITES), default=argparse.SUPPRESS
@@ -264,37 +250,6 @@ def build_parser():
         default=argparse.SUPPRESS,
         help="Playback FPS (default 30); does not change simulator control timing",
     )
-    quant = parser.add_argument_group("quantization")
-    selection = quant.add_mutually_exclusive_group()
-    selection.add_argument(
-        "--quant",
-        choices=("none",),
-        help="Disable quantization; no built-in quantized model preset is available",
-    )
-    selection.add_argument(
-        "--quant-ladder",
-        choices=sorted(LADDERS),
-        default=argparse.SUPPRESS,
-        help="Advanced: use with an explicit profile",
-    )
-    quant.add_argument("--quant-selected-profile", default=argparse.SUPPRESS)
-    quant.add_argument(
-        "--quant-compute-dtype",
-        choices=("float16", "bfloat16", "float32"),
-        default=argparse.SUPPRESS,
-    )
-    for name in (
-        "quantize-vlm-text",
-        "quantize-vision-tower",
-        "quantize-diffusion-head",
-        "quantize-suffix-head",
-        "quantize-mm-projector",
-    ):
-        quant.add_argument(
-            f"--{name}",
-            action=argparse.BooleanOptionalAction,
-            default=argparse.SUPPRESS,
-        )
     timing = parser.add_argument_group("optional paper timing estimate")
     for name in ("paper-action-time-ms", "paper-inference-time-ms"):
         timing.add_argument(f"--{name}", type=float, default=argparse.SUPPRESS)
@@ -313,21 +268,11 @@ def build_plan(args):
     cli_options = {
         name: value for name, value in vars(args).items() if name in case_fields
     }
-    quant_profile = args.quant_profile
-    if args.quant is not None:
-        if "quant_selected_profile" in cli_options or quant_profile is not None:
-            raise ValueError(
-                "--quant none cannot be combined with custom profile flags; "
-                "use --quant-ladder for a custom profile"
-            )
-        cli_options.update(quant_ladder="none", quant_selected_profile=None)
     options = load_options(args.config, cli_options)
-    if (optimization.enabled or optimization.precision != "bf16") and (
-        options["compile_model"] or options["quant_ladder"] != "none"
-    ):
-        raise ValueError(
-            "Owned optimizations require compile_model=false and no external quantization ladder"
-        )
+    if (optimization.enabled or optimization.precision != "bf16") and options[
+        "compile_model"
+    ]:
+        raise ValueError("Owned optimizations require compile_model=false")
     record_all = options["video_episodes_per_task"] == "all"
     video_limit = (
         options["episodes"] if record_all else options["video_episodes_per_task"]
@@ -410,7 +355,7 @@ def build_plan(args):
         "eval.n_episodes": options["episodes"],
         "eval.batch_size": options["batch_size"],
         "eval.runtime_stack": "lerobot",
-        "eval.quant_ladder": options["quant_ladder"],
+        "eval.quant_ladder": "none",
         "eval.async_delay": options["overlap_actions"],
         "eval.action_quant": 1,
         "eval.delay_state_with_observation": True,
@@ -422,75 +367,6 @@ def build_plan(args):
         "seed": options["seed"],
         "num_gpus": 1,
     }
-    profile_identity = None
-    if options["quant_ladder"] != "none":
-        if not all(
-            (
-                args.quant_source,
-                args.kernel_source,
-                quant_profile,
-                options["quant_selected_profile"],
-            )
-        ):
-            raise ValueError(
-                "Quantization requires --quant-source, --kernel-source, --quant-profile and quant_selected_profile"
-            )
-        quant_source = args.quant_source.expanduser().resolve()
-        kernel_source = args.kernel_source.expanduser().resolve()
-        profile = required_file(quant_profile.expanduser().resolve())
-        required_file(quant_source / "vlash/quantization/runtime_apply.py")
-        required_file(kernel_source / "eval/quant_linear.py")
-        profiles = read_object(profile).get("profiles", [])
-        if not isinstance(profiles, list) or not all(
-            isinstance(p, dict) for p in profiles
-        ):
-            raise ValueError("quant profile must contain a profiles list of objects")
-        selected = [
-            p for p in profiles if p.get("name") == options["quant_selected_profile"]
-        ]
-        if len(selected) != 1:
-            raise ValueError("Selected quant profile name must occur exactly once")
-        names_key = (
-            "w8_short_names"
-            if options["quant_ladder"] == "fp16_to_w8a8"
-            else "w4_short_names"
-        )
-        names = selected[0].get(names_key)
-        if (
-            not isinstance(names, list)
-            or not names
-            or not all(isinstance(name, str) and name.strip() for name in names)
-        ):
-            raise ValueError(
-                f"Selected quant profile requires a nonempty list[str] in {names_key}"
-            )
-        if len(set(names)) != len(names):
-            raise ValueError("Selected quant profile contains duplicate target names")
-        sources["quant"] = {
-            "path": str(quant_source),
-            "identity": source_identity(quant_source),
-        }
-        sources["kernel"] = {
-            "path": str(kernel_source),
-            "identity": source_identity(kernel_source),
-        }
-        profile_identity = file_hash(profile)
-        arguments.update(
-            {
-                "eval.quant_source_root": str(quant_source),
-                "eval.quant_profiles_file": str(profile),
-                "eval.quant_selected_profile": options["quant_selected_profile"],
-                "eval.quant_skip_calibration": True,
-                "eval.quant_compute_dtype": options["quant_compute_dtype"],
-            }
-        )
-        arguments.update(
-            {
-                f"eval.{key}": options[key]
-                for key in options
-                if key.startswith("quantize_")
-            }
-        )
     identity = {
         "entrypoint_sha256": {
             name: file_hash(Path(__file__).with_name(name))
@@ -520,7 +396,6 @@ def build_plan(args):
             p.name: file_hash(p) for p in sorted(tokenizer.iterdir()) if p.is_file()
         },
         "libero_config": file_hash(config_file),
-        "quant_profile": profile_identity,
     }
     identity["model_runtime"] = args.model_runtime
     identity["optimizations"] = optimization.to_dict()
@@ -578,27 +453,6 @@ def egl_device_index(selector):
     raise ValueError("Cannot resolve GPU UUID to an EGL device index")
 
 
-def audit_quantized_modules(models, ladder):
-    """Record installed wrapper markers; this is not CUDA-kernel verification."""
-    if len(models) != 1:
-        raise RuntimeError("Trial must load exactly one audited policy")
-    modules = {
-        name: getattr(module, "_vlash_qserve_scheme")
-        for name, module in models[0].named_modules()
-        if getattr(module, "_vlash_qserve_scheme", None) in {"w8a8", "w4a4"}
-    }
-    if ladder == "none":
-        if modules:
-            raise RuntimeError("Unquantized baseline contains quantized module markers")
-        return modules
-    expected = "w8a8" if ladder == "fp16_to_w8a8" else "w4a4"
-    if expected not in modules.values():
-        raise RuntimeError(
-            f"Requested {expected}, but no corresponding quantized wrappers were installed"
-        )
-    return modules
-
-
 def execute(plan):
     # Load our own standard-library guard before exposing external imports.
     from load_guard import checkpoint_load_guard
@@ -637,8 +491,6 @@ def execute(plan):
                 "VLASH_MAX_EPISODES_RENDERED": "0",
             }
         )
-        if "kernel" in plan["sources"]:
-            os.environ["VLASH_QSERVE_ROOT"] = plan["sources"]["kernel"]["path"]
         sys.path.insert(0, plan["sources"]["sim"]["path"])
         os.chdir(output)
         if plan["model_runtime"] == "owned":
@@ -680,9 +532,7 @@ def execute(plan):
         )
         with (
             factory_context as optimization_reports,
-            checkpoint_load_guard(
-                PI05Policy, output / "checkpoint-load.json"
-            ) as loaded_models,
+            checkpoint_load_guard(PI05Policy, output / "checkpoint-load.json"),
         ):
             with evaluation_audit(
                 evaluator,
@@ -710,9 +560,7 @@ def execute(plan):
                         "Requested owned quantization installed no modules"
                     )
             else:
-                manifest["quantized_modules"] = audit_quantized_modules(
-                    loaded_models, plan["identity"]["case"]["quant_ladder"]
-                )
+                manifest["quantized_modules"] = []
         manifest["optimization_reports"] = optimization_reports
         manifest["runtime"]["policy_class"] = (
             PI05Policy.__module__ + "." + PI05Policy.__name__

@@ -1,7 +1,6 @@
 """CPU-only checks for the external-checkout LIBERO trial entry."""
 
 import json
-import importlib.util
 import os
 from pathlib import Path
 import subprocess
@@ -256,8 +255,6 @@ def test_cli_runs_paper_async_without_a_case_file(inputs):
         "4",
         "--num-inference-steps",
         "6",
-        "--quant",
-        "none",
         "--dry-run",
     )
     assert result.returncode == 0, result.stderr
@@ -282,22 +279,12 @@ def test_cli_overrides_json_and_legacy_delay(inputs):
     assert "async_delay" not in options
 
 
-def test_cli_can_explicitly_turn_off_json_compile_and_quantization(inputs):
-    inputs["config"].write_text(
-        json.dumps(
-            {
-                "compile_model": True,
-                "quant_ladder": "fp16_to_w8a8",
-                "quant_selected_profile": "old-profile",
-            }
-        )
-    )
-    result = invoke(inputs, "--no-compile-model", "--quant", "none", "--dry-run")
+def test_cli_can_explicitly_turn_off_json_compile(inputs):
+    inputs["config"].write_text(json.dumps({"compile_model": True}))
+    result = invoke(inputs, "--no-compile-model", "--dry-run")
     assert result.returncode == 0, result.stderr
     options = json.loads(result.stdout)["identity"]["case"]
     assert options["compile_model"] is False
-    assert options["quant_ladder"] == "none"
-    assert options["quant_selected_profile"] is None
 
 
 @pytest.mark.parametrize(
@@ -306,7 +293,6 @@ def test_cli_can_explicitly_turn_off_json_compile_and_quantization(inputs):
         ("--overlap-actions", "6"),
         ("--episodes", "0"),
         ("--batch-size", "2"),
-        ("--quant", "w8a8"),
         ("--paper-inference-time-ms", "100"),
     ],
 )
@@ -331,13 +317,6 @@ def test_environment_paths_work_and_explicit_path_wins(inputs, monkeypatch):
     assert not inputs["output_dir"].exists()
 
 
-def test_removed_quant_preset_is_rejected_by_cli(inputs):
-    result = invoke(inputs, "--quant", "w8a8-single-layer", "--dry-run")
-    assert result.returncode != 0
-    assert "invalid choice" in result.stderr
-    assert not inputs["output_dir"].exists()
-
-
 def test_cli_rejects_sync_with_positive_overlap(inputs):
     result = invoke(inputs, "--schedule", "sync", "--overlap-actions", "2", "--dry-run")
     assert result.returncode != 0
@@ -353,19 +332,6 @@ def test_cli_can_restore_sync_after_legacy_async_json(inputs):
     plan = json.loads(result.stdout)
     assert plan["schedule"] == "sync"
     assert "--eval.async_delay=0" in plan["upstream_arguments"]
-
-
-def test_quant_none_rejects_an_ambiguous_profile_override(inputs):
-    result = invoke(
-        inputs,
-        "--quant",
-        "none",
-        "--quant-selected-profile",
-        "custom",
-        "--dry-run",
-    )
-    assert result.returncode != 0
-    assert "profile" in result.stderr.lower()
 
 
 def test_cli_profile_values_feed_the_shared_paper_model(inputs):
@@ -385,13 +351,6 @@ def test_cli_profile_values_feed_the_shared_paper_model(inputs):
     plan = json.loads(result.stdout)
     assert plan["schedule"] == "paper_async"
     assert plan["paper_async"]["timing"]["cycle_time_ms"] == 160
-
-
-def test_quantization_requires_explicit_dependencies(inputs):
-    inputs["config"].write_text(json.dumps({"quant_ladder": "fp16_to_w8a8"}))
-    result = invoke(inputs, "--dry-run")
-    assert result.returncode != 0
-    assert "quant" in result.stderr.lower()
 
 
 def test_missing_processor_state_fails_preflight(inputs):
@@ -441,73 +400,6 @@ def test_importing_entry_as_spawn_child_does_not_run_it(inputs):
     )
     assert result.returncode == 0, result.stderr
     assert not result.stdout
-
-
-@pytest.mark.parametrize(
-    "profiles",
-    [
-        [{"name": "one", "w4_short_names": ["TXT.B00.mlp.down"]}],
-        [{"name": "one", "w8_short_names": "TXT.B00.mlp.down"}],
-        [{"name": "one", "w8_short_names": []}],
-        [{"name": "one", "w8_short_names": [3]}],
-        [{"name": "one", "w8_short_names": ["TXT.B00.mlp.down"]}] * 2,
-    ],
-)
-def test_quant_profile_must_match_the_requested_ladder(inputs, profiles):
-    root = inputs["config"].parent
-    quant_source = root / "quant"
-    (quant_source / "vlash/quantization").mkdir(parents=True)
-    (quant_source / "vlash/quantization/runtime_apply.py").write_text("# fixture\n")
-    kernel_source = root / "kernel"
-    (kernel_source / "eval").mkdir(parents=True)
-    (kernel_source / "eval/quant_linear.py").write_text("# fixture\n")
-    profile = root / "quant.json"
-    profile.write_text(json.dumps({"profiles": profiles}))
-    inputs.update(
-        quant_source=quant_source, kernel_source=kernel_source, quant_profile=profile
-    )
-    inputs["config"].write_text(
-        json.dumps({"quant_ladder": "fp16_to_w8a8", "quant_selected_profile": "one"})
-    )
-    result = invoke(inputs, "--dry-run")
-    assert result.returncode != 0
-    assert "profile" in result.stderr.lower()
-
-
-def test_quantized_run_cannot_accept_zero_matching_wrappers():
-    spec = importlib.util.spec_from_file_location("pi05_trial_entry_audit", ENTRY)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-
-    class Model:
-        def named_modules(self):
-            return [("linear", object())]
-
-    assert hasattr(module, "audit_quantized_modules"), (
-        "Runtime quantization audit is missing"
-    )
-    with pytest.raises(RuntimeError, match="w8a8"):
-        module.audit_quantized_modules([Model()], "fp16_to_w8a8")
-
-
-def test_quantization_audit_records_wrapper_paths():
-    spec = importlib.util.spec_from_file_location("pi05_trial_entry_positive", ENTRY)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-
-    class Quant:
-        _vlash_qserve_scheme = "w4a4"
-
-    class Model:
-        def named_modules(self):
-            return [("linear", Quant())]
-
-    assert hasattr(module, "audit_quantized_modules"), (
-        "Runtime quantization audit is missing"
-    )
-    assert module.audit_quantized_modules([Model()], "fp16_to_w4a4") == {
-        "linear": "w4a4"
-    }
 
 
 def test_owned_runtime_optimization_flags_are_explicit_in_plan(inputs):

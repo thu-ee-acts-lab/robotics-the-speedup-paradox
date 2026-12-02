@@ -33,8 +33,6 @@ jobs:
         run: |
           python -m ruff check tools tests benchmarks src
           python -m ruff format --check tools tests benchmarks src
-      - name: Validate synthetic contract examples
-        run: python tools/validate_contracts.py --examples
       - name: Run CPU tests
         run: python -m pytest -q
       - name: Check Python syntax
