@@ -1,20 +1,15 @@
 """Attention alternatives preserve the owned dense-attention contract."""
 
-import importlib
-from pathlib import Path
 from types import SimpleNamespace
 import sys
 
 import pytest
 
+from robotics_bench.optimizations import cosmos_attention as _cosmos_attention
+
 
 def api():
-    path = (
-        Path(__file__).parents[1]
-        / "src/robotics_bench/optimizations/cosmos_attention.py"
-    )
-    assert path.exists(), "Explicit Cosmos attention backends are missing"
-    return importlib.import_module("robotics_bench.optimizations.cosmos_attention")
+    return _cosmos_attention
 
 
 def original_attention(*args, **kwargs):

@@ -1,16 +1,14 @@
 """CPU contracts for explicit optimization switches and comparison evidence."""
 
-import importlib
 import math
-from pathlib import Path
 
 import pytest
 
+from robotics_bench.optimizations import config as _config
+
 
 def api():
-    path = Path(__file__).parents[1] / "src/robotics_bench/optimizations/config.py"
-    assert path.exists(), "Optimization configuration is not implemented"
-    return importlib.import_module("robotics_bench.optimizations.config")
+    return _config
 
 
 def test_defaults_preserve_original_path():

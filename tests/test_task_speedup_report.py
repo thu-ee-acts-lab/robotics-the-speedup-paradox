@@ -1,15 +1,12 @@
 """Task ratios use observed matched pilots and keep modeled time explicit."""
 
-import importlib
-from pathlib import Path
 import pytest
+
+from robotics_bench.profiling import task_report as _task_report
 
 
 def api():
-    assert (
-        Path(__file__).parents[1] / "src/robotics_bench/profiling/task_report.py"
-    ).exists(), "Task comparison is missing"
-    return importlib.import_module("robotics_bench.profiling.task_report")
+    return _task_report
 
 
 def row(success, steps, model_ms, host_s):

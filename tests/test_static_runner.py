@@ -1,12 +1,13 @@
 """CPU-only static rollout tests with independent action and observation traces."""
 
 from copy import deepcopy
-import importlib.util
 from pathlib import Path
 import subprocess
 import sys
 
 import pytest
+
+from robotics_bench.protocols import static_runner as _static_runner
 
 SOURCE = (
     Path(__file__).resolve().parents[1]
@@ -15,11 +16,7 @@ SOURCE = (
 
 
 def api():
-    assert SOURCE.is_file(), "static_runner.py is not implemented"
-    spec = importlib.util.spec_from_file_location("tested_static_runner", SOURCE)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
+    return _static_runner
 
 
 class FakeSimulator:

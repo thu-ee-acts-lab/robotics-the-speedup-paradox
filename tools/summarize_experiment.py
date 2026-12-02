@@ -3,26 +3,15 @@
 import argparse
 import csv
 import html
-import importlib.util
 import io
 import json
 from pathlib import Path
 import sys
 
-
-def _statistics_module():
-    # The runtime loads this utility by file, without trusting an external
-    # model checkout's sys.path to resolve the statistics implementation.
-    spec = importlib.util.spec_from_file_location(
-        "_robotics_episode_statistics",
-        Path(__file__).with_name("episode_statistics.py"),
-    )
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
-
-
-summarize_episodes = _statistics_module().summarize_episodes
+_SRC = str(Path(__file__).resolve().parents[1] / "src")
+if _SRC not in sys.path:
+    sys.path.insert(0, _SRC)
+from robotics_bench.statistics import summarize_episodes  # noqa: E402
 
 
 def read_object(path):

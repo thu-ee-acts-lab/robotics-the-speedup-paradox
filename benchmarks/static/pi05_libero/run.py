@@ -28,6 +28,10 @@ _REPOSITORY = Path(__file__).resolve().parents[3]
 if str(_REPOSITORY / "src") not in sys.path:
     sys.path.insert(0, str(_REPOSITORY / "src"))
 from robotics_bench.optimizations.entry import add_arguments, configuration, from_dict  # noqa: E402
+from robotics_bench.provenance import (  # noqa: E402
+    egl_index as egl_device_index,
+    file_hash,
+)
 
 
 DEFAULT_CONFIG = Path(__file__).with_name("case.json")
@@ -39,14 +43,6 @@ def read_object(path):
     if not isinstance(data, dict):
         raise ValueError(f"Expected a JSON object: {path}")
     return data
-
-
-def file_hash(path):
-    digest = hashlib.sha256()
-    with path.open("rb") as stream:
-        for block in iter(lambda: stream.read(8 * 1024 * 1024), b""):
-            digest.update(block)
-    return digest.hexdigest()
 
 
 def required_file(path):
@@ -436,21 +432,6 @@ def build_plan(args):
             for key, value in arguments.items()
         ],
     }
-
-
-def egl_device_index(selector):
-    if selector.isdigit():
-        return selector
-    listing = subprocess.check_output(
-        ["nvidia-smi", "--query-gpu=index,uuid", "--format=csv,noheader,nounits"],
-        text=True,
-        timeout=10,
-    )
-    for line in listing.splitlines():
-        index, uuid = (part.strip() for part in line.split(",", 1))
-        if uuid == selector:
-            return index
-    raise ValueError("Cannot resolve GPU UUID to an EGL device index")
 
 
 def execute(plan):
