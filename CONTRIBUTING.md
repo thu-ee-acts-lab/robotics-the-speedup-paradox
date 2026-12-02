@@ -80,4 +80,4 @@ python -m compileall -q tools benchmarks src
 
 Git 只保留源码、必要配置、测试、稳定文档和小型合成样例；checkpoint、数据集、缓存、视频、日志、profile、个人笔记和临时 PR 正文留在被忽略的本地目录。公开文档不得引用本机家目录或未跟踪文件。
 
-修改模拟器内部代码时，在独立 fork 提交最小改动并记录来源与许可，主仓 PR 固定可获取版本并说明跨仓依赖（见 [模拟器依赖协议](docs/protocols/simulator-dependencies.md) 与 [第三方来源](THIRD_PARTY_NOTICES.md)）。本项目自有许可证尚待确定，不将第三方许可证自动套用到整仓。
+修改模拟器内部代码时，在独立 fork 提交最小改动并记录来源与许可，主仓 PR 固定可获取版本并说明跨仓依赖（见 [模拟器依赖协议](docs/protocols/simulator-dependencies.md) 与 [第三方来源](THIRD_PARTY_NOTICES.md)）。本项目自有代码采用 [MIT 许可证](LICENSE)，第三方源码与资产保留各自许可。

@@ -2,6 +2,7 @@
 
 [![arXiv](https://img.shields.io/badge/arXiv-2606.28529-b31b1b.svg)](https://arxiv.org/abs/2606.28529)
 [![CPU CI](https://github.com/thu-ee-acts-lab/robotics-the-speedup-paradox/actions/workflows/cpu.yml/badge.svg?branch=main)](https://github.com/thu-ee-acts-lab/robotics-the-speedup-paradox/actions/workflows/cpu.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 
 [English](README.md) | **中文**
 
@@ -85,11 +86,14 @@ python tools/embodied/trajectory_metrics.py --input tools/embodied/examples/smoo
 
 每个 case 通过 `.local/<case>.env`（从对应 `paths.env.example` 复制并填写本机路径）绑定独立 Python/模拟器环境与资源。首次运行建议先加 `--dry-run` 做无 GPU 预检，通过后去掉 `--dry-run` 并指定 `--gpu <id>`。完整容器构建与资产安装见 [环境配置](docs/environment_setup.md)。
 
-| 核心实验 | 运行栈与资源准备 | 环境模板 |
-| --- | --- | --- |
-| **Cosmos＋LIBERO / RoboCasa**（静态异步 + 量化） | 上游 Cosmos 容器 + LIBERO 或 RoboCasa fork；用 `python tools/prepare_resources.py --case cosmos_libero`（或 `cosmos_robocasa`）准备权重与统计量 | `benchmarks/static/cosmos_libero/paths.env.example` → `.local/cosmos-libero.env`（或 `cosmos_robocasa/paths.env.example`） |
-| **π0.5＋LIBERO**（静态异步） | LeRobot / VLASH evaluator 环境 + LIBERO 资产；`python tools/prepare_resources.py --case pi05_libero` | `benchmarks/static/pi05_libero/paths.env.example` → `.local/pi05-libero.env` |
-| **KINETIX**（动态质量–延迟 & §4.5 预测器） | **零外部仿真依赖**（JAX/Flax 模型、KINETIX 与 Jax2D 源码均在 `src/robotics_bench/kinetix/` 维护）；仅需安装 JAX GPU 栈并准备 RTC checkpoint | `benchmarks/dynamic/kinetix/paths.env.example` → `.local/kinetix.env` |
+| 核心实验 | 运行栈与依赖 | 资源准备与环境模板 | 启动入口 |
+| --- | --- | --- | --- |
+| **Cosmos＋LIBERO**（静态异步 + 量化） | 上游 Cosmos 容器 + LIBERO（`robosuite`/MuJoCo） | `python tools/prepare_resources.py --case cosmos_libero`；`benchmarks/static/cosmos_libero/paths.env.example` → `.local/cosmos-libero.env` | `benchmarks/static/cosmos_libero/run.sh` |
+| **Cosmos＋RoboCasa**（静态异步 + 量化，三相机 `H=32`） | 上游 Cosmos 容器 + RoboCasa fork（`robosuite 1.5.1`） | `python tools/prepare_resources.py --case cosmos_robocasa` + 厨房资产；`benchmarks/static/cosmos_robocasa/paths.env.example` → `.local/cosmos-robocasa.env` | `benchmarks/static/cosmos_robocasa/run.sh` |
+| **π0.5＋LIBERO**（静态异步） | LeRobot / VLASH evaluator 环境 + LIBERO 资产 | `python tools/prepare_resources.py --case pi05_libero`；`benchmarks/static/pi05_libero/paths.env.example` → `.local/pi05-libero.env` | `benchmarks/static/pi05_libero/run.sh` |
+| **LingBot-VA＋RoboTwin**（静态异步 + KV/VAE 历史） | 独立 LingBot 模型 worker 环境 + RoboTwin 双臂仿真环境 | 本地 checkpoint 与 RoboTwin 资产；`benchmarks/static/lingbot_robotwin/paths.env.example` → `.local/lingbot-robotwin.env` | `benchmarks/static/lingbot_robotwin/run.sh` |
+| **KINETIX**（动态质量–延迟 & §4.5 预测器） | **零外部仿真依赖**（JAX/Flax 模型、KINETIX 与 Jax2D 均在 `src/robotics_bench/kinetix/` 维护）；仅需安装 JAX GPU 栈 | RTC checkpoint；`benchmarks/dynamic/kinetix/paths.env.example` → `.local/kinetix.env` | `benchmarks/dynamic/kinetix/run.sh` |
+| **DynamicVLA＋DOM**（动态原生流式） | 独立 DynamicVLA 模型环境 + Isaac Sim / Isaac Lab（`python.sh`） | checkpoint 与 DOM USD 场景/物体资产；`benchmarks/dynamic/dynamicvla_dom/paths.env.example` → `.local/dynamicvla-dom.env` | `benchmarks/dynamic/dynamicvla_dom/run.sh` |
 
 #### A. 静态异步 + 量化（Cosmos＋LIBERO / RoboCasa）
 
@@ -268,6 +272,6 @@ KINETIX 和 DOM 使用各自入口提供的汇总。生成的实验数据、视�
 
 欢迎通过 [Issues](https://github.com/thu-ee-acts-lab/robotics-the-speedup-paradox/issues) 反馈问题，或按[贡献指南](CONTRIBUTING.md)提交 PR。公共 CI 运行 CPU 行为与格式检查；GPU、模型资源与模拟器验收按具体 case 单独完成。
 
-本项目自有代码的许可证尚未确定。第三方源码保留各自许可，其中 DynamicVLA/DOM 派生代码受 S-Lab 非商业条款约束；权重与数据的许可分别适用。来源、版本和移植边界见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) 及各模块的 `PROVENANCE.json`。
+本项目自有代码采用 [MIT 许可证](LICENSE)。第三方源码保留各自许可，其中 DynamicVLA/DOM 派生代码受 S-Lab 非商业条款约束；权重与数据的许可分别适用。来源、版本和移植边界见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) 及各模块的 `PROVENANCE.json`。
 
 感谢 π0.5/OpenPI/LeRobot、VLASH、Cosmos Policy、LingBot-VA、DynamicVLA、LIBERO、RoboCasa、RoboTwin、RTC/KINETIX/Jax2D 和 CUTLASS 等上游项目；项目链接与归属记录见上述来源说明。

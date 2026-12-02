@@ -2,6 +2,7 @@
 
 [![arXiv](https://img.shields.io/badge/arXiv-2606.28529-b31b1b.svg)](https://arxiv.org/abs/2606.28529)
 [![CPU CI](https://github.com/thu-ee-acts-lab/robotics-the-speedup-paradox/actions/workflows/cpu.yml/badge.svg?branch=main)](https://github.com/thu-ee-acts-lab/robotics-the-speedup-paradox/actions/workflows/cpu.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 
 **English** | [中文](README.zh-CN.md)
 
@@ -86,11 +87,14 @@ These examples use synthetic data. Plotting dependencies and metrics such as jer
 
 Each case binds its own Python/simulator environment and local resource paths via `.local/<case>.env` (copied from `paths.env.example`). Run `--dry-run` first to preflight paths without touching the GPU, then remove `--dry-run` and pass `--gpu <id>`. Full container/asset installation is in [Environment setup](docs/environment_setup.en.md).
 
-| Core experiment | Runtime stack & assets | Env template |
-| --- | --- | --- |
-| **Cosmos + LIBERO / RoboCasa** (static async + quantization) | Upstream Cosmos container + LIBERO or RoboCasa fork; download checkpoints/stats via `python tools/prepare_resources.py --case cosmos_libero` (or `cosmos_robocasa`) | `benchmarks/static/cosmos_libero/paths.env.example` → `.local/cosmos-libero.env` (or `cosmos_robocasa/paths.env.example`) |
-| **π0.5 + LIBERO** (static async) | LeRobot / VLASH evaluator env + LIBERO assets; `python tools/prepare_resources.py --case pi05_libero` | `benchmarks/static/pi05_libero/paths.env.example` → `.local/pi05-libero.env` |
-| **KINETIX** (dynamic quality–latency & §4.5 predictor) | **Zero external simulator dependencies** (JAX/Flax model, KINETIX & Jax2D are owned in `src/robotics_bench/kinetix/`); install JAX GPU stack + RTC checkpoint | `benchmarks/dynamic/kinetix/paths.env.example` → `.local/kinetix.env` |
+| Core experiment | Runtime stack & dependencies | Resource prep & env template | Launcher |
+| --- | --- | --- | --- |
+| **Cosmos + LIBERO** (static async + quant) | Upstream Cosmos container + LIBERO (`robosuite`/MuJoCo) | `python tools/prepare_resources.py --case cosmos_libero`; `benchmarks/static/cosmos_libero/paths.env.example` → `.local/cosmos-libero.env` | `benchmarks/static/cosmos_libero/run.sh` |
+| **Cosmos + RoboCasa** (static async + quant, 3-cam `H=32`) | Upstream Cosmos container + RoboCasa fork (`robosuite 1.5.1`) | `python tools/prepare_resources.py --case cosmos_robocasa` + kitchen assets; `benchmarks/static/cosmos_robocasa/paths.env.example` → `.local/cosmos-robocasa.env` | `benchmarks/static/cosmos_robocasa/run.sh` |
+| **π0.5 + LIBERO** (static async) | LeRobot / VLASH evaluator env + LIBERO assets | `python tools/prepare_resources.py --case pi05_libero`; `benchmarks/static/pi05_libero/paths.env.example` → `.local/pi05-libero.env` | `benchmarks/static/pi05_libero/run.sh` |
+| **LingBot-VA + RoboTwin** (static async + KV/VAE history) | Separate LingBot model worker env + RoboTwin dual-arm simulator env | Local checkpoint & RoboTwin assets; `benchmarks/static/lingbot_robotwin/paths.env.example` → `.local/lingbot-robotwin.env` | `benchmarks/static/lingbot_robotwin/run.sh` |
+| **KINETIX** (dynamic quality–latency & §4.5 predictor) | **Zero external simulator deps** (owned JAX/Flax, KINETIX & Jax2D in `src/robotics_bench/kinetix/`); install JAX GPU stack | RTC checkpoint; `benchmarks/dynamic/kinetix/paths.env.example` → `.local/kinetix.env` | `benchmarks/dynamic/kinetix/run.sh` |
+| **DynamicVLA + DOM** (dynamic native streaming) | Separate DynamicVLA model env + Isaac Sim / Isaac Lab (`python.sh`) | Checkpoint + DOM USD scenes/objects; `benchmarks/dynamic/dynamicvla_dom/paths.env.example` → `.local/dynamicvla-dom.env` | `benchmarks/dynamic/dynamicvla_dom/run.sh` |
 
 #### A. Static async + quantization (Cosmos + LIBERO / RoboCasa)
 
@@ -269,6 +273,6 @@ If this project or paper helps your research, please cite:
 
 Report issues via [Issues](https://github.com/thu-ee-acts-lab/robotics-the-speedup-paradox/issues) or open a PR following [CONTRIBUTING.md](CONTRIBUTING.md). Public CI runs CPU checks; GPU, model and simulator validation are run per case.
 
-The repository-owned license is still undecided. Third-party sources retain their own licenses (DynamicVLA/DOM derivatives carry S-Lab non-commercial terms; weights and datasets carry their own terms); see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) and per-module `PROVENANCE.json`.
+Repository-owned code is licensed under the [MIT License](LICENSE). Third-party sources retain their own licenses (DynamicVLA/DOM derivatives carry S-Lab non-commercial terms; weights and datasets carry their own terms); see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) and per-module `PROVENANCE.json`.
 
 Thanks to π0.5/OpenPI/LeRobot, VLASH, Cosmos Policy, LingBot-VA, DynamicVLA, LIBERO, RoboCasa, RoboTwin, RTC/KINETIX/Jax2D and CUTLASS.
