@@ -74,7 +74,6 @@ python -m venv .venv
 source .venv/bin/activate
 python -m pip install -r requirements-dev.txt
 
-python tools/validate_contracts.py --examples
 python tools/compare_speedups.py --input examples/speedups/synthetic.json --markdown
 python tools/embodied/trajectory_metrics.py --input tools/embodied/examples/smooth.csv
 ```
@@ -116,10 +115,9 @@ robotics-the-speedup-paradox/
 │   │   ├── profiling/             # Profile processing and visualization support
 │   │   └── statistics.py          # Episode statistics and failure-budget penalties
 │   └── robotics_kernels/          # Separate BF16/INT operators and hardware backends
-├── tools/                         # Resources, contract checks, speedups and trajectory analysis
-├── schemas/                       # Shared manifest / trace contracts
+├── tools/                         # Resources, speedups and trajectory analysis
 ├── examples/                      # Small synthetic inputs and usage examples
-├── tests/                         # CPU behavior, contract and boundary checks
+├── tests/                         # CPU behavior and boundary checks
 ├── docs/                          # Environments, architecture and experiment protocols
 └── .github/                       # CPU CI, issue and PR templates
 ```
@@ -146,7 +144,7 @@ The diagram groups the case bindings listed above. The [architecture guide](docs
 
 ## Metrics and experiment outputs
 
-Each entry point saves configuration and resource identities, episode records, request traces, logs and optional videos. Video defaults off for static entry points and KINETIX, and on for DOM. See each case's output table and the [artifact protocol](docs/protocols/artifacts.md) for fields and timing scopes.
+Each entry point saves configuration and resource identities, episode records, request traces, logs and optional videos. Video defaults off for static entry points and KINETIX, and on for DOM. See each case's output table for fields and timing scopes.
 
 | Metric | Definition |
 | --- | --- |

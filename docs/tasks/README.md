@@ -1,6 +1,6 @@
 # 工作路线
 
-想参与开发，可以从下表选一个方向，再用 [任务模板](../templates/task.md) 在 Issue 中说明负责人、准备修改的模块和完成标准。
+想参与开发，可以从下表选一个方向，并在 Issue 中说明负责人、准备修改的模块和完成标准。
 
 模型实验从 [静态](../../benchmarks/static/README.md) 或 [动态](../../benchmarks/dynamic/README.md) 页面选择 case；多个 case 共用的工具标记为 `shared`。
 

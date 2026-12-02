@@ -42,7 +42,6 @@ nvidia-smi
 先检查CPU工具：
 
 ```bash
-"$ROBOTICS_CPU_PYTHON" tools/validate_contracts.py --examples
 "$ROBOTICS_CPU_PYTHON" tools/compare_speedups.py \
   --input examples/speedups/synthetic.json --markdown
 ```

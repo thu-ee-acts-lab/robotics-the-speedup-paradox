@@ -14,13 +14,5 @@
   "paper_inference_time_ms": null,
   "paper_inference_time_source": null,
   "action_quant": 1,
-  "delay_state_with_observation": true,
-  "quant_ladder": "none",
-  "quant_selected_profile": null,
-  "quant_compute_dtype": "bfloat16",
-  "quantize_vlm_text": true,
-  "quantize_vision_tower": false,
-  "quantize_diffusion_head": false,
-  "quantize_suffix_head": false,
-  "quantize_mm_projector": false
+  "delay_state_with_observation": true
 }

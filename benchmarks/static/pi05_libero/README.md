@@ -109,7 +109,7 @@ Tact 默认取 `1000/30 ms`，对应论文中的30 Hz设定。它用于 `paper_m
 
 - 兼容VLASH sim须提供 `runtime_stack=lerobot`、历史观测和入口参数。已跑通来源为含本地改动的 `d618e497eb6279fc9b95a78e1fa5635a51626a26` 工作树，每次记录source/dirty身份。
 - checkpoint、processor、normalization和tokenizer须同源且匹配LIBERO任务；环境包含LeRobot、PyTorch、CUDA、LIBERO及资产。
-- 外部 `--quant-ladder` 使用调用者的源码/kernel；本仓 `--precision` 使用随仓算子和CUDA开发工具链。两条路径独立配置。
+- 本仓 `--precision` 使用随仓算子和CUDA开发工具链。
 
 ## 汇总实验控制步数
 
@@ -138,7 +138,7 @@ CLI用于日常运行，JSON保存预设和自动产物：
 | 输入默认值 / 预设 | [case.json](case.json)、[论文异步预设](paper-async.case.json) | 保留可复用实验设置；高级用法可传 `--config PATH`，命令行继续覆盖 |
 | 自动输出 | manifest、加载审计、评测结果等 | 运行后自动生成，无需手工创建或修改 |
 
-外部量化用 `--quant-ladder`、`--quant-selected-profile`、`--quant-profile` 及源码/kernel路径；入口校验profile字段、重名和实际包装层。[load_guard.py](load_guard.py) 检查tied-weight加载覆盖，后端、processor、动作与任务结果各自记录。
+[load_guard.py](load_guard.py) 检查tied-weight加载覆盖，后端、processor、动作与任务结果各自记录。
 
 | 输出文件 | 内容 |
 | --- | --- |
@@ -152,7 +152,7 @@ CLI用于日常运行，JSON保存预设和自动产物：
 | `videos/<task>/*.mp4` | 启用录制时的完整episode视频；路径与帧信息同时进入评测结果 |
 | `failure.json` | 实际执行失败时的错误与traceback |
 
-本入口使用 `pi05-libero-smoke-v1` manifest 和独立的回合记录，由 case 检查器校验。通用 `schemas/` 的使用方式见 [产物说明](../../../docs/protocols/artifacts.md)。如果加载前就失败，可能还没有生成 `checkpoint-load.json`。结果文件留在本地，需要共享的结论写入 Issue/PR；模型接入方法见 [模型协议](../../../docs/protocols/model-adapters.md)。
+本入口使用 `pi05-libero-smoke-v1` manifest 和独立的回合记录，由 case 检查器校验。如果加载前就失败，可能还没有生成 `checkpoint-load.json`。结果文件留在本地，需要共享的结论写入 Issue/PR；模型接入方法见 [模型协议](../../../docs/protocols/model-adapters.md)。
 
 ## 本仓推理实现与优化开关
 
@@ -160,4 +160,4 @@ CLI用于日常运行，JSON保存预设和自动产物：
 
 优化默认关闭：`flow_loop`、`mask_cache`、`rope`、`gated_residual`、`gelu_mul`、`norm` 独立选择；`cuda_graph` 依赖 `flow_loop`，`empty_image_cache` 依赖 `cuda_graph` 并缓存缺省相机占位编码。`projection_fusion` 可能改变舍入。
 
-低精度示例为 `--precision int8 --quant-scope text`，可加 `shared_quant`、`activation_quant_fusion`；`--integer-tactic 0..7` 选择kernel配置。外部 `--quant-ladder` 与仓内优化互斥，完整计时和数值检查见 [inference benchmark](../../inference/README.md)。
+低精度示例为 `--precision int8 --quant-scope text`，可加 `shared_quant`、`activation_quant_fusion`；`--integer-tactic 0..7` 选择kernel配置。完整计时和数值检查见 [inference benchmark](../../inference/README.md)。

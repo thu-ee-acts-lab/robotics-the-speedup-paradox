@@ -42,7 +42,6 @@ The timestamp is created once per session. Keep the same `ROBOTICS_RUN` while fo
 First check the CPU tools:
 
 ```bash
-"$ROBOTICS_CPU_PYTHON" tools/validate_contracts.py --examples
 "$ROBOTICS_CPU_PYTHON" tools/compare_speedups.py \
   --input examples/speedups/synthetic.json --markdown
 ```

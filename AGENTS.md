@@ -41,7 +41,6 @@ Cosmos＋RoboCasa使用三相机、H=32及独立robosuite1.5.1环境，reset后�
 ```bash
 python -m ruff check tools tests benchmarks src
 python -m ruff format --check tools tests benchmarks src
-python tools/validate_contracts.py --examples
 python -m pytest -q
 python -m compileall -q tools benchmarks src
 ```

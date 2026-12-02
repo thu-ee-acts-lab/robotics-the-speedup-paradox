@@ -18,7 +18,6 @@ export ROBOTICS_GPU=0
 python3.11 -m venv .venv
 .venv/bin/python -m pip install -r requirements-dev.txt
 export ROBOTICS_CPU_PYTHON="$ROBOTICS_REPO/.venv/bin/python"
-.venv/bin/python tools/validate_contracts.py --examples
 .venv/bin/python tools/compare_speedups.py \
   --input examples/speedups/synthetic.json --markdown
 

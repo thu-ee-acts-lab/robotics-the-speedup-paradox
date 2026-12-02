@@ -4,7 +4,7 @@
 
 | 文件 | 作用 |
 | --- | --- |
-| [PULL_REQUEST_TEMPLATE.md](PULL_REQUEST_TEMPLATE.md) | 与VLM项目一致的中英文四部分：目的、范围、验证、影响与回退 |
+| [PULL_REQUEST_TEMPLATE.md](PULL_REQUEST_TEMPLATE.md) | 精简三部分模板：背景与改动、验证、兼容性与回退（正文单语即可） |
 | [ISSUE_TEMPLATE/task.yml](ISSUE_TEMPLATE/task.yml) | 需要认领或协作的任务范围、依赖与验收 |
 | [CODEOWNERS](CODEOWNERS) | 代码owner映射；指定账号须拥有相应仓库权限 |
 | [workflows/cpu.yml](workflows/cpu.yml) | CPU检查，稳定job名称为 `CPU contracts` |
