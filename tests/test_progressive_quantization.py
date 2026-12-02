@@ -1,15 +1,12 @@
 """The appendix tier ladder must select exact, cumulative module sets."""
 
-import importlib
-from pathlib import Path
 import pytest
+
+from robotics_bench.optimizations import progressive as _progressive
 
 
 def api():
-    assert (
-        Path(__file__).parents[1] / "src/robotics_bench/optimizations/progressive.py"
-    ).exists(), "Progressive quantization is missing"
-    return importlib.import_module("robotics_bench.optimizations.progressive")
+    return _progressive
 
 
 def test_cosmos_ladder_matches_appendix_counts_and_retains_other_sites():

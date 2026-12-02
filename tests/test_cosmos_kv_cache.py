@@ -1,8 +1,6 @@
 """Request-scoped text K/V reuse keeps native math and rejects stale contexts."""
 
 from contextlib import contextmanager
-import importlib
-from pathlib import Path
 import sys
 from types import SimpleNamespace
 
@@ -10,14 +8,11 @@ import pytest
 
 torch = pytest.importorskip("torch")
 
+from robotics_bench.optimizations import cosmos_kv_cache as _cosmos_kv_cache  # noqa: E402
+
 
 def api():
-    path = (
-        Path(__file__).parents[1]
-        / "src/robotics_bench/optimizations/cosmos_kv_cache.py"
-    )
-    assert path.exists(), "Cosmos cross-attention cache is missing"
-    return importlib.import_module("robotics_bench.optimizations.cosmos_kv_cache")
+    return _cosmos_kv_cache
 
 
 class CountingLinear(torch.nn.Linear):

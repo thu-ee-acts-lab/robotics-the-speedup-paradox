@@ -1,16 +1,15 @@
 """Supported convolution boundaries and package-owned build inputs."""
 
-from importlib import import_module
 from pathlib import Path
 import sys
 
 import pytest
 
+from robotics_kernels.ampere_ada import convolution as _convolution
+
 
 def api():
-    path = Path(__file__).parents[1] / "src/robotics_kernels/ampere_ada/convolution.py"
-    assert path.is_file(), "Owned CUTLASS convolution candidate is missing"
-    return import_module("robotics_kernels.ampere_ada.convolution")
+    return _convolution
 
 
 def test_convolution_plan_promotes_2d_without_temporal_padding():
@@ -124,8 +123,8 @@ def test_loader_rejects_stale_binary_returned_after_a_failed_jit_build(monkeypat
 
 
 def test_c96_selection_is_explicit_and_rejects_unmeasured_module_families():
-    module = import_module("robotics_bench.optimizations.cosmos_convolution")
-    assert hasattr(module, "selection_reason"), "Explicit C96 module policy is missing"
+    from robotics_bench.optimizations import cosmos_convolution as module
+
     assert module.selection_reason((96, 96, 3, 3, 3), (1, 1, 1), "c96") is None
     assert module.selection_reason((192, 192, 3, 3, 3), (1, 1, 1), "c96")
     assert module.selection_reason((96, 96, 3, 3), (1, 1), "c96")

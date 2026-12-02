@@ -17,14 +17,9 @@ import time
 import traceback
 
 ROOT = Path(__file__).resolve().parents[3]
-
-
-def file_hash(path):
-    digest = hashlib.sha256()
-    with path.open("rb") as stream:
-        for block in iter(lambda: stream.read(8 * 1024 * 1024), b""):
-            digest.update(block)
-    return digest.hexdigest()
+if str(ROOT / "src") not in sys.path:
+    sys.path.insert(0, str(ROOT / "src"))
+from robotics_bench.provenance import file_hash  # noqa: E402
 
 
 def load_file(path, name):
@@ -44,7 +39,7 @@ protocol = load_file(
 
 def source_identity(root):
     files = {
-        p.relative_to(root).as_posix(): hashlib.sha256(p.read_bytes()).hexdigest()
+        p.relative_to(root).as_posix(): file_hash(p)
         for p in sorted(root.rglob("*.py"))
         if ".git" not in p.parts
     }

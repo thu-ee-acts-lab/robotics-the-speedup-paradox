@@ -5,7 +5,6 @@ import contextlib
 import csv
 from dataclasses import asdict
 from datetime import datetime, timezone
-import hashlib
 import importlib.metadata
 import json
 import math
@@ -23,20 +22,10 @@ from robotics_bench.kinetix.protocol import (  # noqa: E402
     LEVELS,
     delay_plan,
 )
-
-
-def digest(path):
-    result = hashlib.sha256()
-    with Path(path).open("rb") as stream:
-        while data := stream.read(1024 * 1024):
-            result.update(data)
-    return result.hexdigest()
-
-
-def write_json(path, value):
-    temp = path.with_suffix(path.suffix + ".tmp")
-    temp.write_text(json.dumps(value, indent=2, allow_nan=False) + "\n")
-    temp.replace(path)
+from robotics_bench.provenance import (  # noqa: E402
+    file_hash as digest,
+    write_json,
+)
 
 
 def git_head(path):
