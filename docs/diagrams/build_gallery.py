@@ -82,7 +82,7 @@ main{max-width:1488px;margin:auto;padding:22px 24px 40px}nav{display:grid;grid-t
 </section>
 <div class="foot"><div class="legend"><span><i class="dot green"></i>已有本地基座</span><span><i class="dot blue"></i>目标实现 / 流程</span><span><i class="dot gray"></i>外部环境 / 数据</span></div><span>每张图的箭头和配色含义见图下注释 · 可离线查看</span></div>
 <details class="source"><summary>查看当前图的 Mermaid 源码</summary><pre><code id="source"></code></pre></details>
-<p class="foot">当前已有三个静态case、模型/模拟器适配、CPU分析工具与协作文件；动态运行路径仍在规划。本页面是架构图册。</p>
+<p class="foot">本页面展示静态/动态 case、模型与算子执行、仿真适配及协作流程的架构图册。</p>
 <noscript>请使用同目录 README.md 或 rendered/ 中的 SVG 查看完整图稿。</noscript>
 </main>
 <script id="diagram-data" type="application/json">__DATA__</script>
@@ -109,7 +109,7 @@ page = page.replace("__TABS__", tabs).replace(
 (root / "architecture-atlas.html").write_text(page)
 parts = [
     "# 架构与代码逻辑图\n",
-    "这四张图描述当前静态case、模型执行与算子、仿真适配和协作流程；动态执行路径仍在规划。\n",
+    "这四张图描述项目整体架构、模型执行与算子、仿真适配和协作流程。\n",
     "[打开离线交互图册](architecture-atlas.html)：切换图、缩放、查看源码和下载 SVG。HTML 内嵌全部图形，可以单独分享，无需联网。\n",
 ]
 for i, d in enumerate(data, 1):

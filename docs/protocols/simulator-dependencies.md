@@ -49,7 +49,7 @@ robotics/
 
 fork 提交以 gitlink 为准；lock 记录 upstream URL/base SHA、依赖版本、环境约束和资产 hash。运行产物保存 gitlink/dirty 状态、import 来源及依赖版本；发布内容必须来自已提交版本。
 
-通用 v1 的 simulator provenance 扩展按 [契约演进](artifacts.md)增加字段与校验。
+simulator provenance 扩展需在对应 case manifest 中明确记录版本与来源字段。
 
 开源 `.gitmodules` 使用所有读者可访问的公开 HTTPS 地址，开发者可在本机另设推送凭据。普通 CPU 契约任务仍不需要初始化模拟器；只有 simulator 任务运行相应依赖初始化/安装。大型数据和权重不作为 submodule 内容引入。
 

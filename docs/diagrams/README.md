@@ -4,7 +4,7 @@
 
 | 图稿 | 内容 |
 | --- | --- |
-| [01-architecture.mmd](01-architecture.mmd) | 三个已实现静态case、外部依赖、CPU工具与规划中的动态case |
+| [01-architecture.mmd](01-architecture.mmd) | 静态/动态 case、外部依赖与 CPU 工具架构概览 |
 | [02-async-loop.mmd](02-async-loop.mmd) | 当前 `paper_async` 的串行历史观测选择与动作执行 |
 | [03-inference-path.mmd](03-inference-path.mmd) | Cosmos加载审计、本仓执行代码、可选算子与动作块交付 |
 | [04-contribution-flow.mmd](04-contribution-flow.mmd) | 主题分支、中英文提交/PR、相关验证和维护者合并 |
