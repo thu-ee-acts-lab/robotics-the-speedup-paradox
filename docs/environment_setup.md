@@ -250,7 +250,7 @@ export PI05_LIBERO_ROOT=/absolute/path/to/libero/libero
   --libero-root "$PI05_LIBERO_ROOT" --env-file .local/pi05-libero.env
 source .local/pi05-libero.env
 bash benchmarks/static/pi05_libero/run.sh \
-  --suite libero_object --episodes 1 --batch-size 1 --schedule sync --quant none \
+  --suite libero_object --episodes 1 --batch-size 1 --schedule sync \
   --output-dir runs/static/pi05_libero/setup-001 --dry-run
 ```
 

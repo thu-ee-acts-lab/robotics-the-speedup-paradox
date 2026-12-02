@@ -7,6 +7,8 @@
 
 **[\[CoRL 2026\] The Speedup Paradox: Rethinking Inference Speed-Quality Trade-off in Embodied Tasks](https://arxiv.org/abs/2606.28529)**
 
+Yujin Wang, Junli Chen, Yixuan Li, Shunan Dong, Huazhong Yang, Yongpan Liu, Hongyang Jia
+
 
 [Paper PDF](https://arxiv.org/pdf/2606.28529) · [Citation](#citation) · [Environment setup](docs/environment_setup.en.md) · [Hands-on](docs/hands-on.en.md) · [§4.5 predictor](docs/kinetix-latency-study.en.md) · [Contributing](CONTRIBUTING.md)
 
@@ -80,18 +82,85 @@ python tools/embodied/trajectory_metrics.py --input tools/embodied/examples/smoo
 
 These examples use synthetic data. Plotting dependencies and metrics such as jerk are documented in the [trajectory tools](tools/embodied/README.md). Optionally install the repository's Python package with `python -m pip install -e .`; model and simulator stacks require separate installation.
 
-### 2. Run an experiment
+### 2. Core paper experiments: environment setup & runnable commands
 
-[Environment setup](docs/environment_setup.en.md) explains how to reuse a validated environment or prepare the model, simulator and resources on a new machine. Then select a hands-on route:
+Each case binds its own Python/simulator environment and local resource paths via `.local/<case>.env` (copied from `paths.env.example`). Run `--dry-run` first to preflight paths without touching the GPU, then remove `--dry-run` and pass `--gpu <id>`. Full container/asset installation is in [Environment setup](docs/environment_setup.en.md).
 
-| Experiment | Guide |
-| --- | --- |
-| Static quantization, paper_async and their combination | [Static hands-on](docs/hands-on.en.md#static) |
-| Dynamic quality–latency grids and native streaming | [Dynamic hands-on](docs/hands-on.en.md#dynamic) |
-| Hardware timing and latency scenarios | [Hardware hands-on](docs/hands-on.en.md#hardware) |
-| §4.5 predictor: calibrate → freeze → validate | [Predictive TISED case study](docs/kinetix-latency-study.en.md) |
+| Core experiment | Runtime stack & assets | Env template |
+| --- | --- | --- |
+| **Cosmos + LIBERO / RoboCasa** (static async + quantization) | Upstream Cosmos container + LIBERO or RoboCasa fork; download checkpoints/stats via `python tools/prepare_resources.py --case cosmos_libero` (or `cosmos_robocasa`) | `benchmarks/static/cosmos_libero/paths.env.example` → `.local/cosmos-libero.env` (or `cosmos_robocasa/paths.env.example`) |
+| **π0.5 + LIBERO** (static async) | LeRobot / VLASH evaluator env + LIBERO assets; `python tools/prepare_resources.py --case pi05_libero` | `benchmarks/static/pi05_libero/paths.env.example` → `.local/pi05-libero.env` |
+| **KINETIX** (dynamic quality–latency & §4.5 predictor) | **Zero external simulator dependencies** (JAX/Flax model, KINETIX & Jax2D are owned in `src/robotics_bench/kinetix/`); install JAX GPU stack + RTC checkpoint | `benchmarks/dynamic/kinetix/paths.env.example` → `.local/kinetix.env` |
 
-The guides give commands, the expected files after each step, and how to interpret the results. Resource paths are saved in `.local/<case>.env`; experiment artifacts go to the selected `--output-dir` under `runs/`.
+#### A. Static async + quantization (Cosmos + LIBERO / RoboCasa)
+
+Compare `sync` vs `paper_async` (`n′=2`) with progressive DiT quantization (`--precision int8` / `int4`, `--quant-tier 0..10`; T0 = all W8A8, T5 = 46 W4A4, T10 = all 280 W4A4):
+
+```bash
+source .local/cosmos-libero.env
+# Sync baseline (add --dry-run first for CPU preflight)
+bash benchmarks/static/cosmos_libero/run.sh \
+  --suite libero_object --task-ids 0 --episodes 2 \
+  --seed 195 --env-seed 0 --n-action-steps 16 --num-inference-steps 5 \
+  --schedule sync --gpu 0 --output-dir runs/static/cosmos_libero/sync-bf16
+
+# Combined paper_async (n'=2) + progressive tier T5 quantization
+bash benchmarks/static/cosmos_libero/run.sh \
+  --suite libero_object --task-ids 0 --episodes 2 \
+  --seed 195 --env-seed 0 --n-action-steps 16 --num-inference-steps 5 \
+  --precision int8 --quant-scope dit --quant-tier 5 --integer-tactic 1 \
+  --schedule paper_async --overlap-actions 2 --gpu 0 \
+  --output-dir runs/static/cosmos_libero/async-n2-t5
+```
+
+For three-camera kitchen tasks (`H=32`), use `benchmarks/static/cosmos_robocasa/run.sh --task TurnOffMicrowave --layout-id 1 --style-id 1 --schedule paper_async --overlap-actions 2 --reference-run <sync-dir>` (same `--precision` / `--quant-tier` flags).
+
+#### B. Static async (π0.5 + LIBERO)
+
+Compare synchronous execution against `paper_async` (`n′=2`, default `n=5`):
+
+```bash
+source .local/pi05-libero.env
+# Sync baseline
+bash benchmarks/static/pi05_libero/run.sh \
+  --suite libero_object --episodes 10 --batch-size 1 --seed 42 \
+  --n-action-steps 5 --num-inference-steps 10 \
+  --schedule sync --gpu 0 --output-dir runs/static/pi05_libero/sync
+
+# Paper async (n'=2)
+bash benchmarks/static/pi05_libero/run.sh \
+  --suite libero_object --episodes 10 --batch-size 1 --seed 42 \
+  --n-action-steps 5 --num-inference-steps 10 \
+  --schedule paper_async --overlap-actions 2 --gpu 0 \
+  --output-dir runs/static/pi05_libero/async-n2
+```
+
+#### C. Dynamic quality–latency & §4.5 Predictive TISED (KINETIX)
+
+Self-contained JAX/Jax2D execution — run a single-GPU `flow-steps × latency` grid, then calibrate/freeze the §4.5 predictor:
+
+```bash
+source .local/kinetix.env
+# Single-GPU quality–latency grid (fine fractional-delay mapping on native physics grid)
+bash benchmarks/dynamic/kinetix/run.sh \
+  --levels catapult --flow-steps 1,3,5 --latencies-ms 0,25,50 \
+  --mapping fine --episodes 16 --start-seed 0 --gpu 0 \
+  --output-dir runs/dynamic/kinetix/grid
+
+# §4.5 Predictive TISED: plan -> run calibration/verification -> freeze predictions
+python benchmarks/dynamic/kinetix/latency_study.py plan \
+  --quality-run runs/dynamic/kinetix/quality-0ms \
+  --policy-dir "$ROBOTICS_KINETIX_POLICY_DIR" \
+  --tasks catapult,trampoline,mjc_half_cheetah,mjc_walker \
+  --episodes 512 --start-seed 0 --output-dir runs/dynamic/kinetix/study
+python benchmarks/dynamic/kinetix/latency_study.py run \
+  --study-dir runs/dynamic/kinetix/study --phase calibration \
+  --python "$ROBOTICS_KINETIX_PYTHON" --gpus 0
+python benchmarks/dynamic/kinetix/analyze_latency_study.py freeze \
+  --study-dir runs/dynamic/kinetix/study
+```
+
+For full multi-step walkthroughs, hardware timing and DynamicVLA + DOM streaming, see [Hands-on](docs/hands-on.en.md) and [§4.5 Predictive TISED](docs/kinetix-latency-study.en.md).
 
 <a id="architecture"></a>
 
@@ -193,3 +262,13 @@ If this project or paper helps your research, please cite:
   url           = {https://arxiv.org/abs/2606.28529}
 }
 ```
+
+<a id="license"></a>
+
+## Contributing, license and acknowledgments
+
+Report issues via [Issues](https://github.com/thu-ee-acts-lab/robotics-the-speedup-paradox/issues) or open a PR following [CONTRIBUTING.md](CONTRIBUTING.md). Public CI runs CPU checks; GPU, model and simulator validation are run per case.
+
+The repository-owned license is still undecided. Third-party sources retain their own licenses (DynamicVLA/DOM derivatives carry S-Lab non-commercial terms; weights and datasets carry their own terms); see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) and per-module `PROVENANCE.json`.
+
+Thanks to π0.5/OpenPI/LeRobot, VLASH, Cosmos Policy, LingBot-VA, DynamicVLA, LIBERO, RoboCasa, RoboTwin, RTC/KINETIX/Jax2D and CUTLASS.

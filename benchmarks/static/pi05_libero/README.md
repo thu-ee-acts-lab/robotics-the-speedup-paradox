@@ -36,12 +36,12 @@ source .local/pi05-libero.env
 ```bash
 # 同步基线：先预览，去掉 --dry-run 即执行
 bash benchmarks/static/pi05_libero/run.sh \
-  --schedule sync --quant none \
+  --schedule sync \
   --gpu 3 --output-dir runs/static/pi05_libero/sync-001 --dry-run
 
 # 论文异步：重叠动作数 n′=2
 bash benchmarks/static/pi05_libero/run.sh \
-  --schedule paper_async --overlap-actions 2 --quant none \
+  --schedule paper_async --overlap-actions 2 \
   --gpu 3 --output-dir runs/static/pi05_libero/paper-async-001
 
 ```
@@ -54,7 +54,7 @@ bash benchmarks/static/pi05_libero/run.sh \
 
 ```bash
 bash benchmarks/static/pi05_libero/run.sh \
-  --schedule paper_async --overlap-actions 2 --quant none \
+  --schedule paper_async --overlap-actions 2 \
   --episodes 1 --record-video \
   --gpu 3 --output-dir runs/static/pi05_libero/video-001
 ```
