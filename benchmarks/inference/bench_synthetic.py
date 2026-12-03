@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import argparse
 import csv
+from contextlib import nullcontext
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from enum import Enum
@@ -40,7 +41,14 @@ if str(ROOT / "src") not in sys.path:
 from robotics_bench.optimizations.config import OptimizationConfig, TACTIC_IDS  # noqa: E402
 
 
-MODEL_CHOICES = ("cosmos_dit_robocasa", "cosmos_dit_libero", "pi05")
+MODEL_CHOICES = (
+    "cosmos_robocasa",
+    "cosmos_libero",
+    "cosmos_dit_robocasa",
+    "cosmos_dit_libero",
+    "pi05",
+)
+COSMOS_FULL_MODELS = ("cosmos_robocasa", "cosmos_libero")
 PROTOCOL_CHOICES = ("original", "lossless", "lossy")
 
 
@@ -183,6 +191,7 @@ def build_variant_plan(
 ) -> list[dict]:
     """Build ordered (protocol, id, tier_label, OptimizationConfig | None) plan."""
     is_pi05 = model_name == "pi05"
+    is_cosmos_full = model_name in COSMOS_FULL_MODELS
     if is_pi05:
         lossless_sw = (
             "flow_loop",
@@ -201,7 +210,13 @@ def build_variant_plan(
         )
         default_scopes = ("text",)
     else:
+        vae_lossless = (
+            ("vae_condition_prefix", "vae_norm_fusion", "vae_silu_fusion")
+            if is_cosmos_full
+            else ()
+        )
         lossless_sw = (
+            *vae_lossless,
             "modulation",
             "gated_residual",
             "cuda_graph",
@@ -313,7 +328,15 @@ def build_variant_plan(
     return plan
 
 
-def _build_cosmos_dit(model_name: str, *, steps: int, attn_backend: str, device: str):
+def _load_synthetic_wan_vae():
+    module_path = Path(__file__).resolve().parent / "synthetic_wan_vae.py"
+    spec = importlib.util.spec_from_file_location("_synthetic_wan_vae", module_path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def _build_cosmos_net(*, attn_backend: str, device: str):
     import torch
 
     _install_cosmos_stubs_if_missing()
@@ -325,19 +348,14 @@ def _build_cosmos_dit(model_name: str, *, steps: int, attn_backend: str, device:
     else:
         backend = attn_backend
 
-    t_latent = 11 if model_name == "cosmos_dit_robocasa" else 9
-    h_latent, w_latent = 28, 28
-    in_channels = 16
-    cross_len = 512
-
     torch.manual_seed(0)
     net = (
         dit.MiniTrainDIT(
             max_img_h=240,
             max_img_w=240,
             max_frames=128,
-            in_channels=in_channels,
-            out_channels=in_channels,
+            in_channels=16,
+            out_channels=16,
             patch_spatial=2,
             patch_temporal=1,
             concat_padding_mask=True,
@@ -355,6 +373,21 @@ def _build_cosmos_dit(model_name: str, *, steps: int, attn_backend: str, device:
         .eval()
         .to(device=device, dtype=torch.bfloat16)
     )
+    return dit, optimize_cosmos, backend, net
+
+
+def _build_cosmos_dit(model_name: str, *, steps: int, attn_backend: str, device: str):
+    import torch
+
+    dit, optimize_cosmos, backend, net = _build_cosmos_net(
+        attn_backend=attn_backend, device=device
+    )
+
+    t_latent = 11 if model_name == "cosmos_dit_robocasa" else 9
+    h_latent, w_latent = 28, 28
+    in_channels = 16
+    cross_len = 512
+
     wrapper = SimpleNamespace(net=net)
 
     x = torch.randn(
@@ -396,6 +429,117 @@ def _build_cosmos_dit(model_name: str, *, steps: int, attn_backend: str, device:
         "scope": "dit_only_no_vae",
     }
     return call, lambda cfg: optimize_cosmos(wrapper, cfg), meta
+
+
+def _build_cosmos_full(model_name: str, *, steps: int, attn_backend: str, device: str):
+    """Build full action-only Cosmos policy: Wan2.1 3D VAE Encoder + 5-step 2B DiT."""
+    import torch
+
+    dit, optimize_cosmos, backend, net = _build_cosmos_net(
+        attn_backend=attn_backend, device=device
+    )
+    wan_mod = _load_synthetic_wan_vae()
+
+    is_robocasa = model_name == "cosmos_robocasa"
+    suite = "robocasa" if is_robocasa else "libero"
+    t_latent, cond_frames = (11, 5) if is_robocasa else (9, 4)
+    action_horizon = 32 if is_robocasa else 16
+    image_keys = (
+        ("primary_image", "secondary_image", "wrist_image")
+        if is_robocasa
+        else ("primary_image", "wrist_image")
+    )
+    raw_frames = 1 + 4 * (t_latent - 1)
+    h_latent, w_latent = 28, 28
+    in_channels = 16
+    cross_len = 512
+
+    torch.manual_seed(1)
+    tokenizer = wan_mod.SyntheticWanTokenizer(device=device, dtype=torch.bfloat16)
+
+    timesteps = torch.full((1, t_latent), 0.5, device=device, dtype=torch.bfloat16)
+    crossattn = torch.randn(1, cross_len, 1024, device=device, dtype=torch.bfloat16)
+    fps = torch.tensor([16.0], device=device, dtype=torch.bfloat16)
+    pad_mask = torch.zeros(
+        1, 1, h_latent, w_latent, device=device, dtype=torch.bfloat16
+    )
+
+    class _SyntheticCosmosPolicy:
+        def __init__(self):
+            self.net = net
+            self.tokenizer = tokenizer
+            self.config = SimpleNamespace(
+                state_t=t_latent,
+                min_num_conditional_frames=cond_frames,
+                max_num_conditional_frames=cond_frames,
+                use_flowunipc_scheduler=False,
+                denoise_replace_gt_frames=True,
+            )
+
+        def denoise(self, x, sigma, condition):
+            del sigma, condition
+            return self.net(
+                x,
+                timesteps,
+                crossattn,
+                fps=fps,
+                padding_mask=pad_mask,
+                data_type=dit.DataType.VIDEO,
+            )
+
+    policy = _SyntheticCosmosPolicy()
+
+    raw_video = torch.randn(
+        1, 3, raw_frames, 224, 224, device=device, dtype=torch.bfloat16
+    )
+    noise = torch.randn(
+        1,
+        in_channels,
+        t_latent,
+        h_latent,
+        w_latent,
+        device=device,
+        dtype=torch.bfloat16,
+    )
+    cond_mask = torch.zeros(
+        1, 1, t_latent, h_latent, w_latent, device=device, dtype=torch.bfloat16
+    )
+    cond_mask[:, :, :cond_frames] = 1.0
+    condition = SimpleNamespace(condition_video_input_mask_B_C_T_H_W=cond_mask)
+    sigma = torch.ones(1, device=device, dtype=torch.bfloat16)
+    boundary = dict(
+        suite=suite,
+        action_horizon=action_horizon,
+        image_keys=image_keys,
+        use_proprio=True,
+    )
+
+    def call():
+        with torch.inference_mode():
+            ctx = (
+                policy._robotics_action_only_context(**boundary)
+                if hasattr(policy, "_robotics_action_only_context")
+                else nullcontext()
+            )
+            with ctx:
+                latent_cond = policy.tokenizer.encode(raw_video)
+                cur = latent_cond * cond_mask + noise * (1.0 - cond_mask)
+                for _ in range(steps):
+                    cur = policy.denoise(cur, sigma, condition)
+                    cur = latent_cond * cond_mask + cur * (1.0 - cond_mask)
+        return cur
+
+    meta = {
+        "architecture": "Cosmos-Policy-Predict2-2B (Wan2.1 3D VAE Encoder + 28L DiT)",
+        "attn_backend": backend,
+        "steps": steps,
+        "raw_video_shape": [1, 3, raw_frames, 224, 224],
+        "latent_shape": [1, in_channels, t_latent, h_latent, w_latent],
+        "condition_frames": cond_frames,
+        "tokens_per_step": t_latent * (h_latent // 2) * (w_latent // 2),
+        "scope": "full_action_policy_vae_encoder_plus_dit",
+    }
+    return call, lambda cfg: optimize_cosmos(policy, cfg), meta
 
 
 def _build_pi05(*, steps: int, device: str):
@@ -550,6 +694,10 @@ def main(argv=None):
 
     if args.model == "pi05":
         call, apply_opt, model_meta = _build_pi05(steps=steps, device=device)
+    elif args.model in COSMOS_FULL_MODELS:
+        call, apply_opt, model_meta = _build_cosmos_full(
+            args.model, steps=steps, attn_backend=args.attn_backend, device=device
+        )
     else:
         call, apply_opt, model_meta = _build_cosmos_dit(
             args.model, steps=steps, attn_backend=args.attn_backend, device=device

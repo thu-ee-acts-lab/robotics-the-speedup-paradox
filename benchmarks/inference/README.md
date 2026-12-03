@@ -214,9 +214,9 @@ To measure end-to-end model latency and speedup across arbitrary CUDA GPUs (e.g.
 # Example (set TORCH_CUDA_ARCH_LIST for the target GPU; on AGX lock clocks first via nvpmodel/jetson_clocks)
 TORCH_CUDA_ARCH_LIST=8.7 MAX_JOBS=4 \
 PYTHONPATH=src python benchmarks/inference/bench_synthetic.py \
-  --model cosmos_dit_robocasa --gpu 0 --tactics 0 1 --tiers 3 6 8 \
+  --model cosmos_robocasa --gpu 0 --tactics 0 1 --tiers 3 6 8 \
   --protocols original lossless lossy \
   --warmup 3 --repeats 10 --output-dir runs/hw-bench/agx-orin-cosmos
 ```
 
-Supported `--model` values: `cosmos_dit_robocasa`, `cosmos_dit_libero`, `pi05`. Outputs (`summary.json` and `summary.csv`) record both synchronized wall time and `torch.cuda.Event` GPU time, and explicitly tag `weights: "random_init_timing_only"` so timing measurements are never conflated with trained-model accuracy or closed-loop task success. Recorded cross-device results are tracked in [docs/cross-device-inference-benchmarks.md](../../docs/cross-device-inference-benchmarks.md).
+Supported `--model` values: `cosmos_robocasa` / `cosmos_libero` (full action-only Cosmos policy: standalone Wan2.1 3D VAE Encoder + 28L 2B DiT, covering `vae_condition_prefix` / `vae_norm_fusion` / `vae_silu_fusion` without needing external `cosmos_policy`), `cosmos_dit_robocasa` / `cosmos_dit_libero` (DiT-only ablation excluding 3D VAE), and `pi05`. Outputs (`summary.json` and `summary.csv`) record both synchronized wall time and `torch.cuda.Event` GPU time, and explicitly tag `weights: "random_init_timing_only"` so timing measurements are never conflated with trained-model accuracy or closed-loop task success. Recorded cross-device results are tracked in [docs/cross-device-inference-benchmarks.md](../../docs/cross-device-inference-benchmarks.md).
