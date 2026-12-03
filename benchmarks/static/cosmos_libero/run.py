@@ -13,9 +13,11 @@ import traceback
 ROOT = Path(__file__).resolve().parents[3]
 if str(ROOT / "src") not in sys.path:
     sys.path.insert(0, str(ROOT / "src"))
-from robotics_bench.provenance import (  # noqa: E402
+from robotics_bench.protocols.case_run import (  # noqa: E402
     console_log,
+    coverage_report,
     egl_index,
+    evaluation_results,
     write_json,
 )
 
@@ -57,51 +59,6 @@ def allocate_episodes(tasks, count, selected_ids=None):
         for key in ids
         for initial in range(allocation[key])
     ]
-
-
-def coverage_report(planned, rows, max_steps, status, error=None):
-    expected = {}
-    for item in planned:
-        expected.setdefault(item["task"], []).append(item["init_state_id"])
-    tasks = {}
-    for task, ids in expected.items():
-        finished = [row for row in rows if row["task"] == task]
-        tasks[task] = {
-            "episodes": len(finished),
-            "successes": sum(row["success"] for row in finished),
-            "init_state_ids": sorted(row["init_state_id"] for row in finished),
-            "expected_init_state_ids": ids,
-        }
-    value = {
-        "status": status,
-        "expected_episodes": len(planned),
-        "completed_episodes": len(rows),
-        "successes": sum(row["success"] for row in rows),
-        "max_primitive_steps": max_steps,
-        "tasks": tasks,
-        "updated_at": datetime.now(timezone.utc).isoformat(),
-    }
-    if error:
-        value["error"] = error
-    return value
-
-
-def evaluation_results(rows):
-    results = {}
-    for task in ["overall", *sorted({row["task"] for row in rows})]:
-        selected = (
-            rows if task == "overall" else [row for row in rows if row["task"] == task]
-        )
-        results[task] = {
-            "episodes": len(selected),
-            "successes": sum(row["success"] for row in selected),
-            "pc_successes": 100
-            * sum(row["success"] for row in selected)
-            / len(selected),
-            "avg_episode_length": sum(row["primitive_steps"] for row in selected)
-            / len(selected),
-        }
-    return results
 
 
 def execute(plan, *, engine_type=None, suite_type=None):

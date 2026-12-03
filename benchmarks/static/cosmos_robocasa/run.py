@@ -11,6 +11,9 @@ import time
 import traceback
 
 ROOT = Path(__file__).resolve().parents[3]
+if str(ROOT / "src") not in sys.path:
+    sys.path.insert(0, str(ROOT / "src"))
+from robotics_bench.protocols import case_run as shared  # noqa: E402
 
 
 def load_file(path, name):
@@ -18,11 +21,6 @@ def load_file(path, name):
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
-
-
-shared = load_file(
-    Path(__file__).parent.parent / "cosmos_libero/run.py", "_cosmos_run_helpers"
-)
 
 
 def check_reference(reference, index, actual):
