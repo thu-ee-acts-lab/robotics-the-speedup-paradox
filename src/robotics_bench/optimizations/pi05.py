@@ -124,7 +124,7 @@ def optimize_pi05(model, config):
             "norm",
             "activation_quant_fusion",
         } & set(config.enabled):
-            from robotics_kernels import fused
+            from robotics_kernels.common import fused
 
             for name, mod in list(model.named_modules()):
                 if "rope" in config.enabled and isinstance(mod, gemma.GemmaAttention):
