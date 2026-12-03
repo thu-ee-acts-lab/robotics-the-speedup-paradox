@@ -167,6 +167,11 @@ def optimize_cosmos(model, config):
         for name, module in model.net.named_modules():
             if isinstance(module, dit.Block):
                 patches.set(
+                    module,
+                    "_robotics_block_ops",
+                    (_modulation, _attention_input, _residual, _residual_modulation),
+                )
+                patches.set(
                     module, "_robotics_modulation", "modulation" in config.enabled
                 )
                 patches.set(

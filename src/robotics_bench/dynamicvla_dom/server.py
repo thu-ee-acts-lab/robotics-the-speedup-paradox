@@ -465,7 +465,9 @@ def main(argv=None):
         argument_parser.error(
             "Provide an existing offline Franka USD via --franka-usd or ROBOTICS_DYNAMICVLA_FRANKA_USD"
         )
-    os.environ["ROBOTICS_DYNAMICVLA_FRANKA_USD"] = str(Path(args.franka_usd).resolve())
+    from robotics_bench.dynamicvla_dom import runtime_config
+
+    runtime_config.FRANKA_USD_PATH = str(Path(args.franka_usd).resolve())
     if not args.enable_cameras:
         argument_parser.error("DOM policy observations require --enable_cameras")
     launcher = None

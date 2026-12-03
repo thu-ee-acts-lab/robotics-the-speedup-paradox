@@ -26,6 +26,10 @@ _REPO = Path(__file__).resolve().parents[3]
 if str(_REPO / "src") not in sys.path:
     sys.path.insert(0, str(_REPO / "src"))
 from robotics_bench.optimizations.entry import add_arguments, configuration  # noqa: E402
+from robotics_bench.paths_config import (  # noqa: E402
+    add_paths_file_argument,
+    resolve_path_args,
+)
 
 RESOURCE_ENV = {
     "cosmos_source": "ROBOTICS_COSMOS_SOURCE",
@@ -42,14 +46,13 @@ REPOSITORY = Path(__file__).resolve().parents[3]
 def build_parser():
     """Return the public CLI; environment paths are defaults, never overrides."""
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    add_paths_file_argument(parser)
     for name, environment in RESOURCE_ENV.items():
-        value = os.environ.get(environment, "").strip()
         parser.add_argument(
             "--" + name.replace("_", "-"),
             type=Path,
-            default=Path(value) if value else None,
-            required=not value,
-            help=f"Explicit resource path; defaults to ${environment}",
+            default=None,
+            help=f"Explicit resource path; falls back to --paths-file or ${environment}",
         )
     add_arguments(parser)
     parser.add_argument("--output-dir", type=Path, required=True)
@@ -347,7 +350,8 @@ def build_plan(args):
     if not args.dry_run and args.gpu is None:
         raise ValueError("Actual execution requires an explicit --gpu")
     resources = {
-        name: getattr(args, name).expanduser().resolve() for name in RESOURCE_ENV
+        name: path.expanduser().resolve()
+        for name, path in resolve_path_args(args, RESOURCE_ENV).items()
     }
     _check_source(resources["cosmos_source"])
     files = {

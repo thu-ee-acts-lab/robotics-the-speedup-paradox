@@ -33,14 +33,13 @@ RESOURCE_ENV = {
 def build_parser():
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     common.add_arguments(parser)
+    common.add_paths_file_argument(parser)
     for name, variable in RESOURCE_ENV.items():
-        value = os.environ.get(variable)
         parser.add_argument(
             "--" + name.replace("_", "-"),
             type=Path,
-            default=Path(value) if value else None,
-            required=not value,
-            help=f"Explicit path; defaults to ${variable}",
+            default=None,
+            help=f"Explicit path; falls back to --paths-file or ${variable}",
         )
     parser.add_argument("--output-dir", type=Path, required=True)
     parser.add_argument("--task", choices=TASK_MAX_STEPS, default="TurnOffMicrowave")
@@ -128,7 +127,10 @@ def build_plan(args):
         schedule=args.schedule or ("paper_async" if args.overlap_actions else "sync"),
     )
     paper = common._paper_contract(options)
-    resources = {key: getattr(args, key).expanduser().resolve() for key in RESOURCE_ENV}
+    resources = {
+        key: path.expanduser().resolve()
+        for key, path in common.resolve_path_args(args, RESOURCE_ENV).items()
+    }
     common._check_source(resources["cosmos_source"])
     files = {
         key: common._required_file(value)

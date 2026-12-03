@@ -28,6 +28,17 @@ _REPOSITORY = Path(__file__).resolve().parents[3]
 if str(_REPOSITORY / "src") not in sys.path:
     sys.path.insert(0, str(_REPOSITORY / "src"))
 from robotics_bench.optimizations.entry import add_arguments, configuration, from_dict  # noqa: E402
+from robotics_bench.paths_config import (  # noqa: E402
+    add_paths_file_argument,
+    resolve_path_args,
+)
+
+PI05_RESOURCE_ENV = {
+    "sim_source": "ROBOTICS_SIM_SOURCE",
+    "checkpoint": "ROBOTICS_CHECKPOINT",
+    "tokenizer": "ROBOTICS_TOKENIZER",
+    "libero_config_dir": "ROBOTICS_LIBERO_CONFIG_DIR",
+}
 
 
 DEFAULT_CONFIG = Path(__file__).with_name("case.json")
@@ -166,21 +177,14 @@ def build_parser():
     )
     add_arguments(parser)
     paths = parser.add_argument_group("source and resource paths")
-    for name in (
-        "sim-source",
-        "checkpoint",
-        "tokenizer",
-        "libero-config-dir",
-    ):
-        env_name = "ROBOTICS_" + name.upper().replace("-", "_")
-        value = os.environ.get(env_name)
-        default = Path(value) if value and value.strip() else None
+    add_paths_file_argument(paths)
+    for name, env_name in PI05_RESOURCE_ENV.items():
+        flag = name.replace("_", "-")
         paths.add_argument(
-            f"--{name}",
+            f"--{flag}",
             type=Path,
-            default=default,
-            required=default is None,
-            help=f"Path; defaults to ${env_name} when set",
+            default=None,
+            help=f"Path; falls back to --paths-file or ${env_name}",
         )
     parser.add_argument(
         "--output-dir",
@@ -277,10 +281,11 @@ def build_plan(args):
     video_limit = (
         options["episodes"] if record_all else options["video_episodes_per_task"]
     )
-    source = args.sim_source.expanduser().resolve()
-    checkpoint = args.checkpoint.expanduser().resolve()
-    tokenizer = args.tokenizer.expanduser().resolve()
-    libero_config = args.libero_config_dir.expanduser().resolve()
+    resolved_paths = resolve_path_args(args, PI05_RESOURCE_ENV)
+    source = resolved_paths["sim_source"].expanduser().resolve()
+    checkpoint = resolved_paths["checkpoint"].expanduser().resolve()
+    tokenizer = resolved_paths["tokenizer"].expanduser().resolve()
+    libero_config = resolved_paths["libero_config_dir"].expanduser().resolve()
     output = args.output_dir.expanduser().resolve()
     if output.exists():
         raise ValueError(

@@ -330,8 +330,9 @@ def test_checkpoint_requires_pt_extension(config, inputs):
 
 
 def test_parser_requires_resource_paths(config):
-    with pytest.raises(SystemExit):
-        config.build_parser().parse_args(["--output-dir", "unused", "--dry-run"])
+    args = config.build_parser().parse_args(["--output-dir", "unused", "--dry-run"])
+    with pytest.raises(ValueError, match="Missing required resource path"):
+        config.build_plan(args)
 
 
 @pytest.mark.parametrize(

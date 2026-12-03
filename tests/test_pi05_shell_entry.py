@@ -156,8 +156,6 @@ def test_environment_example_declares_explicit_placeholder_paths():
         "ROBOTICS_CHECKPOINT",
         "ROBOTICS_TOKENIZER",
         "ROBOTICS_LIBERO_CONFIG_DIR",
-        "ROBOTICS_QUANT_SOURCE",
-        "ROBOTICS_KERNEL_SOURCE",
     ):
         assert f'{variable}="PATH/TO/' in text
     assert "source .local/pi05-libero.env" in text

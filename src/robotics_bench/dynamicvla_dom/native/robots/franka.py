@@ -23,7 +23,11 @@ from isaaclab.assets.articulation import ArticulationCfg
 # Configuration
 ##
 
-_FRANKA_PANDA_USD_PATH = os.environ["ROBOTICS_DYNAMICVLA_FRANKA_USD"]
+from robotics_bench.dynamicvla_dom import runtime_config
+
+_FRANKA_PANDA_USD_PATH = (
+    runtime_config.FRANKA_USD_PATH or os.environ["ROBOTICS_DYNAMICVLA_FRANKA_USD"]
+)
 
 FRANKA_PANDA_CFG = ArticulationCfg(
     spawn=sim_utils.UsdFileCfg(
