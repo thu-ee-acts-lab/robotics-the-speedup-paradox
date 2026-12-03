@@ -211,3 +211,32 @@ def test_missing_or_duplicate_episode_identity_is_rejected(tmp_path):
 def test_invalid_recording_options_fail_early(tmp_path, limit, fps):
     with pytest.raises((TypeError, ValueError)):
         api().EpisodeVideoRecorder(tmp_path, limit, fps, FakeWriter())
+
+
+def test_start_single_records_frames_without_frame_batch_wrapper(tmp_path):
+    from robotics_bench.protocols.video_recorder import EpisodeVideoRecorder
+
+    written = []
+
+    def writer(path, frames, fps):
+        written.append((path, frames, fps))
+        path.write_bytes(b"mp4")
+
+    recorder = EpisodeVideoRecorder(tmp_path, limit=1, fps=20, writer=writer)
+    on_frame = recorder.start_single("demo_task", 3)
+    assert on_frame is not None
+    for frame in ([0], [1], [2]):
+        on_frame(frame)
+    recorder.finish(
+        [
+            {
+                "task": "demo_task",
+                "init_state_id": 3,
+                "primitive_steps": 2,
+                "success": True,
+            }
+        ]
+    )
+    assert len(written) == 1
+    assert written[0][1] == [[0], [1], [2]]
+    assert recorder.start_single("demo_task", 4) is None
