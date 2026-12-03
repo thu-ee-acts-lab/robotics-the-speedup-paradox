@@ -1,25 +1,24 @@
 flowchart TB
-    accTitle: Implemented Robotics Case Architecture
-    accDescr: Three static cases call owned model execution paths through the Pi05 evaluator bridge or Cosmos engine. Optional adapters use independent robotics kernels. Framework and simulator dependencies remain external. Dynamic cases remain planned.
-    pi05["pi05_libero CLI"] --> evaluator["External evaluator bridge"]
-    cosmos["cosmos_libero / cosmos_robocasa CLI"] --> runner["Static runner"]
-    runner --> engine["Cosmos engine"]
-    runner --> simulator["LIBERO / RoboCasa adapters"]
-    engine --> models["Owned PI0.5 / Cosmos execution"]
-    evaluator --> models
-    models --> optimizations["Optional fusion / precision adapters"]
-    optimizations --> kernels["Independent robotics kernels"]
-    models --> external["External framework and simulator dependencies"]
-    simulator --> external
-    evaluator --> external
-    evaluator --> artifacts["Episode records / audits / videos"]
-    runner --> artifacts
-    artifacts --> tools["CPU summaries / trajectory metrics / speedup tools"]
-    contracts["Schemas and protocol definitions"] -.-> artifacts
-    dynamic["Planned: DynamicVLA + DOM / native JAX Kinetix"] -.-> contracts
+    accTitle: Robotics Inference and Simulation Architecture
+    accDescr: Static and dynamic case CLIs bind resources via paths-file or flags and dispatch to separate runners. Optional optimization adapters inject into owned model execution using independent robotics kernels, while simulators stay decoupled behind minimal step interfaces.
+    paths["Resource prep / --paths-file"] -.-> cli["Case CLIs: static (4) & dynamic (2)"]
+    cli -->|static| static_runner["Static runners: sync / paper_async"]
+    cli -->|dynamic| dynamic_runner["Dynamic runners: KINETIX / DOM streaming"]
+    static_runner --> static_engine["Engines: PI0.5 / Cosmos / LingBot"]
+    static_runner --> static_sim["Simulators: LIBERO / RoboCasa / RoboTwin"]
+    dynamic_runner --> dynamic_engine["Engines: KINETIX flow / DynamicVLA"]
+    dynamic_runner --> dynamic_sim["Simulators: Jax2D / Isaac DOM"]
+    static_engine --> models["Owned model hot paths"]
+    dynamic_engine --> models
+    optimizations["Optional fusion / precision adapters"] -. "unidirectional inject" .-> models
+    optimizations --> kernels["Independent robotics kernels (common / ampere_ada / blackwell)"]
+    models --> external["External framework / VAE / attention / SDK deps"]
+    static_sim --> external
+    dynamic_sim --> external
+    static_runner --> artifacts["Episodes / requests / audits / videos"]
+    dynamic_runner --> artifacts
+    artifacts --> tools["CPU statistics, summaries & speedup tools"]
     classDef existing fill:#dcfce7,stroke:#15803d,color:#14532d
-    classDef planned fill:#dbeafe,stroke:#2563eb,color:#172554
     classDef external fill:#f1f5f9,stroke:#64748b,color:#0f172a
-    class pi05,evaluator,cosmos,runner,engine,models,optimizations,kernels,simulator,artifacts,tools,contracts existing
-    class dynamic planned
+    class paths,cli,static_runner,dynamic_runner,static_engine,static_sim,dynamic_engine,dynamic_sim,models,optimizations,kernels,artifacts,tools existing
     class external external
