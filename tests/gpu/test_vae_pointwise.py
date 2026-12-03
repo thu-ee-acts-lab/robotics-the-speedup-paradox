@@ -41,3 +41,27 @@ def test_normalize_epsilon_and_scalar_bias(magnitude):
     gamma = torch.ones((8, 1, 1), device=x.device, dtype=x.dtype)
     expected = torch.nn.functional.normalize(x, dim=1) * (8**0.5) * gamma + 0.0
     assert torch.equal(channel_norm_affine(x, gamma, scale=8**0.5), expected)
+
+
+@pytest.mark.parametrize(
+    "shape", [(2, 96, 16, 16), (1, 96, 4, 16, 16), (1, 384, 2, 8, 8)]
+)
+@pytest.mark.parametrize("activate", [False, True])
+def test_single_pass_channels_last_matches_reference(shape, activate):
+    from robotics_kernels.common.vae import channel_norm_affine_channels_last
+
+    torch.manual_seed(23)
+    fmt = torch.channels_last if len(shape) == 4 else torch.channels_last_3d
+    x = torch.randn(shape, device="cuda", dtype=torch.bfloat16).contiguous(
+        memory_format=fmt
+    )
+    gamma = torch.randn(
+        (shape[1], *([1] * (x.ndim - 2))), device=x.device, dtype=x.dtype
+    )
+    scale = shape[1] ** 0.5
+    expected = torch.nn.functional.normalize(x, dim=1) * scale * gamma
+    if activate:
+        expected = torch.nn.functional.silu(expected)
+    actual = channel_norm_affine_channels_last(x, gamma, scale=scale, activate=activate)
+    assert actual.is_contiguous(memory_format=fmt)
+    torch.testing.assert_close(actual, expected, atol=2e-2, rtol=1e-2)

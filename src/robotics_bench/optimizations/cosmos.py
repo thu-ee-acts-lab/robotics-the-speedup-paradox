@@ -173,6 +173,18 @@ def optimize_cosmos(model, config):
     try:
         import torch
 
+        if (
+            "vae_exact_prefix" in config.enabled
+            and "vae_condition_prefix" in config.enabled
+        ):
+            raise ValueError(
+                "vae_exact_prefix and vae_condition_prefix are mutually exclusive"
+            )
+        if (
+            "vae_cuda_graph" in config.enabled
+            and "vae_exact_prefix" not in config.enabled
+        ):
+            raise ValueError("vae_cuda_graph requires vae_exact_prefix")
         if "vae_condition_prefix" in config.enabled:
             from .cosmos_prefix import optimize_conditioning_prefix
 
@@ -184,7 +196,11 @@ def optimize_cosmos(model, config):
 
             report["fast_preprocess"] = stack.enter_context(
                 optimize_cosmos_preprocess(
-                    model, prefix_only="vae_condition_prefix" in config.enabled
+                    model,
+                    prefix_only=(
+                        "vae_condition_prefix" in config.enabled
+                        or "vae_exact_prefix" in config.enabled
+                    ),
                 )
             )
         if "adaln_batch" in config.enabled:
@@ -226,7 +242,23 @@ def optimize_cosmos(model, config):
                 optimize_vae_pointwise(
                     model.tokenizer.model.model,
                     fuse_silu="vae_silu_fusion" in config.enabled,
+                    single_pass="vae_channels_last" in config.enabled,
                 )
+            )
+        if "vae_exact_prefix" in config.enabled:
+            from .cosmos_vae_fast import optimize_vae_exact_prefix
+
+            report["vae_exact_prefix"] = stack.enter_context(
+                optimize_vae_exact_prefix(
+                    model,
+                    use_cuda_graph="vae_cuda_graph" in config.enabled,
+                )
+            )
+        if "vae_channels_last" in config.enabled:
+            from .cosmos_vae_fast import optimize_vae_channels_last
+
+            report["vae_channels_last"] = stack.enter_context(
+                optimize_vae_channels_last(model)
             )
         for switch, tactic in CONVOLUTION_SWITCHES.items():
             if switch in config.enabled:
