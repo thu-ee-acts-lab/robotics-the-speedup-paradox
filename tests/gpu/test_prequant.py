@@ -1,8 +1,8 @@
 """GPU parity checks for unified PreQuant Triton kernels (RMSNorm, SiLU*up, dual-bit AdaLN)."""
 
 import pytest
-import torch
 
+torch = pytest.importorskip("torch")
 if not torch.cuda.is_available():
     pytest.skip(
         "CUDA is required for prequant GPU parity checks", allow_module_level=True
