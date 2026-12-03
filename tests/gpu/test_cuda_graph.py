@@ -10,10 +10,10 @@ import torch
 
 
 def test_graph_updates_inputs_and_preserves_outputs():
-    assert (Path(__file__).parents[2] / "src/robotics_kernels/graph.py").exists(), (
-        "Graph helper is not implemented"
-    )
-    from robotics_kernels.graph import CudaGraphCall
+    assert (
+        Path(__file__).parents[2] / "src/robotics_kernels/common/graph.py"
+    ).exists(), "Graph helper is not implemented"
+    from robotics_kernels.common.graph import CudaGraphCall
 
     call = CudaGraphCall(lambda x, y: x + y * 2)
     x = torch.ones(3, 7, device="cuda")

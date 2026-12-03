@@ -389,9 +389,8 @@ def execute(plan):
                 output_dir=output,
                 max_initialization_attempts=options["max_initialization_attempts"],
             )
-            summary = load_file(
-                ROOT / "tools/summarize_experiment.py", "_lingbot_summary"
-            )
+            from robotics_bench import summary
+
             video_tools = load_file(
                 ROOT / "benchmarks/static/pi05_libero/video_recorder.py",
                 "_lingbot_video",

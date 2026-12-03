@@ -65,7 +65,7 @@ def quantize_linears(
     ):
         raise ValueError("Explicit supported module scopes are required")
     if precision.startswith("int"):
-        from robotics_kernels.integer import IntegerLinear
+        from robotics_kernels.ampere_ada.integer import IntegerLinear
 
         bits = 8 if precision == "int8" else 4
 

@@ -160,7 +160,8 @@ def execute(plan, *, engine_type=None, suite_type=None):
         from robotics_bench.simulators.libero import LiberoSuite
 
         suite_type = LiberoSuite
-    summaries = load_file(ROOT / "tools/summarize_experiment.py", "_cosmos_summary")
+    from robotics_bench import summary as summaries
+
     videos = load_file(
         ROOT / "benchmarks/static/pi05_libero/video_recorder.py", "_cosmos_video"
     )

@@ -14,10 +14,10 @@ import torch
 
 
 def api():
-    assert (Path(__file__).parents[2] / "src/robotics_kernels/fused.py").exists(), (
-        "Fused kernels are not implemented"
-    )
-    from robotics_kernels import fused
+    assert (
+        Path(__file__).parents[2] / "src/robotics_kernels/common/fused.py"
+    ).exists(), "Fused kernels are not implemented"
+    from robotics_kernels.common import fused
 
     return fused
 

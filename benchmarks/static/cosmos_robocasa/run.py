@@ -75,7 +75,8 @@ def execute(plan):
     manifest["environment_protocol"] = "robocasa_seeded_scene_v1"
     shared.write_json(output / "case-manifest.json", manifest)
     shared.write_json(output / "paper-async.json", plan["paper_async"])
-    summaries = load_file(ROOT / "tools/summarize_experiment.py", "_robocasa_summary")
+    from robotics_bench import summary as summaries
+
     video_tools = load_file(
         ROOT / "benchmarks/static/pi05_libero/video_recorder.py", "_robocasa_video"
     )

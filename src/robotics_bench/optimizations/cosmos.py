@@ -34,7 +34,7 @@ def _modulation(x, norm, scale, shift, enabled):
     y = norm(x)
     if not enabled:
         return y * (1 + scale) + shift
-    from robotics_kernels.fused import modulate
+    from robotics_kernels.common.fused import modulate
 
     b, t, h, w, d = x.shape
     return modulate(
@@ -80,7 +80,7 @@ def _residual_modulation(
 def _residual(x, y, gate, enabled):
     if not enabled:
         return x + gate * y
-    from robotics_kernels.fused import gated_residual
+    from robotics_kernels.common.fused import gated_residual
 
     b, t, h, w, d = x.shape
     return gated_residual(
@@ -215,7 +215,7 @@ def optimize_cosmos(model, config):
                 )
             )
         if "activation_quant_fusion" in config.enabled:
-            from robotics_kernels.integer import IntegerLinear
+            from robotics_kernels.ampere_ada.integer import IntegerLinear
 
             if not config.precision.startswith("int"):
                 raise ValueError("activation_quant_fusion requires an integer backend")
@@ -312,7 +312,7 @@ def optimize_cosmos(model, config):
         if "cuda_graph" in config.enabled:
             import torch
             from torch.utils import _pytree
-            from robotics_kernels.graph import CudaGraphCall
+            from robotics_kernels.common.graph import CudaGraphCall
 
             original = model.net.forward
             graph = None

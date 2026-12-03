@@ -15,10 +15,10 @@ import torch
 def test_integer_linear_matches_quantized_reference_on_nondefault_stream(
     bits, shape, tactic
 ):
-    assert (Path(__file__).parents[2] / "src/robotics_kernels/integer.py").exists(), (
-        "Integer backend is not implemented"
-    )
-    from robotics_kernels.integer import IntegerLinear
+    assert (
+        Path(__file__).parents[2] / "src/robotics_kernels/ampere_ada/integer.py"
+    ).exists(), "Integer backend is not implemented"
+    from robotics_kernels.ampere_ada.integer import IntegerLinear
 
     m, n, k = shape
     stream = torch.cuda.Stream()
@@ -43,7 +43,7 @@ def test_integer_linear_matches_quantized_reference_on_nondefault_stream(
 
 @pytest.mark.parametrize("bits", [4, 8])
 def test_fused_gelu_pack_matches_separate_integer_path(bits):
-    from robotics_kernels.integer import IntegerLinear
+    from robotics_kernels.ampere_ada.integer import IntegerLinear
 
     layer = IntegerLinear.from_linear(
         torch.nn.Linear(256, 80, device="cuda", dtype=torch.bfloat16).eval(), bits=bits
