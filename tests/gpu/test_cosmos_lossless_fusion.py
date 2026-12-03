@@ -1,8 +1,8 @@
 """GPU parity checks for strided zero-copy modulation/residual and fused QK-Norm+RoPE."""
 
 import pytest
-import torch
 
+torch = pytest.importorskip("torch")
 if not torch.cuda.is_available():
     pytest.skip(
         "CUDA is required for Cosmos GPU fusion checks", allow_module_level=True
