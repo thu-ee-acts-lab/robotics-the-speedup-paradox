@@ -76,9 +76,8 @@ def execute(plan):
     shared.write_json(output / "case-manifest.json", manifest)
     shared.write_json(output / "paper-async.json", plan["paper_async"])
     summaries = load_file(ROOT / "tools/summarize_experiment.py", "_robocasa_summary")
-    video_tools = load_file(
-        ROOT / "benchmarks/static/pi05_libero/video_recorder.py", "_robocasa_video"
-    )
+    from robotics_bench.protocols.video_recorder import EpisodeVideoRecorder
+
     environment = {
         "CUDA_VISIBLE_DEVICES": plan["gpu"],
         "MUJOCO_GL": "egl",
@@ -152,7 +151,7 @@ def execute(plan):
             if opts["record_video"]:
                 import imageio.v2 as imageio
 
-                video = video_tools.EpisodeVideoRecorder(
+                video = EpisodeVideoRecorder(
                     output,
                     opts["episodes"],
                     opts["video_fps"],
@@ -164,20 +163,9 @@ def execute(plan):
                 (output / "requests.jsonl").open("x") as requests,
             ):
                 for index, item in enumerate(planned):
-                    video_callback = None
-
-                    def on_frame(frame):
-                        nonlocal video_callback
-                        if video_callback is None:
-                            video_callback = video.start(
-                                [(item["task"], simulator.description, [index])], 0
-                            )
-
-                        class FrameBatch:
-                            def render(self):
-                                return [frame]
-
-                        video_callback(FrameBatch())
+                    on_frame = (
+                        video.start_single(item["task"], index) if video else None
+                    )
 
                     def on_request(request):
                         if request["inference_index"] == 1:
@@ -204,7 +192,7 @@ def execute(plan):
                         n_action_steps=opts["n_action_steps"],
                         schedule=opts["schedule"],
                         overlap_actions=opts["overlap_actions"],
-                        on_frame=on_frame if video else None,
+                        on_frame=on_frame,
                         on_request=on_request,
                     )
                     row.update(
