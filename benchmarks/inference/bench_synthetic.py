@@ -21,6 +21,7 @@ from __future__ import annotations
 import argparse
 import csv
 from contextlib import nullcontext
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from enum import Enum
 import importlib.util
@@ -92,9 +93,9 @@ def _install_cosmos_stubs_if_missing():
         IMAGE = "image"
         VIDEO = "video"
 
+    @dataclass
     class _SACConfig:
-        def __init__(self, mode: str = "none"):
-            self.mode = mode
+        mode: str = "none"
 
         def get_context_fn(self):
             return None
