@@ -67,7 +67,10 @@ def optimize_pi05(model, config):
     }
     try:
         if "projection_fusion" in config.enabled:
-            from robotics_kernels.projections import ProjectionGroup, ProjectionSlice
+            from robotics_kernels.common.projections import (
+                ProjectionGroup,
+                ProjectionSlice,
+            )
 
             for name, module in list(model.named_modules()):
                 names = None
@@ -423,7 +426,7 @@ def optimize_pi05(model, config):
 
             p.bind(model, "embed_prefix", prefix)
             p.bind(model, "embed_suffix", suffix)
-            from robotics_kernels.graph import CudaGraphCall
+            from robotics_kernels.common.graph import CudaGraphCall
 
             eager = model.sample_actions
             image_count = None

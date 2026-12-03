@@ -143,14 +143,10 @@ def paper_contract(options):
 
 
 def write_episode_summary(output, ledger):
-    source = Path(__file__).resolve().parents[3] / "tools/summarize_experiment.py"
-    spec = importlib.util.spec_from_file_location(
-        "_robotics_experiment_summary", source
-    )
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    report = module.write_run_summary(output, ledger.rows, max_steps=ledger.max_steps)
-    print(module.markdown_report(report))
+    from robotics_bench import summary
+
+    report = summary.write_run_summary(output, ledger.rows, max_steps=ledger.max_steps)
+    print(summary.markdown_report(report))
     return {
         "markdown": str(output / "episode-summary.md"),
         "json": str(output / "episode-summary.json"),
