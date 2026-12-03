@@ -21,14 +21,16 @@ def _pack_modulated_row(
     K: tl.constexpr,
     PAD: tl.constexpr,
     TOKENS: tl.constexpr,
+    SS: tl.constexpr,
+    HS: tl.constexpr,
     BITS: tl.constexpr,
     BLOCK: tl.constexpr,
 ):
     index = tl.arange(0, BLOCK)
     valid = index < K
-    offset = row // TOKENS * K + index
-    scale = tl.load(SCALE + offset, valid, 0).to(tl.float32)
-    shift = tl.load(SHIFT + offset, valid, 0).to(tl.float32)
+    cond_row = row // TOKENS
+    scale = tl.load(SCALE + cond_row * SS + index, valid, 0).to(tl.float32)
+    shift = tl.load(SHIFT + cond_row * HS + index, valid, 0).to(tl.float32)
     factor = (1.0 + scale).to(x.dtype).to(tl.float32)
     product = (x.to(tl.float32) * factor).to(x.dtype).to(tl.float32)
     value = (product + shift).to(x.dtype).to(tl.float32)
@@ -57,13 +59,15 @@ def _prepare_modulation(
     K: tl.constexpr,
     PAD: tl.constexpr,
     TOKENS: tl.constexpr,
+    SS: tl.constexpr,
+    HS: tl.constexpr,
     BITS: tl.constexpr,
     BLOCK: tl.constexpr,
 ):
     row = tl.program_id(0)
     index = tl.arange(0, BLOCK)
     x = tl.load(X + row * K + index, index < K, 0)
-    _pack_modulated_row(x, row, SCALE, SHIFT, Q, S, K, PAD, TOKENS, BITS, BLOCK)
+    _pack_modulated_row(x, row, SCALE, SHIFT, Q, S, K, PAD, TOKENS, SS, HS, BITS, BLOCK)
 
 
 @triton.jit
@@ -77,6 +81,8 @@ def _normalize_pack_row(
     K: tl.constexpr,
     PAD: tl.constexpr,
     TOKENS: tl.constexpr,
+    SS: tl.constexpr,
+    HS: tl.constexpr,
     BITS: tl.constexpr,
     BLOCK: tl.constexpr,
     EPS: tl.constexpr,
@@ -91,7 +97,7 @@ def _normalize_pack_row(
     # order still differs from native LayerNorm; this is not bitwise guaranteed.
     normalized = (centered * tl.rsqrt(variance + EPS)).to(x.dtype)
     _pack_modulated_row(
-        normalized, row, SCALE, SHIFT, Q, S, K, PAD, TOKENS, BITS, BLOCK
+        normalized, row, SCALE, SHIFT, Q, S, K, PAD, TOKENS, SS, HS, BITS, BLOCK
     )
 
 
@@ -105,6 +111,8 @@ def _prepare_norm_modulation(
     K: tl.constexpr,
     PAD: tl.constexpr,
     TOKENS: tl.constexpr,
+    SS: tl.constexpr,
+    HS: tl.constexpr,
     BITS: tl.constexpr,
     BLOCK: tl.constexpr,
     EPS: tl.constexpr,
@@ -112,7 +120,9 @@ def _prepare_norm_modulation(
     row = tl.program_id(0)
     index = tl.arange(0, BLOCK)
     x = tl.load(X + row * K + index, index < K, 0)
-    _normalize_pack_row(x, row, SCALE, SHIFT, Q, S, K, PAD, TOKENS, BITS, BLOCK, EPS)
+    _normalize_pack_row(
+        x, row, SCALE, SHIFT, Q, S, K, PAD, TOKENS, SS, HS, BITS, BLOCK, EPS
+    )
 
 
 @triton.jit
@@ -125,11 +135,14 @@ def _prepare_residual_norm_modulation(
     K: tl.constexpr,
     PAD: tl.constexpr,
     TOKENS: tl.constexpr,
+    SS: tl.constexpr,
+    HS: tl.constexpr,
     BITS: tl.constexpr,
     BLOCK: tl.constexpr,
     EPS: tl.constexpr,
     Y,
     GATE,
+    GS: tl.constexpr,
     RESIDUAL,
 ):
     row = tl.program_id(0)
@@ -137,12 +150,12 @@ def _prepare_residual_norm_modulation(
     valid = index < K
     x = tl.load(X + row * K + index, valid, 0)
     y = tl.load(Y + row * K + index, valid, 0).to(tl.float32)
-    gate = tl.load(GATE + row // TOKENS * K + index, valid, 0).to(tl.float32)
+    gate = tl.load(GATE + (row // TOKENS) * GS + index, valid, 0).to(tl.float32)
     product = (y * gate).to(x.dtype).to(tl.float32)
     residual = (x.to(tl.float32) + product).to(x.dtype)
     tl.store(RESIDUAL + row * K + index, residual, valid)
     _normalize_pack_row(
-        residual, row, SCALE, SHIFT, Q, S, K, PAD, TOKENS, BITS, BLOCK, EPS
+        residual, row, SCALE, SHIFT, Q, S, K, PAD, TOKENS, SS, HS, BITS, BLOCK, EPS
     )
 
 
@@ -191,7 +204,10 @@ def _prepare(x, scale, shift, bits, *, eps=None, residual=None):
             raise ValueError(
                 "Modulation scale and shift must match B,1,D, dtype and device"
             )
-    scale, shift = scale.contiguous(), shift.contiguous()
+    if scale.stride(-1) != 1:
+        scale = scale.contiguous()
+    if shift.stride(-1) != 1:
+        shift = shift.contiguous()
     if residual is not None:
         y, gate = residual
         if (
@@ -204,7 +220,8 @@ def _prepare(x, scale, shift, bits, *, eps=None, residual=None):
             or gate.device != x.device
         ):
             raise ValueError("Residual operands must match BF16 input and B,1,D gate")
-        gate = gate.contiguous()
+        if gate.stride(-1) != 1:
+            gate = gate.contiguous()
         residual_out = torch.empty_like(x)
     rows, padded = b * tokens, triton.cdiv(k, 128) * 128
     data = torch.empty(
@@ -218,7 +235,7 @@ def _prepare(x, scale, shift, bits, *, eps=None, residual=None):
         extra = {} if eps is None else {"EPS": eps}
         if residual is not None:
             kernel = _prepare_residual_norm_modulation
-            extra.update(Y=y, GATE=gate, RESIDUAL=residual_out)
+            extra.update(Y=y, GATE=gate, GS=gate.stride(0), RESIDUAL=residual_out)
         kernel[(rows,)](
             x,
             scale,
@@ -228,6 +245,8 @@ def _prepare(x, scale, shift, bits, *, eps=None, residual=None):
             k,
             padded,
             tokens,
+            scale.stride(0),
+            shift.stride(0),
             bits,
             triton.next_power_of_2(padded),
             num_warps=4 if padded <= 2048 else 8,

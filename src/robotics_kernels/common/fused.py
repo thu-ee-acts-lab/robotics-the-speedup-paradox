@@ -46,13 +46,21 @@ def _rope(
 
 @triton.jit
 def _residual(
-    X, Y, G, OUT, T: tl.constexpr, D: tl.constexpr, N: tl.constexpr, BLOCK: tl.constexpr
+    X,
+    Y,
+    G,
+    OUT,
+    T: tl.constexpr,
+    D: tl.constexpr,
+    GS: tl.constexpr,
+    N: tl.constexpr,
+    BLOCK: tl.constexpr,
 ):
     i = tl.program_id(0) * BLOCK + tl.arange(0, BLOCK)
     mask = i < N
     x = tl.load(X + i, mask, 0)
     y = tl.load(Y + i, mask, 0).to(tl.float32)
-    gate = tl.load(G + i // (T * D) * D + i % D, mask, 0).to(tl.float32)
+    gate = tl.load(G + i // (T * D) * GS + i % D, mask, 0).to(tl.float32)
     product = (y * gate).to(x.dtype).to(tl.float32)
     tl.store(OUT + i, (x.to(tl.float32) + product).to(x.dtype), mask)
 
@@ -140,9 +148,13 @@ def gated_residual(x, y, gate):
         x.ndim != 3
         or y.shape != x.shape
         or gate.shape != (x.shape[0], 1, x.shape[2])
-        or not all(t.is_contiguous() for t in (x, y, gate))
+        or not x.is_contiguous()
+        or not y.is_contiguous()
+        or gate.stride(-1) != 1
     ):
-        raise ValueError("Gated residual expects contiguous B,T,D and B,1,D")
+        raise ValueError(
+            "Gated residual expects contiguous B,T,D and unit-stride B,1,D"
+        )
     out = torch.empty_like(x)
     with torch.cuda.device(x.device):
         _residual[(triton.cdiv(x.numel(), 256),)](
@@ -152,6 +164,7 @@ def gated_residual(x, y, gate):
             out,
             x.shape[1],
             x.shape[2],
+            gate.stride(0),
             x.numel(),
             256,
             enable_fp_fusion=False,
@@ -241,14 +254,24 @@ def norm_affine(x, inv, scale, shift=None):
 
 @triton.jit
 def _modulate(
-    X, S, H, OUT, T: tl.constexpr, D: tl.constexpr, N: tl.constexpr, BLOCK: tl.constexpr
+    X,
+    S,
+    H,
+    OUT,
+    T: tl.constexpr,
+    D: tl.constexpr,
+    SS: tl.constexpr,
+    HS: tl.constexpr,
+    N: tl.constexpr,
+    BLOCK: tl.constexpr,
 ):
     i = tl.program_id(0) * BLOCK + tl.arange(0, BLOCK)
     valid = i < N
     x = tl.load(X + i, valid, 0)
-    off = i // (T * D) * D + i % D
-    scale = tl.load(S + off, valid, 0).to(tl.float32)
-    shift = tl.load(H + off, valid, 0).to(tl.float32)
+    row = i // (T * D)
+    col = i % D
+    scale = tl.load(S + row * SS + col, valid, 0).to(tl.float32)
+    shift = tl.load(H + row * HS + col, valid, 0).to(tl.float32)
     scale = (1.0 + scale).to(x.dtype).to(tl.float32)
     product = (x.to(tl.float32) * scale).to(x.dtype).to(tl.float32)
     tl.store(OUT + i, (product + shift).to(x.dtype), valid)
@@ -260,9 +283,11 @@ def modulate(x, scale, shift):
         x.ndim != 3
         or scale.shape != (x.shape[0], 1, x.shape[2])
         or shift.shape != scale.shape
-        or not all(t.is_contiguous() for t in (x, scale, shift))
+        or not x.is_contiguous()
+        or scale.stride(-1) != 1
+        or shift.stride(-1) != 1
     ):
-        raise ValueError("Modulation expects contiguous B,T,D and B,1,D")
+        raise ValueError("Modulation expects contiguous B,T,D and unit-stride B,1,D")
     out = torch.empty_like(x)
     with torch.cuda.device(x.device):
         _modulate[(triton.cdiv(x.numel(), 256),)](
@@ -272,6 +297,8 @@ def modulate(x, scale, shift):
             out,
             x.shape[1],
             x.shape[2],
+            scale.stride(0),
+            shift.stride(0),
             x.numel(),
             256,
             enable_fp_fusion=False,

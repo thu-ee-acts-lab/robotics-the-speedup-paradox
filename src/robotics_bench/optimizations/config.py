@@ -26,6 +26,9 @@ COSMOS_HOTSPOT_SWITCHES = (
     "vae_spatial_padding",
     "vae_condition_prefix",
     "cross_kv_cache",
+    "fast_preprocess",
+    "adaln_batch",
+    "qk_norm_rope",
 )
 
 PRECISIONS = ("bf16", "int8", "int4", "fp8", "fp4")

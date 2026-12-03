@@ -15,8 +15,8 @@ def _modulation(x, norm, scale, shift, enabled):
         )
 
         b, t, h, w, d = x.shape
-        scale = scale.reshape(b * t, 1, d).contiguous()
-        shift = shift.reshape(b * t, 1, d).contiguous()
+        scale = scale.reshape(b * t, 1, d)
+        shift = shift.reshape(b * t, 1, d)
         if getattr(norm, "_robotics_norm_quant", False):
             packs = {
                 bits: prepare_norm_modulation(
@@ -39,8 +39,8 @@ def _modulation(x, norm, scale, shift, enabled):
     b, t, h, w, d = x.shape
     return modulate(
         y.reshape(b * t, h * w, d),
-        scale.reshape(b * t, 1, d).contiguous(),
-        shift.reshape(b * t, 1, d).contiguous(),
+        scale.reshape(b * t, 1, d),
+        shift.reshape(b * t, 1, d),
     ).reshape_as(x)
 
 
@@ -77,6 +77,57 @@ def _residual_modulation(
     return result, _modulation(result, norm, scale, shift, modulation_enabled)
 
 
+def _bind_qk_norm_rope(net, dit, patches: Patches, report: dict):
+    """Replace separate self-attn Q/K RMSNorm + 3D RoPE with 1 fused Triton kernel."""
+    from robotics_kernels.common.qk_rope import rmsnorm_rope_qk_bshd
+
+    def _compute_qkv_fused(module, x, context=None, rope_emb=None):
+        q = module.q_proj(x)
+        ctx = x if context is None else context
+        k = module.k_proj(ctx)
+        v = module.v_proj(ctx)
+        q = q.reshape(*q.shape[:-1], module.n_heads, module.head_dim)
+        k = k.reshape(*k.shape[:-1], module.n_heads, module.head_dim)
+        v = module.v_norm(v.reshape(*v.shape[:-1], module.n_heads, module.head_dim))
+        if rope_emb is not None and q.ndim == 4 and q.shape == k.shape:
+            return (
+                *rmsnorm_rope_qk_bshd(
+                    q,
+                    k,
+                    module.q_norm.weight,
+                    module.k_norm.weight,
+                    rope_emb,
+                    eps=float(getattr(module.q_norm, "eps", 1e-6)),
+                ),
+                v,
+            )
+        q = module.q_norm(q)
+        k = module.k_norm(k)
+        if rope_emb is not None:
+            q = dit.apply_rotary_pos_emb(
+                q, rope_emb, tensor_format=module.qkv_format, fused=True
+            )
+            k = dit.apply_rotary_pos_emb(
+                k, rope_emb, tensor_format=module.qkv_format, fused=True
+            )
+        return q, k, v
+
+    count = 0
+    for attn_name, attn_mod in net.named_modules():
+        if (
+            isinstance(attn_mod, dit.Attention)
+            and attn_mod.is_selfattn
+            and not attn_mod.use_wan_fp32_strategy
+            and getattr(attn_mod, "qkv_format", "bshd") == "bshd"
+            and hasattr(attn_mod.q_norm, "weight")
+            and hasattr(attn_mod.k_norm, "weight")
+        ):
+            patches.bind(attn_mod, "compute_qkv", _compute_qkv_fused)
+            report["coverage"][attn_name + ".qk_norm_rope"] = "fused_rmsnorm_rope"
+            count += 1
+    report["qk_norm_rope"] = {"enabled": True, "layers": count}
+
+
 def _residual(x, y, gate, enabled):
     if not enabled:
         return x + gate * y
@@ -86,7 +137,7 @@ def _residual(x, y, gate, enabled):
     return gated_residual(
         x.reshape(b * t, h * w, d),
         y.reshape(b * t, h * w, d).contiguous(),
-        gate.reshape(b * t, 1, d).contiguous(),
+        gate.reshape(b * t, 1, d),
     ).reshape_as(x)
 
 
@@ -112,6 +163,22 @@ def optimize_cosmos(model, config):
             report["vae_condition_prefix"] = stack.enter_context(
                 optimize_conditioning_prefix(model)
             )
+        if "fast_preprocess" in config.enabled:
+            from .cosmos_preprocess import optimize_cosmos_preprocess
+
+            report["fast_preprocess"] = stack.enter_context(
+                optimize_cosmos_preprocess(
+                    model, prefix_only="vae_condition_prefix" in config.enabled
+                )
+            )
+        if "adaln_batch" in config.enabled:
+            from .cosmos_adaln import optimize_cosmos_adaln_batch
+
+            report["adaln_batch"] = stack.enter_context(
+                optimize_cosmos_adaln_batch(model.net)
+            )
+        if "qk_norm_rope" in config.enabled:
+            _bind_qk_norm_rope(model.net, dit, patches, report)
         report["cudnn"] = {
             name: getattr(torch.backends.cudnn, name, None)
             for name in (
