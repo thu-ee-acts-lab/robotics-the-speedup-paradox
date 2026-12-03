@@ -17,14 +17,11 @@ import time
 import traceback
 
 ROOT = Path(__file__).resolve().parents[3]
-
-
-def file_hash(path):
-    digest = hashlib.sha256()
-    with path.open("rb") as stream:
-        for block in iter(lambda: stream.read(8 * 1024 * 1024), b""):
-            digest.update(block)
-    return digest.hexdigest()
+if str(ROOT / "src") not in sys.path:
+    sys.path.insert(0, str(ROOT / "src"))
+from robotics_bench.protocols import case_run as common  # noqa: E402
+from robotics_bench.protocols import lingbot_runner as protocol  # noqa: E402
+from robotics_bench.provenance import file_hash  # noqa: E402
 
 
 def load_file(path, name):
@@ -34,17 +31,9 @@ def load_file(path, name):
     return module
 
 
-common = load_file(
-    ROOT / "benchmarks/static/cosmos_libero/run.py", "_lingbot_run_helpers"
-)
-protocol = load_file(
-    ROOT / "src/robotics_bench/protocols/lingbot_runner.py", "_lingbot_protocol"
-)
-
-
 def source_identity(root):
     files = {
-        p.relative_to(root).as_posix(): hashlib.sha256(p.read_bytes()).hexdigest()
+        p.relative_to(root).as_posix(): file_hash(p)
         for p in sorted(root.rglob("*.py"))
         if ".git" not in p.parts
     }
@@ -390,16 +379,13 @@ def execute(plan):
                 max_initialization_attempts=options["max_initialization_attempts"],
             )
             from robotics_bench import summary
+            from robotics_bench.protocols.video_recorder import EpisodeVideoRecorder
 
-            video_tools = load_file(
-                ROOT / "benchmarks/static/pi05_libero/video_recorder.py",
-                "_lingbot_video",
-            )
             video = None
             if options["record_video"]:
                 import imageio.v2 as imageio
 
-                video = video_tools.EpisodeVideoRecorder(
+                video = EpisodeVideoRecorder(
                     output,
                     options["episodes"],
                     options["video_fps"],
@@ -419,20 +405,9 @@ def execute(plan):
                     planned.append({"task": options["task"], "init_state_id": seed})
                     manifest["planned_episodes"] = planned
                     common.write_json(output / "case-manifest.json", manifest)
-                    callback = (
-                        video.start(
-                            [(options["task"], simulator.description, [seed])], 0
-                        )
-                        if video
-                        else None
+                    on_frame = (
+                        video.start_single(options["task"], seed) if video else None
                     )
-
-                    def on_frame(frame):
-                        class FrameBatch:
-                            def render(self):
-                                return [frame]
-
-                        callback(FrameBatch())
 
                     def on_event(event):
                         requests.write(
@@ -454,7 +429,7 @@ def execute(plan):
                         max_steps=options["max_steps"],
                         schedule=options["schedule"],
                         overlap_actions=options["overlap_actions"],
-                        on_frame=on_frame if callback else None,
+                        on_frame=on_frame,
                         on_event=on_event,
                     )
                     row.update(

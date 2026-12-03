@@ -165,13 +165,8 @@ def build_plan(args):
         for key in ("task", "episodes", "layout_id", "style_id", "env_seed"):
             if manifest["options"][key] != options[key]:
                 raise ValueError(f"reference-run differs in {key}")
-    robocasa_identity = common._source_identity(resources["robocasa_source"])
-    robocasa_identity["python_files_sha256"] = {
-        p.relative_to(robocasa).as_posix(): common._file_hash(p)
-        for p in sorted(robocasa.rglob("*.py"))
-    }
-    robocasa_identity["python_tree_sha256"] = common._json_hash(
-        robocasa_identity["python_files_sha256"]
+    robocasa_identity = common._source_identity(
+        resources["robocasa_source"], subdir="robocasa", relative_to_subdir=True
     )
     options["model_runtime"] = args.model_runtime
     options["optimizations"] = common.configuration(args, model="cosmos").to_dict()

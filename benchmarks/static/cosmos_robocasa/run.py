@@ -11,6 +11,9 @@ import time
 import traceback
 
 ROOT = Path(__file__).resolve().parents[3]
+if str(ROOT / "src") not in sys.path:
+    sys.path.insert(0, str(ROOT / "src"))
+from robotics_bench.protocols import case_run as shared  # noqa: E402
 
 
 def load_file(path, name):
@@ -18,11 +21,6 @@ def load_file(path, name):
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
-
-
-shared = load_file(
-    Path(__file__).parent.parent / "cosmos_libero/run.py", "_cosmos_run_helpers"
-)
 
 
 def check_reference(reference, index, actual):
@@ -76,10 +74,8 @@ def execute(plan):
     shared.write_json(output / "case-manifest.json", manifest)
     shared.write_json(output / "paper-async.json", plan["paper_async"])
     from robotics_bench import summary as summaries
+    from robotics_bench.protocols.video_recorder import EpisodeVideoRecorder
 
-    video_tools = load_file(
-        ROOT / "benchmarks/static/pi05_libero/video_recorder.py", "_robocasa_video"
-    )
     environment = {
         "CUDA_VISIBLE_DEVICES": plan["gpu"],
         "MUJOCO_GL": "egl",
@@ -153,7 +149,7 @@ def execute(plan):
             if opts["record_video"]:
                 import imageio.v2 as imageio
 
-                video = video_tools.EpisodeVideoRecorder(
+                video = EpisodeVideoRecorder(
                     output,
                     opts["episodes"],
                     opts["video_fps"],
@@ -165,20 +161,9 @@ def execute(plan):
                 (output / "requests.jsonl").open("x") as requests,
             ):
                 for index, item in enumerate(planned):
-                    video_callback = None
-
-                    def on_frame(frame):
-                        nonlocal video_callback
-                        if video_callback is None:
-                            video_callback = video.start(
-                                [(item["task"], simulator.description, [index])], 0
-                            )
-
-                        class FrameBatch:
-                            def render(self):
-                                return [frame]
-
-                        video_callback(FrameBatch())
+                    on_frame = (
+                        video.start_single(item["task"], index) if video else None
+                    )
 
                     def on_request(request):
                         if request["inference_index"] == 1:
@@ -205,7 +190,7 @@ def execute(plan):
                         n_action_steps=opts["n_action_steps"],
                         schedule=opts["schedule"],
                         overlap_actions=opts["overlap_actions"],
-                        on_frame=on_frame if video else None,
+                        on_frame=on_frame,
                         on_request=on_request,
                     )
                     row.update(

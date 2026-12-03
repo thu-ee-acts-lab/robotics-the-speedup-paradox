@@ -4,14 +4,11 @@ from __future__ import annotations
 
 import argparse
 import ast
-import hashlib
-import importlib.util
 import json
 import math
 import os
 from pathlib import Path
 import re
-import subprocess
 import sys
 
 
@@ -29,6 +26,14 @@ from robotics_bench.optimizations.entry import add_arguments, configuration  # n
 from robotics_bench.paths_config import (  # noqa: E402
     add_paths_file_argument,
     resolve_path_args,
+)
+from robotics_bench.protocols.paper_async import (  # noqa: E402
+    paper_async_contract as _paper_contract,
+)
+from robotics_bench.provenance import (  # noqa: E402
+    file_hash as _file_hash,
+    json_hash as _json_hash,
+    source_identity as _shared_source_identity,
 )
 
 RESOURCE_ENV = {
@@ -159,14 +164,6 @@ def _options(args):
     return options
 
 
-def _paper_contract(options):
-    source = REPOSITORY / "benchmarks/static/pi05_libero/paper_async.py"
-    spec = importlib.util.spec_from_file_location("_cosmos_paper_contract", source)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module.paper_async_contract(options)
-
-
 def _required_file(path):
     if not path.is_file():
         raise ValueError(f"Required file is missing: {path}")
@@ -255,51 +252,10 @@ def _check_statistics(path):
                 raise ValueError(f"{name} must contain {size} finite numbers")
 
 
-def _file_hash(path):
-    digest = hashlib.sha256()
-    with path.open("rb") as stream:
-        for block in iter(lambda: stream.read(8 * 1024 * 1024), b""):
-            digest.update(block)
-    return digest.hexdigest()
-
-
-def _json_hash(value):
-    return hashlib.sha256(
-        json.dumps(value, sort_keys=True, allow_nan=False).encode()
-    ).hexdigest()
-
-
-def _source_identity(root):
-    files = {
-        path.relative_to(root).as_posix(): _file_hash(path)
-        for path in sorted((root / "cosmos_policy").rglob("*.py"))
-        if path.is_file()
-    }
-    identity = {
-        "python_files_sha256": files,
-        "python_tree_sha256": _json_hash(files),
-        "git_available": (root / ".git").exists(),
-    }
-    if identity["git_available"]:
-        try:
-
-            def git(*arguments):
-                return subprocess.check_output(
-                    ["git", "-C", str(root), *arguments],
-                    stderr=subprocess.PIPE,
-                    timeout=10,
-                )
-
-            identity["git_head"] = git("rev-parse", "HEAD").decode().strip()
-            identity["git_dirty"] = bool(
-                git("status", "--porcelain", "--untracked-files=all")
-            )
-            identity["git_diff_sha256"] = hashlib.sha256(
-                git("diff", "HEAD")
-            ).hexdigest()
-        except (OSError, subprocess.SubprocessError) as exc:
-            identity["git_identity_error"] = type(exc).__name__
-    return identity
+def _source_identity(root, *, subdir="cosmos_policy", relative_to_subdir=False):
+    return _shared_source_identity(
+        root, subdirs=(subdir,), relative_to_subdir=relative_to_subdir
+    )
 
 
 def _entry_identity():

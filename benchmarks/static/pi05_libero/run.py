@@ -32,6 +32,14 @@ from robotics_bench.paths_config import (  # noqa: E402
     add_paths_file_argument,
     resolve_path_args,
 )
+from robotics_bench.protocols.paper_async import (  # noqa: E402
+    paper_async_contract as paper_contract,
+)
+from robotics_bench.protocols.video_recorder import EpisodeVideoRecorder  # noqa: E402
+from robotics_bench.provenance import (  # noqa: E402
+    egl_index as egl_device_index,
+    file_hash,
+)
 
 PI05_RESOURCE_ENV = {
     "sim_source": "ROBOTICS_SIM_SOURCE",
@@ -50,14 +58,6 @@ def read_object(path):
     if not isinstance(data, dict):
         raise ValueError(f"Expected a JSON object: {path}")
     return data
-
-
-def file_hash(path):
-    digest = hashlib.sha256()
-    with path.open("rb") as stream:
-        for block in iter(lambda: stream.read(8 * 1024 * 1024), b""):
-            digest.update(block)
-    return digest.hexdigest()
 
 
 def required_file(path):
@@ -141,16 +141,6 @@ def load_options(path, cli_options=None):
         )
     paper_contract(options)
     return options
-
-
-def paper_contract(options):
-    # Resolve our own helper by file, including under runpy/spawn imports.
-    spec = importlib.util.spec_from_file_location(
-        "pi05_paper_async_contract", Path(__file__).with_name("paper_async.py")
-    )
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module.paper_async_contract(options)
 
 
 def write_episode_summary(output, ledger):
@@ -439,27 +429,11 @@ def build_plan(args):
     }
 
 
-def egl_device_index(selector):
-    if selector.isdigit():
-        return selector
-    listing = subprocess.check_output(
-        ["nvidia-smi", "--query-gpu=index,uuid", "--format=csv,noheader,nounits"],
-        text=True,
-        timeout=10,
-    )
-    for line in listing.splitlines():
-        index, uuid = (part.strip() for part in line.split(",", 1))
-        if uuid == selector:
-            return index
-    raise ValueError("Cannot resolve GPU UUID to an EGL device index")
-
-
 def execute(plan):
     # Load our own standard-library guard before exposing external imports.
     from load_guard import checkpoint_load_guard
     from libero_adapter import make_lerobot_libero_env
     from evaluation_audit import evaluation_audit
-    from video_recorder import EpisodeVideoRecorder
 
     output = Path(plan["output_dir"])
     output.mkdir(parents=True, exist_ok=False)
@@ -476,6 +450,7 @@ def execute(plan):
     original_argv = sys.argv[:]
     original_path = sys.path[:]
     original_cwd = Path.cwd()
+    original_env = os.environ.copy()
     try:
         os.environ.update(
             {
@@ -585,6 +560,8 @@ def execute(plan):
         )
         raise
     finally:
+        os.environ.clear()
+        os.environ.update(original_env)
         sys.argv = original_argv
         sys.path[:] = original_path
         os.chdir(original_cwd)

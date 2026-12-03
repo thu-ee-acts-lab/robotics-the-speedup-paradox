@@ -1,18 +1,25 @@
 """Run one native Cosmos Policy / LIBERO environment at a time."""
 
-from contextlib import contextmanager, redirect_stderr, redirect_stdout
 from datetime import datetime, timezone
 import importlib.metadata
 import importlib.util
 import json
 import os
 from pathlib import Path
-import subprocess
 import sys
 import time
 import traceback
 
 ROOT = Path(__file__).resolve().parents[3]
+if str(ROOT / "src") not in sys.path:
+    sys.path.insert(0, str(ROOT / "src"))
+from robotics_bench.protocols.case_run import (  # noqa: E402
+    console_log,
+    coverage_report,
+    egl_index,
+    evaluation_results,
+    write_json,
+)
 
 
 def load_file(path, name):
@@ -20,54 +27,6 @@ def load_file(path, name):
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
-
-
-def write_json(path, value):
-    temporary = path.with_name(path.name + ".tmp")
-    temporary.write_text(json.dumps(value, indent=2, allow_nan=False) + "\n")
-    temporary.replace(path)
-
-
-class _Tee:
-    def __init__(self, original, log):
-        self.original, self.log = original, log
-
-    def write(self, text):
-        self.log.write(text)
-        self.log.flush()
-        return self.original.write(text)
-
-    def flush(self):
-        self.log.flush()
-        self.original.flush()
-
-    def __getattr__(self, name):
-        return getattr(self.original, name)
-
-
-@contextmanager
-def console_log(path):
-    with path.open("x", encoding="utf-8", buffering=1) as log:
-        with (
-            redirect_stdout(_Tee(sys.stdout, log)),
-            redirect_stderr(_Tee(sys.stderr, log)),
-        ):
-            yield
-
-
-def egl_index(selector):
-    if selector.isdigit():
-        return selector
-    listing = subprocess.check_output(
-        ["nvidia-smi", "--query-gpu=index,uuid", "--format=csv,noheader,nounits"],
-        text=True,
-        timeout=10,
-    )
-    for line in listing.splitlines():
-        index, uuid = (part.strip() for part in line.split(",", 1))
-        if uuid == selector:
-            return index
-    raise ValueError("GPU UUID is not present in the NVIDIA device list")
 
 
 def allocate_episodes(tasks, count, selected_ids=None):
@@ -102,55 +61,11 @@ def allocate_episodes(tasks, count, selected_ids=None):
     ]
 
 
-def coverage_report(planned, rows, max_steps, status, error=None):
-    expected = {}
-    for item in planned:
-        expected.setdefault(item["task"], []).append(item["init_state_id"])
-    tasks = {}
-    for task, ids in expected.items():
-        finished = [row for row in rows if row["task"] == task]
-        tasks[task] = {
-            "episodes": len(finished),
-            "successes": sum(row["success"] for row in finished),
-            "init_state_ids": sorted(row["init_state_id"] for row in finished),
-            "expected_init_state_ids": ids,
-        }
-    value = {
-        "status": status,
-        "expected_episodes": len(planned),
-        "completed_episodes": len(rows),
-        "successes": sum(row["success"] for row in rows),
-        "max_primitive_steps": max_steps,
-        "tasks": tasks,
-        "updated_at": datetime.now(timezone.utc).isoformat(),
-    }
-    if error:
-        value["error"] = error
-    return value
-
-
-def evaluation_results(rows):
-    results = {}
-    for task in ["overall", *sorted({row["task"] for row in rows})]:
-        selected = (
-            rows if task == "overall" else [row for row in rows if row["task"] == task]
-        )
-        results[task] = {
-            "episodes": len(selected),
-            "successes": sum(row["success"] for row in selected),
-            "pc_successes": 100
-            * sum(row["success"] for row in selected)
-            / len(selected),
-            "avg_episode_length": sum(row["primitive_steps"] for row in selected)
-            / len(selected),
-        }
-    return results
-
-
 def execute(plan, *, engine_type=None, suite_type=None):
     """Execute the case; injectable adapters allow CPU lifecycle verification."""
     sys.path.insert(0, str(ROOT / "src"))
     from robotics_bench.protocols.static_runner import run_episode
+    from robotics_bench.protocols.video_recorder import EpisodeVideoRecorder
 
     if engine_type is None:
         from robotics_bench.engines.cosmos import CosmosEngine
@@ -162,9 +77,6 @@ def execute(plan, *, engine_type=None, suite_type=None):
         suite_type = LiberoSuite
     from robotics_bench import summary as summaries
 
-    videos = load_file(
-        ROOT / "benchmarks/static/pi05_libero/video_recorder.py", "_cosmos_video"
-    )
     output = Path(plan["output_dir"])
     output.mkdir(parents=True, exist_ok=False)
     options, assets = plan["options"], plan["resources"]
@@ -250,7 +162,7 @@ def execute(plan, *, engine_type=None, suite_type=None):
             if limit != 0:
                 import imageio.v2 as imageio
 
-                video = videos.EpisodeVideoRecorder(
+                video = EpisodeVideoRecorder(
                     output,
                     len(planned) if limit == "all" else limit,
                     options["video_fps"],
@@ -275,27 +187,11 @@ def execute(plan, *, engine_type=None, suite_type=None):
                         raise RuntimeError(
                             "Simulator task identity differs from the planned episode"
                         )
-                    video_callback = (
-                        video.start(
-                            [
-                                (
-                                    item["task"],
-                                    item["description"],
-                                    [item["init_state_id"]],
-                                )
-                            ],
-                            0,
-                        )
+                    on_frame = (
+                        video.start_single(item["task"], item["init_state_id"])
                         if video
                         else None
                     )
-
-                    def on_frame(frame):
-                        class FrameBatch:
-                            def render(self):
-                                return [frame]
-
-                        video_callback(FrameBatch())
 
                     def on_request(request):
                         requests.write(
@@ -322,7 +218,7 @@ def execute(plan, *, engine_type=None, suite_type=None):
                         n_action_steps=options["n_action_steps"],
                         schedule=options["schedule"],
                         overlap_actions=options["overlap_actions"],
-                        on_frame=on_frame if video_callback else None,
+                        on_frame=on_frame,
                         on_request=on_request,
                     )
                     if (row["task"], row["init_state_id"], row["env_seed"]) != (

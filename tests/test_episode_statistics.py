@@ -1,19 +1,8 @@
 """Synthetic, CPU-only checks for pooled episode and failure-budget statistics."""
 
-import importlib.util
-from pathlib import Path
-
 import pytest
 
-MODULE = Path(__file__).resolve().parents[1] / "tools/episode_statistics.py"
-
-
-def summarize(records, **kwargs):
-    assert MODULE.is_file(), "episode_statistics.py is not implemented"
-    spec = importlib.util.spec_from_file_location("episode_statistics_tested", MODULE)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module.summarize_episodes(records, **kwargs)
+from robotics_bench.statistics import summarize_episodes as summarize
 
 
 def record(task, initial, success, steps, seed=7):
