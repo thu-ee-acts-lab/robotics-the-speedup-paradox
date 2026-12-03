@@ -15,6 +15,13 @@ import torch
 from transformers import AutoModel, AutoTokenizer, PretrainedConfig, PreTrainedModel
 
 
+def _linear_in_dtype(linear: torch.nn.Module) -> torch.dtype:
+    weight = getattr(linear, "weight", None)
+    if weight is not None and weight.dtype.is_floating_point:
+        return weight.dtype
+    return torch.bfloat16
+
+
 class VLMWithExpertModel(torch.nn.Module):
     def __init__(
         self,
@@ -210,14 +217,14 @@ class VLMWithExpertModel(torch.nn.Module):
         assert q_in is not None, "q_in should not be None"
 
         attn_layer = layer.self_attn
-        q_in = layer.input_layernorm(q_in).to(dtype=attn_layer.q_proj.weight.dtype)
+        q_in = layer.input_layernorm(q_in).to(dtype=_linear_in_dtype(attn_layer.q_proj))
         if k_in is None and v_in is None:
             k_in = q_in
             v_in = q_in
         else:
-            v_in = v_in.to(dtype=attn_layer.v_proj.weight.dtype)
+            v_in = v_in.to(dtype=_linear_in_dtype(attn_layer.v_proj))
             if hasattr(attn_layer, "k_proj"):
-                k_in = k_in.to(dtype=attn_layer.k_proj.weight.dtype)
+                k_in = k_in.to(dtype=_linear_in_dtype(attn_layer.k_proj))
 
         v_shape = (*v_in.shape[:-1], -1, attn_layer.head_dim)
         q_shape = (*q_in.shape[:-1], -1, attn_layer.head_dim)
@@ -574,8 +581,9 @@ class VLMWithExpertModel(torch.nn.Module):
                         continue
 
                     end = start + hidden_states.shape[1]
-                    if att_output.dtype != layer.self_attn.o_proj.weight.dtype:
-                        att_output = att_output.to(layer.self_attn.o_proj.weight.dtype)
+                    target_dtype = _linear_in_dtype(layer.self_attn.o_proj)
+                    if att_output.dtype != target_dtype:
+                        att_output = att_output.to(target_dtype)
 
                     att_out = att_output[:, start:end]
                     out_emb = layer.self_attn.o_proj(att_out)

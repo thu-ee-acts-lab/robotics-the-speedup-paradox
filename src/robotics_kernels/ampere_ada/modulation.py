@@ -269,6 +269,14 @@ class PackedActivations:
             raise ValueError("A consumer requested an unprepared integer format")
         return self.packs[bits]
 
+    @property
+    def shape(self):
+        first = next(iter(self.packs.values()))
+        return (*first.shape, first.logical_k)
+
+    def to(self, *args, **kwargs):
+        return self
+
     def with_leading_shape(self, shape):
         shape = tuple(shape)
         if (
