@@ -25,21 +25,24 @@
 
 ```mermaid
 flowchart LR
-    accTitle: Implemented Static Case Architecture
-    accDescr: Three case launchers call owned model execution code through the Pi05 evaluator bridge or Cosmos engine. Optional optimization adapters use independent kernels. Simulator and framework dependencies remain external. Runs produce artifacts for CPU analysis.
-    resources["Resource preparation"] -. "local paths" .-> case_cli["Static case CLI and preflight"]
-    case_cli -->|pi05| evaluator["External evaluator bridge"]
-    case_cli -->|Cosmos| runner["Static runner"]
-    runner --> engine["Cosmos engine"]
-    runner --> simulator["LIBERO or RoboCasa adapter"]
-    engine --> models["Owned PI0.5 / Cosmos execution"]
-    evaluator --> models
-    models --> optimizations["Optional optimization adapters"]
+    accTitle: Implemented Case Architecture
+    accDescr: Static and dynamic case launchers bind resources via paths-file or flags and dispatch to separate runners. Optional optimization adapters inject unidirectionally into owned model execution using independent kernels. Simulator and framework dependencies remain external. Runs produce artifacts for CPU analysis.
+    resources["Resource prep / --paths-file"] -. "local paths" .-> case_cli["Case CLI & preflight"]
+    case_cli -->|static| runner["Static runners (PI0.5 / Cosmos / LingBot)"]
+    case_cli -->|dynamic| dyn_runner["Dynamic runners (KINETIX / DOM)"]
+    runner --> engine["Policy engines"]
+    runner --> simulator["LIBERO / RoboCasa / RoboTwin adapters"]
+    dyn_runner --> dyn_engine["KINETIX flow / DynamicVLA"]
+    dyn_runner --> dyn_sim["Jax2D / Isaac DOM"]
+    engine --> models["Owned model execution"]
+    dyn_engine --> models
+    optimizations["Optional optimization adapters"] -. "unidirectional inject" .-> models
     optimizations --> kernels["Independent robotics kernels"]
-    models --> dependencies["External framework / VAE / attention services"]
+    models --> dependencies["External framework / VAE / attention / SDK deps"]
     simulator --> native_env["Native simulator"]
-    evaluator --> artifacts["Run artifacts"]
-    runner --> artifacts
+    dyn_sim --> native_env
+    runner --> artifacts["Run artifacts"]
+    dyn_runner --> artifacts
     artifacts --> analysis["CPU summaries and metrics"]
 ```
 
@@ -69,8 +72,8 @@ KINETIX 每次读取 symbolic 观测并预测 8 条动作，执行前 4 条后�
 | [Cosmos RoboCasa入口](../benchmarks/static/cosmos_robocasa/run.py) / [配置](../benchmarks/static/cosmos_robocasa/config.py) | 固定任务/场景清单、初始化保存和reference比对 |
 | [Cosmos引擎](../src/robotics_bench/engines/cosmos.py) | 原生模型加载、统计量和T5、图像预处理、动作块推理 |
 | [Cosmos加载审计](../src/robotics_bench/engines/cosmos_load_guard.py) | 检查实际权重加载覆盖；限定允许的元数据兼容项 |
-| [模型执行代码](../src/robotics_bench/models/) | PI0.5和Cosmos主要forward；各目录记录原始来源哈希 |
-| [优化适配](../src/robotics_bench/optimizations/) / [算子](../src/robotics_kernels/README.md) | 实例范围开关、BF16融合、图缓存和显式低精度后端 |
+| [模型执行代码](../src/robotics_bench/models/) | PI0.5、Cosmos 与 DynamicVLA 主要 forward；不反向依赖优化层，各目录记录来源哈希 |
+| [优化适配](../src/robotics_bench/optimizations/) / [算子](../src/robotics_kernels/README.md) | 实例范围开关、单向注入 BF16 融合、图缓存和显式低精度后端 |
 | [推理实验](../benchmarks/inference/README.md) / [profile导出](../src/robotics_bench/profiling/) | 完整policy调用计时、数值比较、实测ledger和逐轮图表 |
 | [LIBERO adapter](../src/robotics_bench/simulators/libero.py) | 任务初态、环境reset/step、成功与渲染 |
 | [RoboCasa adapter](../src/robotics_bench/simulators/robocasa.py) | 场景初始化、动态语言、三相机、控制器动作映射 |
@@ -79,7 +82,7 @@ KINETIX 每次读取 symbolic 观测并预测 8 条动作，执行前 4 条后�
 | [统计核心](../tools/episode_statistics.py) / [汇总入口](../tools/summarize_experiment.py) | 失败预算、仅成功统计、任务加权、结果输出 |
 | [加速比工具](../tools/compare_speedups.py) / [轨迹工具](../tools/embodied/README.md) | 声明时间域下的baseline比较、轨迹及导数指标 |
 
-阅读代码时，先看 case 的 README 和配置，再看入口、模型引擎和模拟器，最后看 runner 与统计。RoboCasa 目前复用 Cosmos LIBERO 入口的日志和汇总辅助函数。
+阅读代码时，先看 case 的 README 和配置，再看入口、模型引擎和模拟器，最后看 runner 与统计。模型执行层与优化层保持单向依赖（优化层注入模型），推理引擎与仿真器通过最小观测/动作接口解耦。
 
 ## 4. Cosmos的episode生命周期
 

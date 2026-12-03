@@ -1,10 +1,10 @@
 flowchart TB
-    accTitle: Topic Branch And Bilingual Pull Request Workflow
-    accDescr: Changes are scoped in an Issue or PR, developed on a topic branch, committed with bilingual summaries and reviewed through a bilingual PR. Maintainers merge after relevant checks and review. Simulator fork changes have their own PR and pinned dependency. Server enforcement is configured separately.
+    accTitle: Topic Branch And Pull Request Workflow
+    accDescr: Changes are scoped in an Issue or PR, developed on a topic branch or worktree, committed with bilingual titles and reviewed through the concise 3-section PR template. Maintainers merge via merge commit after CPU checks and review. Simulator fork changes have their own PR and pinned dependency.
     scope["Issue or PR: scope / case / dependencies"] --> branch["Topic branch or worktree"]
     branch --> commits["Focused bilingual commits"]
-    commits --> pr["Bilingual PR: purpose / changes / validation / rollback"]
-    pr --> review["Relevant checks and non-author review"]
+    commits --> pr["Concise PR: context & changes / validation / impact & rollback"]
+    pr --> review["CPU CI (ruff, pytest, compileall) & non-author review"]
     review --> merge["Maintainer: merge commit through PR"]
     branch -. "if simulator changes are needed" .-> fork_pr["Separate simulator fork PR"]
     fork_pr --> pin["Review dependency and pin available revision"]
