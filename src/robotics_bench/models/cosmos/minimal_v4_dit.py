@@ -1331,6 +1331,33 @@ class FinalLayer(nn.Module):
         return x_B_T_H_W_O
 
 
+def _default_modulation(x, norm, scale, shift, enabled):
+    return norm(x) * (1 + scale) + shift
+
+
+def _default_attention_input(value, leading_shape):
+    return value.reshape(*leading_shape, value.shape[-1])
+
+
+def _default_residual(x, y, gate, enabled):
+    return x + gate * y
+
+
+def _default_residual_modulation(
+    x, y, gate, norm, scale, shift, residual_enabled, modulation_enabled
+):
+    result = _default_residual(x, y, gate, residual_enabled)
+    return result, _default_modulation(result, norm, scale, shift, modulation_enabled)
+
+
+_DEFAULT_BLOCK_OPS = (
+    _default_modulation,
+    _default_attention_input,
+    _default_residual,
+    _default_residual_modulation,
+)
+
+
 class Block(nn.Module):
     """
     A transformer block that combines self-attention, cross-attention and MLP layers with AdaLN modulation.
@@ -1562,10 +1589,11 @@ class Block(nn.Module):
         )
 
         B, T, H, W, D = x_B_T_H_W_D.shape
+        _modulation, _attention_input, _residual, _residual_modulation = getattr(
+            self, "_robotics_block_ops", _DEFAULT_BLOCK_OPS
+        )
 
         def _fn(_x_B_T_H_W_D, _norm_layer, _scale_B_T_1_1_D, _shift_B_T_1_1_D):
-            from robotics_bench.optimizations.cosmos import _modulation
-
             return _modulation(
                 _x_B_T_H_W_D,
                 _norm_layer,
@@ -1582,7 +1610,6 @@ class Block(nn.Module):
         )
 
         video_size = VideoSize(T=T, H=H, W=W)
-        from robotics_bench.optimizations.cosmos import _attention_input
 
         # (ahassani): Hack to correct `video_size` when CP is enabled.
         # I really don't like this, but there doesn't seem to be any central
@@ -1606,7 +1633,6 @@ class Block(nn.Module):
             h=H,
             w=W,
         )
-        from robotics_bench.optimizations.cosmos import _residual, _residual_modulation
 
         cross_prepared = None
         if getattr(self, "_robotics_residual_norm_quant", False):
