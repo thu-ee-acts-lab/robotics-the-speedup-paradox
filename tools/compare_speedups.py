@@ -3,84 +3,21 @@
 import argparse
 import html
 import json
-import math
 from pathlib import Path
+import sys
 
-
-def _required(mapping: dict, key: str, context: str):
-    if key not in mapping:
-        raise ValueError(f"{context}.{key} is required")
-    return mapping[key]
-
-
-def _text(value, name: str) -> str:
-    if not isinstance(value, str) or not value.strip():
-        raise ValueError(f"{name} must be a nonempty string")
-    return value
-
-
-def _integer(value, name: str, minimum: int = 0) -> int:
-    if type(value) is not int or value < minimum:
-        raise ValueError(
-            f"{name} must be an integer >= {minimum}; bool is not a number"
-        )
-    return value
-
-
-def _positive(value, name: str) -> float:
-    if type(value) not in (int, float):
-        raise ValueError(
-            f"{name} must be a finite positive number; bool is not a number"
-        )
-    try:
-        number = float(value)
-    except OverflowError as exc:
-        raise ValueError(f"{name} must be a finite positive number") from exc
-    if not math.isfinite(number) or number <= 0:
-        raise ValueError(f"{name} must be a finite positive number")
-    return number
-
-
-def _product(left, right, name: str) -> float:
-    try:
-        value = left * right
-    except OverflowError as exc:
-        raise ValueError(f"{name} must be a finite positive number") from exc
-    return _positive(value, name)
-
-
-def _ratio(numerator: float, denominator: float, name: str) -> float:
-    return _positive(numerator / denominator, name)
-
-
-def chunk_timing(inference_time_ms, n_actions, action_time_ms, overlap_actions) -> dict:
-    """Estimate a scalar steady-state cycle; this does not measure wall time.
-
-    Inference and action times must be finite positive scalars. Overlap is an
-    integer count of primitive actions from zero through ``n_actions``. A zero
-    residual is valid when the overlap window covers all inference time.
-    """
-    inference_ms = _positive(inference_time_ms, "inference_time_ms")
-    n_actions = _integer(n_actions, "n_actions", 1)
-    action_time_ms = _positive(action_time_ms, "action_time_ms")
-    overlap_actions = _integer(overlap_actions, "overlap_actions")
-    if overlap_actions > n_actions:
-        raise ValueError("overlap_actions must be <= n_actions")
-    action_ms = _product(n_actions, action_time_ms, "action execution time")
-    overlap_ms = (
-        _product(overlap_actions, action_time_ms, "overlap time")
-        if overlap_actions
-        else 0.0
-    )
-    hidden_ms = min(inference_ms, overlap_ms)
-    residual_ms = inference_ms - hidden_ms
-    # Equivalent to I+n*A-min(I,nprime*A), avoiding cancellation of n*A.
-    cycle_ms = _positive(action_ms + residual_ms, "cycle")
-    return {
-        "hidden_inference_time_ms": hidden_ms,
-        "residual_inference_time_ms": residual_ms,
-        "cycle_time_ms": cycle_ms,
-    }
+_SRC = str(Path(__file__).resolve().parents[1] / "src")
+if _SRC not in sys.path:
+    sys.path.insert(0, _SRC)
+from robotics_bench.protocols.paper_async import (  # noqa: E402
+    chunk_timing as chunk_timing,
+    integer_at_least as _integer,
+    nonempty_text as _text,
+    positive_float as _positive,
+    positive_product as _product,
+    positive_ratio as _ratio,
+    required_field as _required,
+)
 
 
 def _validate(payload) -> tuple[dict, list[dict], dict]:

@@ -387,15 +387,13 @@ def execute(plan):
             summary = load_file(
                 ROOT / "tools/summarize_experiment.py", "_lingbot_summary"
             )
-            video_tools = load_file(
-                ROOT / "benchmarks/static/pi05_libero/video_recorder.py",
-                "_lingbot_video",
-            )
+            from robotics_bench.protocols.video_recorder import EpisodeVideoRecorder
+
             video = None
             if options["record_video"]:
                 import imageio.v2 as imageio
 
-                video = video_tools.EpisodeVideoRecorder(
+                video = EpisodeVideoRecorder(
                     output,
                     options["episodes"],
                     options["video_fps"],
@@ -415,20 +413,9 @@ def execute(plan):
                     planned.append({"task": options["task"], "init_state_id": seed})
                     manifest["planned_episodes"] = planned
                     common.write_json(output / "case-manifest.json", manifest)
-                    callback = (
-                        video.start(
-                            [(options["task"], simulator.description, [seed])], 0
-                        )
-                        if video
-                        else None
+                    on_frame = (
+                        video.start_single(options["task"], seed) if video else None
                     )
-
-                    def on_frame(frame):
-                        class FrameBatch:
-                            def render(self):
-                                return [frame]
-
-                        callback(FrameBatch())
 
                     def on_event(event):
                         requests.write(
@@ -450,7 +437,7 @@ def execute(plan):
                         max_steps=options["max_steps"],
                         schedule=options["schedule"],
                         overlap_actions=options["overlap_actions"],
-                        on_frame=on_frame if callback else None,
+                        on_frame=on_frame,
                         on_event=on_event,
                     )
                     row.update(

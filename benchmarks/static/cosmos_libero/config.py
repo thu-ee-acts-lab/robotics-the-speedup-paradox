@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import argparse
 import ast
-import importlib.util
 import json
 import math
 import os
@@ -24,6 +23,9 @@ _REPO = Path(__file__).resolve().parents[3]
 if str(_REPO / "src") not in sys.path:
     sys.path.insert(0, str(_REPO / "src"))
 from robotics_bench.optimizations.entry import add_arguments, configuration  # noqa: E402
+from robotics_bench.protocols.paper_async import (  # noqa: E402
+    paper_async_contract as _paper_contract,
+)
 from robotics_bench.provenance import (  # noqa: E402
     file_hash as _file_hash,
     json_hash as _json_hash,
@@ -157,14 +159,6 @@ def _options(args):
     if not options["model_config"].strip():
         raise ValueError("model_config must be nonempty")
     return options
-
-
-def _paper_contract(options):
-    source = REPOSITORY / "benchmarks/static/pi05_libero/paper_async.py"
-    spec = importlib.util.spec_from_file_location("_cosmos_paper_contract", source)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module.paper_async_contract(options)
 
 
 def _required_file(path):

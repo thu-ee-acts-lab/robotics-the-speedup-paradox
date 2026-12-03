@@ -108,6 +108,7 @@ def execute(plan, *, engine_type=None, suite_type=None):
     """Execute the case; injectable adapters allow CPU lifecycle verification."""
     sys.path.insert(0, str(ROOT / "src"))
     from robotics_bench.protocols.static_runner import run_episode
+    from robotics_bench.protocols.video_recorder import EpisodeVideoRecorder
 
     if engine_type is None:
         from robotics_bench.engines.cosmos import CosmosEngine
@@ -118,9 +119,6 @@ def execute(plan, *, engine_type=None, suite_type=None):
 
         suite_type = LiberoSuite
     summaries = load_file(ROOT / "tools/summarize_experiment.py", "_cosmos_summary")
-    videos = load_file(
-        ROOT / "benchmarks/static/pi05_libero/video_recorder.py", "_cosmos_video"
-    )
     output = Path(plan["output_dir"])
     output.mkdir(parents=True, exist_ok=False)
     options, assets = plan["options"], plan["resources"]
@@ -206,7 +204,7 @@ def execute(plan, *, engine_type=None, suite_type=None):
             if limit != 0:
                 import imageio.v2 as imageio
 
-                video = videos.EpisodeVideoRecorder(
+                video = EpisodeVideoRecorder(
                     output,
                     len(planned) if limit == "all" else limit,
                     options["video_fps"],
@@ -231,27 +229,11 @@ def execute(plan, *, engine_type=None, suite_type=None):
                         raise RuntimeError(
                             "Simulator task identity differs from the planned episode"
                         )
-                    video_callback = (
-                        video.start(
-                            [
-                                (
-                                    item["task"],
-                                    item["description"],
-                                    [item["init_state_id"]],
-                                )
-                            ],
-                            0,
-                        )
+                    on_frame = (
+                        video.start_single(item["task"], item["init_state_id"])
                         if video
                         else None
                     )
-
-                    def on_frame(frame):
-                        class FrameBatch:
-                            def render(self):
-                                return [frame]
-
-                        video_callback(FrameBatch())
 
                     def on_request(request):
                         requests.write(
@@ -278,7 +260,7 @@ def execute(plan, *, engine_type=None, suite_type=None):
                         n_action_steps=options["n_action_steps"],
                         schedule=options["schedule"],
                         overlap_actions=options["overlap_actions"],
-                        on_frame=on_frame if video_callback else None,
+                        on_frame=on_frame,
                         on_request=on_request,
                     )
                     if (row["task"], row["init_state_id"], row["env_seed"]) != (
