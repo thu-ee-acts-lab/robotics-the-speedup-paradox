@@ -28,6 +28,9 @@ COSMOS_HOTSPOT_SWITCHES = (
     "cross_kv_cache",
 )
 
+PRECISIONS = ("bf16", "int8", "int4", "fp8", "fp4")
+SCOPES = ("text", "expert", "vision", "projector", "dit")
+
 PRECISION_SWITCHES = {
     "residual_norm_modulation_quant",
     "norm_modulation_quant",
@@ -68,6 +71,67 @@ SWITCHES = (
     "integer_group_views",
     "integer_biasless",
 )
+
+COSMOS_SWITCHES = (
+    *COSMOS_HOTSPOT_SWITCHES,
+    "modulation",
+    "modulation_quant",
+    "norm_modulation_quant",
+    "residual_norm_modulation_quant",
+    "gated_residual",
+    "cuda_graph",
+    "shared_quant",
+    "activation_quant_fusion",
+    "integer_grouped",
+    "integer_pack_reuse",
+    "integer_qkv",
+    "integer_group_views",
+    "integer_biasless",
+)
+
+PI05_SWITCHES = tuple(
+    s
+    for s in SWITCHES
+    if s
+    not in {
+        "modulation",
+        "modulation_quant",
+        "norm_modulation_quant",
+        "residual_norm_modulation_quant",
+        *COSMOS_HOTSPOT_SWITCHES,
+    }
+)
+
+MODEL_SWITCHES = {"pi05": PI05_SWITCHES, "cosmos": COSMOS_SWITCHES}
+
+PRESETS = {
+    "cosmos-bf16": ("modulation", "gated_residual", "cuda_graph"),
+    "cosmos-int": (
+        "modulation",
+        "gated_residual",
+        "cuda_graph",
+        "shared_quant",
+        "activation_quant_fusion",
+        "integer_pack_reuse",
+    ),
+    "pi05-bf16": (
+        "flow_loop",
+        "mask_cache",
+        "rope",
+        "gated_residual",
+        "gelu_mul",
+        "norm",
+        "cuda_graph",
+    ),
+}
+
+
+def expand_switches(switches=(), preset=None):
+    merged = list(PRESETS[preset]) if preset else []
+    for name in switches:
+        if name not in merged:
+            merged.append(name)
+    return tuple(merged)
 
 
 @dataclass(frozen=True)
@@ -110,14 +174,11 @@ class OptimizationConfig:
             and "vae_norm_fusion" not in self.switches
         ):
             raise ValueError("vae_silu_fusion requires vae_norm_fusion")
-        if not self.scopes or any(
-            s not in ("text", "expert", "vision", "projector", "dit")
-            for s in self.scopes
-        ):
+        if not self.scopes or any(s not in SCOPES for s in self.scopes):
             raise ValueError("Unknown quantization scope")
         if type(self.tactic) is not int or self.tactic not in TACTIC_IDS:
             raise ValueError("Unknown integer tactic")
-        if self.precision not in ("bf16", "int8", "int4", "fp8", "fp4"):
+        if self.precision not in PRECISIONS:
             raise ValueError("Unknown precision")
         if "condition_projection_cache" in self.enabled and not {
             "condition_cache",
@@ -151,6 +212,37 @@ class OptimizationConfig:
     @property
     def enabled(self):
         return self.switches
+
+    def validate_for_model(self, model="pi05"):
+        if model not in MODEL_SWITCHES:
+            raise ValueError(f"Unknown optimization model: {model}")
+        if (set(self.enabled) & PRECISION_SWITCHES) and not self.precision.startswith(
+            "int"
+        ):
+            raise ValueError(
+                "Integer preparation switches require int8 or int4 precision"
+            )
+        if set(self.enabled) - set(MODEL_SWITCHES[model]):
+            raise ValueError(f"Unsupported {model} optimization switch")
+        if (
+            model == "pi05"
+            and "condition_cache" in self.enabled
+            and "flow_loop" not in self.enabled
+        ):
+            raise ValueError("condition_cache requires flow_loop")
+        if "empty_image_cache" in self.enabled and "cuda_graph" not in self.enabled:
+            raise ValueError("empty_image_cache requires cuda_graph")
+        if (
+            model == "pi05"
+            and "cuda_graph" in self.enabled
+            and "flow_loop" not in self.enabled
+        ):
+            raise ValueError("PI0.5 cuda_graph requires flow_loop")
+        if model == "cosmos" and self.scopes != ("dit",):
+            raise ValueError("Cosmos quantization scope must be dit")
+        if model == "pi05" and "dit" in self.scopes:
+            raise ValueError("PI0.5 does not support the dit quantization scope")
+        return self
 
     def to_dict(self):
         data = {

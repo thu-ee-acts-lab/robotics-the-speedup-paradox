@@ -22,10 +22,10 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "src"))
 from robotics_bench.optimizations.config import (  # noqa: E402
     OptimizationConfig,
-    SWITCHES,
-    TACTIC_IDS,
+    expand_switches,
     measurement_configurations,
 )
+from robotics_bench.optimizations.entry import add_arguments  # noqa: E402
 from robotics_bench.profiling.history import build_history  # noqa:E402
 
 
@@ -50,17 +50,7 @@ def parser():
         action="store_true",
         help="Allow shared-switch ablations and measure a BF16 reference for each shared configuration",
     )
-    p.add_argument("--enable", action="append", choices=SWITCHES, default=[])
-    p.add_argument(
-        "--precision", choices=("bf16", "int8", "int4", "fp8", "fp4"), default="bf16"
-    )
-    p.add_argument(
-        "--quant-scope",
-        action="append",
-        choices=("text", "expert", "vision", "projector", "dit"),
-    )
-    p.add_argument("--integer-tactic", type=int, choices=TACTIC_IDS, default=0)
-    p.add_argument("--quant-tier", type=int, choices=range(11))
+    add_arguments(p, include_runtime=False)
     p.add_argument(
         "--progressive-sweep",
         action="store_true",
@@ -231,7 +221,7 @@ def main(argv=None):
             "Require repeats>=3, warmup>=1, nonnegative seed and positive steps"
         )
     config = OptimizationConfig(
-        tuple(args.enable),
+        expand_switches(args.enable, args.preset),
         args.precision,
         tuple(
             args.quant_scope or (("text",) if args.case == "pi05_libero" else ("dit",))

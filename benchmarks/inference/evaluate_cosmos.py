@@ -20,6 +20,7 @@ import time
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "src"))
+from robotics_bench.optimizations.config import TACTIC_IDS  # noqa: E402
 
 
 def parser():
@@ -46,7 +47,7 @@ def parser():
         nargs="+",
         help="After fixed precision, optionally select appendix tiers 0..10",
     )
-    p.add_argument("--integer-tactic", type=int, choices=range(8), default=1)
+    p.add_argument("--integer-tactic", type=int, choices=TACTIC_IDS, default=1)
     p.add_argument("--profile-skill", type=Path)
     p.add_argument("--render-python", default=sys.executable)
     for name in (

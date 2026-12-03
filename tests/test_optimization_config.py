@@ -81,3 +81,21 @@ def test_comparison_uses_direct_baseline_and_retains_quality_failure():
 def test_reject_invalid_timing(samples):
     with pytest.raises(ValueError):
         api().compare_samples([1], samples, exact=True, max_abs=0)
+
+
+def test_preset_expands_without_duplicates_and_validates_per_model():
+    import argparse
+    from robotics_bench.optimizations.entry import add_arguments, configuration
+
+    parser = argparse.ArgumentParser()
+    add_arguments(parser)
+    args = parser.parse_args(
+        ["--preset", "cosmos-bf16", "--enable", "cuda_graph", "--precision", "bf16"]
+    )
+    config = configuration(args, model="cosmos")
+    assert config.enabled == ("modulation", "gated_residual", "cuda_graph")
+    assert config.scopes == ("dit",)
+
+    bad_args = parser.parse_args(["--preset", "cosmos-bf16"])
+    with pytest.raises(ValueError, match="Unsupported pi05"):
+        configuration(bad_args, model="pi05")

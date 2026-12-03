@@ -18,40 +18,7 @@ def optimize_pi05(model, config):
 
     if not isinstance(model, native.PI05Pytorch):
         raise TypeError("Optimization requires the repository-owned PI05Pytorch")
-    supported = {
-        "flow_loop",
-        "mask_cache",
-        "rope",
-        "gated_residual",
-        "gelu_mul",
-        "cuda_graph",
-        "norm",
-        "condition_cache",
-        "condition_projection_cache",
-        "empty_image_cache",
-        "projection_fusion",
-        "shared_quant",
-        "activation_quant_fusion",
-        "integer_grouped",
-        "integer_pack_reuse",
-        "integer_qkv",
-        "integer_gate_up",
-        "integer_group_views",
-        "integer_biasless",
-    }
-    if "cuda_graph" in config.enabled and "flow_loop" not in config.enabled:
-        raise ValueError(
-            "cuda_graph requires flow_loop to remove device-dependent host control"
-        )
-    if "activation_quant_fusion" in config.enabled and not config.precision.startswith(
-        "int"
-    ):
-        raise ValueError("activation_quant_fusion requires INT4 or INT8")
-    if "empty_image_cache" in config.enabled and "cuda_graph" not in config.enabled:
-        raise ValueError("empty_image_cache currently requires cuda_graph")
-    unsupported = set(config.enabled) - supported
-    if unsupported:
-        raise ValueError(f"Unimplemented PI0.5 switches: {sorted(unsupported)}")
+    config.validate_for_model("pi05")
     if model.training:
         raise ValueError("Optimizations require eval mode")
     from contextlib import ExitStack

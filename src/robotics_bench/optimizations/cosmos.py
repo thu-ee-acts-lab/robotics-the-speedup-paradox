@@ -2,7 +2,7 @@
 
 from contextlib import contextmanager, ExitStack
 from .patching import Patches
-from .config import ATTENTION_SWITCHES, CONVOLUTION_SWITCHES, COSMOS_HOTSPOT_SWITCHES
+from .config import ATTENTION_SWITCHES, CONVOLUTION_SWITCHES, MODEL_SWITCHES
 
 
 def _modulation(x, norm, scale, shift, enabled):
@@ -94,22 +94,7 @@ def _residual(x, y, gate, enabled):
 def optimize_cosmos(model, config):
     from robotics_bench.models.cosmos import minimal_v4_dit as dit
 
-    if set(config.enabled) - {
-        *COSMOS_HOTSPOT_SWITCHES,
-        "modulation",
-        "gated_residual",
-        "cuda_graph",
-        "shared_quant",
-        "activation_quant_fusion",
-        "integer_grouped",
-        "integer_pack_reuse",
-        "integer_qkv",
-        "integer_group_views",
-        "integer_biasless",
-        "modulation_quant",
-        "norm_modulation_quant",
-        "residual_norm_modulation_quant",
-    }:
+    if set(config.enabled) - set(MODEL_SWITCHES["cosmos"]):
         raise ValueError("Unsupported Cosmos optimization switch")
     patches = Patches()
     stack = ExitStack()
