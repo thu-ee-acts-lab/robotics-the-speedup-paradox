@@ -5,10 +5,8 @@ body:
   - type: markdown
     attributes:
       value: |
-        当前已有CPU工具及π0.5＋LIBERO、Cosmos＋LIBERO、Cosmos＋RoboCasa静态入口。
-        CPU tools and three static inference/simulator cases are available; dynamic cases remain planned.
-        在此记录范围、验收和负责人；小改动可直接在PR说明，无需额外提交阶段任务卡。
-        Record scope and acceptance here; small independent changes can describe them directly in a PR.
+        可用 case 与当前状态见仓库根目录 `README.md` / `README.zh-CN.md`。
+        在此记录较大或跨模块任务的范围、验收和负责人；小改动直接在 PR 中说明即可。
   - type: input
     id: related_work
     attributes:

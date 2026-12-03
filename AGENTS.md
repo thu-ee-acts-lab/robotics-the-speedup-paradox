@@ -8,7 +8,7 @@ Cosmos＋RoboCasa使用三相机、H=32及独立robosuite1.5.1环境，reset后�
 
 ## 开始工作
 
-遵循 [贡献与PR制度](CONTRIBUTING.md)：主题分支开发，PR进入main，禁止直接提交/推送main。依赖未合并功能时使用前置分支为base并注明PR。标题采用 `type: 中文摘要 / English summary`，正文保留模板的双语四节，范围与实际diff一致。审核后默认merge commit；普通开发不自动合并。用户已明确授权某PR合并且规则满足时继续执行，不重复询问。
+遵循 [贡献与PR制度](CONTRIBUTING.md)：主题分支开发，PR进入main，禁止直接提交/推送main。依赖未合并功能时使用前置分支为base并注明PR。标题采用 `type: 中文摘要 / English summary`，正文按模板简明填写背景与改动、验证、兼容性与回退（单语即可），范围与实际diff一致。审核后默认merge commit；普通开发不自动合并。用户已明确授权某PR合并且规则满足时继续执行，不重复询问。
 
 1. 阅读 `README.md`、`CONTRIBUTING.md`、当前 Issue/PR 的任务范围及相关 `docs/protocols/` 文档。
 2. 确认 `git status --short`、分支和基线 commit，保留其他人的修改。任务范围以 Issue/PR 和用户最新指令为准。
@@ -29,7 +29,7 @@ Cosmos＋RoboCasa使用三相机、H=32及独立robosuite1.5.1环境，reset后�
 - 默认CPU检查和公共文档链接须在干净克隆中自包含。模型试跑可通过显式参数使用case声明的外部源码、checkpoint和资产；不得硬编码、自动扫描或发布父目录私有资料、凭据、本机路径和外部软链接。
 - 未来通用核心不依赖机器人专用 adapter；Torch、CUDA 和模拟器不进入当前 CPU 契约工具的默认依赖。
 - 区分 wall time、sim time、device duration、result release、boundary wait 和 observation age。
-- 静态 `paper_async` 按论文历史观测 `t−n′` 与周期模型验收，`history_observation` 是其实现方式；真实并发是可选扩展。`paper_async` 仅为独立case manifest标签，不改变通用v1 schema中 `async` 的既有语义。state/warmup规则由case显式声明；论文模型的 `Tact` 不修改physics dt，缺少 `Tinf` 时不生成周期/加速比，host `eval_s` 不充当论文周期。
+- 静态 `paper_async` 按论文历史观测 `t−n′` 与周期模型验收，`history_observation` 是其实现方式；真实并发是可选扩展。state/warmup规则由case显式声明；论文模型的 `Tact` 不修改physics dt，缺少 `Tinf` 时不生成周期/加速比，host `eval_s` 不充当论文周期。
 - 保留真实 backend、dtype 和 fallback 证据。fake quant、GPU enqueue 返回和单个 GEMM 数字不代表真实端到端加速。
 - 不在公共PR CI中调用实验室GPU runner或下载模型权重。模型/GPU试跑使用独立case环境并记录来源、设备和验证范围；CPU检查不依赖这些外部资源。
 - 使用已有风格，避免无关重构和全仓格式化。新增测试针对行为和失败边界；文字修订无需新测试。

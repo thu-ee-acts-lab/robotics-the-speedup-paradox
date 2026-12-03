@@ -6,6 +6,7 @@ build-backend = "setuptools.build_meta"
 name = "robotics-inference-bench"
 version = "0.1.0"
 description = "Case-based embodied inference experiments and CPU analysis tools"
+license = { file = "LICENSE" }
 requires-python = ">=3.10"
 dependencies = []
 

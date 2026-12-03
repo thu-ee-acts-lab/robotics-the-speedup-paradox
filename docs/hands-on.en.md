@@ -121,7 +121,7 @@ for nprime in 0 2 5; do
   if [ "$nprime" -eq 0 ]; then schedule=sync; fi
   bash benchmarks/static/pi05_libero/run.sh \
     --suite libero_object --episodes 10 --batch-size 1 --seed 42 \
-    --n-action-steps 5 --num-inference-steps 10 --quant none \
+    --n-action-steps 5 --num-inference-steps 10 \
     --schedule "$schedule" --overlap-actions "$nprime" \
     --gpu "$ROBOTICS_GPU" --record-video \
     --output-dir "$ROBOTICS_RUN/pi05-nprime-$nprime"

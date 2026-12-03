@@ -16,7 +16,7 @@ Cosmos已验证副本缺少 `.git`，以Python源码树哈希标识；有Git信�
 
 后续引入第三方组件时，在对应 PR 记录：上游 URL、完整 commit SHA、实际文件、引入方式（依赖/子模块/vendor/重写）、原文件许可证与版权、修改说明，以及模型权重或数据的单独条款。保留原始许可文件，不能根据根 LICENSE 推断全部嵌套内容的授权。
 
-自有代码许可证由维护者确定，当前未添加项目级LICENSE；发布前完成选择并更新README。新增资产单独核对条款。
+本项目自有代码采用根目录 [MIT 许可证](LICENSE)。第三方源码、模型权重与数据仍受各自原条款约束，不能根据根 LICENSE 推断嵌套第三方内容的授权。
 
 ## Repository-owned inference and operator copies
 
