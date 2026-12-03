@@ -201,3 +201,22 @@ With the 16-frame encoder window, both cases execute the first 1+16 frames. LIBE
 `cross_kv_cache` prepares K/V once per request, even when the prompt repeats. Queries and attention outputs are recomputed. If the context changes during a request, the call fails; tensors without version counters are checked against a saved copy. Complete-policy timing includes these checks, copies and refreshes.
 
 Use the cache for serialized inference with identity text projection and fixed weights/precision. Image cross-attention, training and context parallelism are unsupported. Give concurrent requests separate model instances.
+
+## Cross-device zero-checkpoint end-to-end timing (`bench_synthetic.py`)
+
+To measure end-to-end model latency and speedup across arbitrary CUDA GPUs (e.g. RTX 6000 Ada, RTX 3090/4090, A100, Jetson AGX Orin `SM87`, AGX Thor) **without downloading checkpoints, tokenizers, external repos, or simulators**, run `bench_synthetic.py` with the three explicit protocols:
+
+1. **`original`**: unmodified BF16 model, 0 optimizations.
+2. **`lossless`**: lossless optimizations only (BF16 fusions + CUDA Graph).
+3. **`lossy`**: tiered quantization (`INT8`, Cosmos progressive mixed `W4-T3/T6/T8`, `INT4`; or PI0.5 `INT8 text`, `INT8 text+expert`, `INT4 text`).
+
+```bash
+# Example (set TORCH_CUDA_ARCH_LIST for the target GPU; on AGX lock clocks first via nvpmodel/jetson_clocks)
+TORCH_CUDA_ARCH_LIST=8.7 MAX_JOBS=4 \
+PYTHONPATH=src python benchmarks/inference/bench_synthetic.py \
+  --model cosmos_dit_robocasa --gpu 0 --tactics 0 1 --tiers 3 6 8 \
+  --protocols original lossless lossy \
+  --warmup 3 --repeats 10 --output-dir runs/hw-bench/agx-orin-cosmos
+```
+
+Supported `--model` values: `cosmos_dit_robocasa`, `cosmos_dit_libero`, `pi05`. Outputs (`summary.json` and `summary.csv`) record both synchronized wall time and `torch.cuda.Event` GPU time, and explicitly tag `weights: "random_init_timing_only"` so timing measurements are never conflated with trained-model accuracy or closed-loop task success. Recorded cross-device results are tracked in [docs/cross-device-inference-benchmarks.md](../../docs/cross-device-inference-benchmarks.md).
