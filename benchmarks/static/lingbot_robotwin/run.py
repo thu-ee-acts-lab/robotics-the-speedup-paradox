@@ -19,6 +19,8 @@ import traceback
 ROOT = Path(__file__).resolve().parents[3]
 if str(ROOT / "src") not in sys.path:
     sys.path.insert(0, str(ROOT / "src"))
+from robotics_bench.protocols import case_run as common  # noqa: E402
+from robotics_bench.protocols import lingbot_runner as protocol  # noqa: E402
 from robotics_bench.provenance import file_hash  # noqa: E402
 
 
@@ -27,14 +29,6 @@ def load_file(path, name):
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
-
-
-common = load_file(
-    ROOT / "benchmarks/static/cosmos_libero/run.py", "_lingbot_run_helpers"
-)
-protocol = load_file(
-    ROOT / "src/robotics_bench/protocols/lingbot_runner.py", "_lingbot_protocol"
-)
 
 
 def source_identity(root):
