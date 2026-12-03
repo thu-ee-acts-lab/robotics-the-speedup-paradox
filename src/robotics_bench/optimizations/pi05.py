@@ -69,6 +69,54 @@ def optimize_pi05(model, config):
                     tactic=getattr(config, "tactic", 0),
                 )
             )
+        if "rmsnorm_quant" in config.enabled:
+            if not config.precision.startswith("int"):
+                raise ValueError("rmsnorm_quant requires INT4 or INT8")
+            from robotics_kernels.ampere_ada.integer import (
+                IntegerLinear,
+                IntegerProjectionSlice,
+            )
+            from .fusion_template import NormQuantBoundary, _bind_rmsnorm_quant
+
+            for name, mod in list(model.named_modules()):
+                if not isinstance(mod, gemma.GemmaDecoderLayer):
+                    continue
+                for norm_attr, refs in (
+                    (
+                        "input_layernorm",
+                        (
+                            (mod.self_attn, "q_proj"),
+                            (mod.self_attn, "k_proj"),
+                            (mod.self_attn, "v_proj"),
+                        ),
+                    ),
+                    (
+                        "post_attention_layernorm",
+                        ((mod.mlp, "gate_proj"), (mod.mlp, "up_proj")),
+                    ),
+                ):
+                    boundary = NormQuantBoundary(
+                        name=f"{name}.{norm_attr}",
+                        norm_module=getattr(mod, norm_attr),
+                        consumer_refs=refs,
+                        norm_kind="rmsnorm",
+                        scale_offset=1.0,
+                        eps_attr="eps",
+                        has_modulation=getattr(mod, norm_attr).dense is not None,
+                        returns_tuple=True,
+                    )
+                    live = boundary.live_consumers()
+                    if live and all(
+                        isinstance(m, (IntegerLinear, IntegerProjectionSlice))
+                        for m in live
+                    ):
+                        bit_set = sorted({m.bits for m in live})
+                        if len(bit_set) == 1:
+                            _bind_rmsnorm_quant(boundary, bit_set[0], p)
+                            report["coverage"][f"{name}.{norm_attr}.quant"] = {
+                                "bits": bit_set,
+                                "backend": "fused_rmsnorm_quant",
+                            }
         if {
             "rope",
             "gated_residual",
@@ -87,7 +135,11 @@ def optimize_pi05(model, config):
                 ):
                     p.globals(mod, "forward", {"_gated_residual": fused.gated_residual})
                     report["coverage"][name + ".residual"] = "triton_preserve_rounding"
-                if "norm" in config.enabled and isinstance(mod, gemma.GemmaRMSNorm):
+                if (
+                    "norm" in config.enabled
+                    and isinstance(mod, gemma.GemmaRMSNorm)
+                    and f"{name}.quant" not in report["coverage"]
+                ):
 
                     def norm_forward(module, x, cond=None):
                         inv = torch.rsqrt(

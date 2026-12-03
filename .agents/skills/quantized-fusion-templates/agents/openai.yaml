@@ -1,0 +1,4 @@
+interface:
+  display_name: "Quantized fusion templates"
+  short_description: "Model-agnostic 4-rule quantized operator fusion playbook and FusionSpec workflow"
+  default_prompt: "Use $quantized-fusion-templates to formalize quantized operator fusion boundaries via ModelFusionSpec and verify end-to-end speedup."

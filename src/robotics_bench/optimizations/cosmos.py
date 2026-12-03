@@ -18,6 +18,14 @@ def _modulation(x, norm, scale, shift, enabled):
         scale = scale.reshape(b * t, 1, d)
         shift = shift.reshape(b * t, 1, d)
         if getattr(norm, "_robotics_norm_quant", False):
+            if set(formats) == {4, 8}:
+                from robotics_kernels.ampere_ada.prequant import (
+                    prepare_dual_modulation_quant,
+                )
+
+                return prepare_dual_modulation_quant(
+                    x.reshape(b * t, h * w, d), scale, shift, eps=norm.eps
+                ).with_leading_shape(x.shape[:-1])
             packs = {
                 bits: prepare_norm_modulation(
                     x.reshape(b * t, h * w, d), scale, shift, bits, eps=norm.eps
@@ -26,6 +34,14 @@ def _modulation(x, norm, scale, shift, enabled):
             }
         else:
             y = norm(x)
+            if set(formats) == {4, 8}:
+                from robotics_kernels.ampere_ada.prequant import (
+                    prepare_dual_modulation_quant,
+                )
+
+                return prepare_dual_modulation_quant(
+                    y.reshape(b * t, h * w, d), scale, shift
+                ).with_leading_shape(x.shape[:-1])
             packs = {
                 bits: prepare_modulation(y.reshape(b * t, h * w, d), scale, shift, bits)
                 for bits in formats
