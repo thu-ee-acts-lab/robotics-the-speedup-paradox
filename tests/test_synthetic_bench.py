@@ -37,10 +37,36 @@ def test_bench_synthetic_cosmos_full_includes_vae_switches():
         for item in plan[1:]:
             sw = set(item["config"].enabled)
             assert {
-                "vae_condition_prefix",
+                "vae_exact_prefix",
+                "vae_channels_last",
+                "vae_spatial_padding",
                 "vae_norm_fusion",
                 "vae_silu_fusion",
+                "vae_cuda_graph",
             }.issubset(sw)
+
+
+def test_vae_exact_prefix_config_validation():
+    from robotics_bench.optimizations.config import OptimizationConfig
+    from robotics_bench.optimizations.cosmos_vae_fast import exact_prefix_plan
+
+    lb = exact_prefix_plan(33, 4, 4)
+    assert lb["prefix_frames"] == 5 and lb["active_frames"] == 8
+    assert lb["active_start"] == 5 and lb["active_end"] == 13
+    assert lb["skipped_suffix_frames"] == 20
+
+    rc = exact_prefix_plan(41, 5, 4)
+    assert rc["prefix_frames"] == 5 and rc["active_frames"] == 12
+    assert rc["active_start"] == 5 and rc["active_end"] == 17
+    assert rc["skipped_suffix_frames"] == 24
+
+    with pytest.raises(ValueError, match="mutually exclusive"):
+        OptimizationConfig(
+            switches=("vae_exact_prefix", "vae_condition_prefix"),
+            scopes=("dit",),
+        )
+    with pytest.raises(ValueError, match="vae_exact_prefix"):
+        OptimizationConfig(switches=("vae_cuda_graph",), scopes=("dit",))
 
 
 def test_synthetic_wan_vae_shapes_and_prefix_equivalence():
@@ -123,6 +149,106 @@ def test_synthetic_wan_vae_shapes_and_prefix_equivalence():
             assert report["encoded_pixel_frames"] == 17
             assert report["skipped_pixel_frames"] == raw_frames - 17
             assert torch.equal(actual[:, :, :cond_frames], expected[:, :, :cond_frames])
+
+
+def test_vae_exact_prefix_cache_hit_miss_and_channels_last_restore():
+    torch = pytest.importorskip("torch")
+    from robotics_bench.optimizations.cosmos_vae_fast import (
+        optimize_vae_channels_last,
+        optimize_vae_exact_prefix,
+    )
+
+    wan = _load_script(VAE_SCRIPT, "_synthetic_wan_vae")
+    for suite, t_lat, cond_frames, raw_frames, horizon, images, active_frames in (
+        (
+            "robocasa",
+            11,
+            5,
+            41,
+            32,
+            ("primary_image", "secondary_image", "wrist_image"),
+            12,
+        ),
+        ("libero", 9, 4, 33, 16, ("primary_image", "wrist_image"), 8),
+    ):
+        torch.manual_seed(11)
+        core = wan.WanVAE_(dim=8, z_dim=4).eval()
+        mean = torch.zeros(1, 4, 1, 1, 1)
+        std = torch.ones(1, 4, 1, 1, 1)
+
+        class _Tok:
+            keep_encoder_cache = False
+            temporal_compression_factor = 4
+            model = SimpleNamespace(
+                model=core, is_parallel=False, video_mean=mean, video_std=std
+            )
+
+            def get_pixel_num_frames(self, n):
+                return 1 + 4 * (n - 1)
+
+            def encode(self, state):
+                return core.encode(state, (mean, 1.0 / std))
+
+        class _Policy:
+            def __init__(self):
+                self.tokenizer = _Tok()
+                self.net = SimpleNamespace(
+                    training=False, is_context_parallel_enabled=False
+                )
+                self.config = SimpleNamespace(
+                    state_t=t_lat,
+                    min_num_conditional_frames=cond_frames,
+                    max_num_conditional_frames=cond_frames,
+                    use_flowunipc_scheduler=False,
+                    denoise_replace_gt_frames=True,
+                )
+
+            def denoise(self, x, sigma, condition):
+                del sigma, condition
+                return x
+
+        policy = _Policy()
+        x1 = torch.randn(1, 3, raw_frames, 32, 32)
+        x1[:, :, :5] = -1.0
+        x2 = torch.randn(1, 3, raw_frames, 32, 32)
+        x2[:, :, :5] = -1.0
+        x3 = torch.randn(1, 3, raw_frames, 32, 32)
+        boundary = dict(
+            suite=suite,
+            action_horizon=horizon,
+            image_keys=images,
+            use_proprio=True,
+        )
+        mask = torch.zeros(1, 1, t_lat, 4, 4)
+        mask[:, :, :cond_frames] = 1.0
+        cond = SimpleNamespace(condition_video_input_mask_B_C_T_H_W=mask)
+
+        with torch.inference_mode():
+            ref1 = policy.tokenizer.encode(x1)
+            ref2 = policy.tokenizer.encode(x2)
+            ref3 = policy.tokenizer.encode(x3)
+
+            with (
+                optimize_vae_exact_prefix(policy) as rep,
+                optimize_vae_channels_last(policy) as cl_rep,
+            ):
+                assert cl_rep["conv3d_converted"] > 0
+                assert cl_rep["resample_patched"] == 3
+                for x, ref in ((x1, ref1), (x2, ref2), (x3, ref3)):
+                    with policy._robotics_action_only_context(**boundary):
+                        out = policy.tokenizer.encode(x)
+                        policy.denoise(out, torch.ones(1), cond)
+                    torch.testing.assert_close(
+                        out[:, :, :cond_frames],
+                        ref[:, :, :cond_frames],
+                        atol=1e-4,
+                        rtol=1e-4,
+                    )
+            assert rep["prefix_cache_misses"] == 2
+            assert rep["prefix_cache_hits"] == 1
+            assert rep["requests"] == 3
+            assert rep["plan"]["active_frames"] == active_frames
+            assert core.conv1.weight.is_contiguous()
 
 
 def test_bench_synthetic_cli_defaults_and_three_protocols():

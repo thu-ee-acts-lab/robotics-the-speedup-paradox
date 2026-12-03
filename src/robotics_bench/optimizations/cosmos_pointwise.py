@@ -5,10 +5,15 @@ from .patching import Patches
 
 
 @contextmanager
-def optimize_vae_pointwise(model, *, fuse_silu=True):
+def optimize_vae_pointwise(model, *, fuse_silu=True, single_pass=False):
     import torch
-    from robotics_kernels.common.vae import channel_norm_affine, prepare_silu
+    from robotics_kernels.common.vae import (
+        channel_norm_affine,
+        channel_norm_affine_channels_last,
+        prepare_silu,
+    )
 
+    kernel = channel_norm_affine_channels_last if single_pass else channel_norm_affine
     if model.training:
         raise ValueError("VAE pointwise fusion is inference-only")
     sites = {
@@ -33,7 +38,11 @@ def optimize_vae_pointwise(model, *, fuse_silu=True):
                         paired[id(first)] = second
     patches = Patches()
     report = {
-        "backend": "native_channel_reduce_fused_affine",
+        "backend": (
+            "single_pass_channels_last_fused_affine"
+            if single_pass
+            else "native_channel_reduce_fused_affine"
+        ),
         "modules": {},
         "calls": 0,
     }
@@ -54,7 +63,7 @@ def optimize_vae_pointwise(model, *, fuse_silu=True):
 
             def forward(norm, x, activate=activate):
                 report["calls"] += 1
-                return channel_norm_affine(
+                return kernel(
                     x, norm.gamma, norm.bias, scale=norm.scale, activate=activate
                 )
 

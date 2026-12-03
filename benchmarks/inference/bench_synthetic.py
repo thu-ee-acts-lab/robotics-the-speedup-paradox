@@ -211,7 +211,14 @@ def build_variant_plan(
         default_scopes = ("text",)
     else:
         vae_lossless = (
-            ("vae_condition_prefix", "vae_norm_fusion", "vae_silu_fusion")
+            (
+                "vae_exact_prefix",
+                "vae_channels_last",
+                "vae_spatial_padding",
+                "vae_norm_fusion",
+                "vae_silu_fusion",
+                "vae_cuda_graph",
+            )
             if is_cosmos_full
             else ()
         )
@@ -492,6 +499,8 @@ def _build_cosmos_full(model_name: str, *, steps: int, attn_backend: str, device
     raw_video = torch.randn(
         1, 3, raw_frames, 224, 224, device=device, dtype=torch.bfloat16
     )
+    # Match real Cosmos action input: frame 0 + frames 1..4 (proprio) are constant blank frames.
+    raw_video[:, :, :5] = -1.0
     noise = torch.randn(
         1,
         in_channels,
