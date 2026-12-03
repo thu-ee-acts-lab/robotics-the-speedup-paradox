@@ -25,6 +25,9 @@ COSMOS_HOTSPOT_SWITCHES = (
     "vae_silu_fusion",
     "vae_spatial_padding",
     "vae_condition_prefix",
+    "vae_exact_prefix",
+    "vae_channels_last",
+    "vae_cuda_graph",
     "cross_kv_cache",
     "fast_preprocess",
     "adaln_batch",
@@ -179,6 +182,18 @@ class OptimizationConfig:
             and "vae_norm_fusion" not in self.switches
         ):
             raise ValueError("vae_silu_fusion requires vae_norm_fusion")
+        if (
+            "vae_exact_prefix" in self.switches
+            and "vae_condition_prefix" in self.switches
+        ):
+            raise ValueError(
+                "vae_exact_prefix and vae_condition_prefix are mutually exclusive"
+            )
+        if (
+            "vae_cuda_graph" in self.switches
+            and "vae_exact_prefix" not in self.switches
+        ):
+            raise ValueError("vae_cuda_graph requires vae_exact_prefix")
         if not self.scopes or any(s not in SCOPES for s in self.scopes):
             raise ValueError("Unknown quantization scope")
         if type(self.tactic) is not int or self.tactic not in TACTIC_IDS:
