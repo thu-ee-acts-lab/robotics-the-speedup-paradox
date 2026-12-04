@@ -74,7 +74,7 @@ ROBOTICS_FP8_PREFILL_MXFP8_ROLES=all PYTHONPATH=src python benchmarks/inference/
 
 ---
 
-## 四、双卡实测摘要（空闲 GPU 0，2026-12-04，同提交口径）
+## 四、三卡实测摘要（RTX 6000 Ada vs Jetson AGX Thor vs Jetson AGX Orin，2026-12-04）
 
 ### 4.1 RTX 6000 Ada（`SM8.9`, 142 SMs, `INT8 / INT4 t2`）
 
@@ -99,7 +99,19 @@ ROBOTICS_FP8_PREFILL_MXFP8_ROLES=all PYTHONPATH=src python benchmarks/inference/
   - `lossy-fp8-dit`：e4m3 `7.34 ms`（`1.952× / 1.414× vsLL`）｜`+mxfp8` `7.24 ms`（`1.978× / 1.432× vsLL`）
   - **`lossy-fp4-dit`（NVFP4 W4A4）**：**`4.76 ms`（`3.014× vsOrig / 2.183× vsLL`，210 Hz；DiT GEMM 由 `9.15 → 3.14 ms`，Quant 仅 `0.34 ms`，在边缘端反超 142-SM Ada 的 `5.03 ms`）**。
 
-### 4.3 结论与验证边界
+### 4.3 Jetson AGX Orin（`SM8.7`, 16 SMs, `MAXN 1300.5 MHz`, `INT8 / INT4`, torch 2.8.0+cu126）
 
-- **跨设备结论**：142-SM Ada 上 `lossless` CUDA Graph 与算子融合收益极大（`2.96×`），`INT4` 进一步压至 `11.38 ms / 5.03 ms`；20-SM 带宽受限的 Jetson AGX Thor 上，权重 2×/4× 压缩与单遍硬件量化（`MXFP8 / NVFP4`）直接转化为 `1.40×–2.18×` 的 `vsLossless` 增量，使完整拍达 `70.1 Hz`、DiT 缓存命中拍达 `210 Hz`。完整跨模型汇总见 [`docs/cross-device-inference-benchmarks.md`](./cross-device-inference-benchmarks.md)。
+- **`pir2`（1-VLM + 1-DiT，`t0` 全面优于 `t2`）**：
+  - `original-bf16`：**`118.79 ms`**（Vision `37.31` + Lang `41.05` + DiT `40.22`）
+  - `lossless-bf16`：**`51.51 ms`**（**`2.306×` `vsOrig`**；Vision `18.38` + Lang `17.80` + DiT `15.16`；`BF16 GEMM = 41.73 ms`，`Other = 0.05 ms`）
+  - `lossy-int8-all`（`t0`）：**`34.19 ms`**（`3.475× vsOrig / 1.507× vsLL`；`INT8 GEMM = 23.92 ms`，`Quant = 4.01 ms`，残余 BF16 `0.26 ms`）
+  - **`lossy-int4-all`（`t0`）**：**`23.71 ms`（`5.010× vsOrig / 2.173× vsLL`，42.2 Hz；Vision `10.95` + Lang `5.62` + DiT `6.96`；`INT4 GEMM = 13.79 ms`，纯 GEMM 提速 `3.03×`，`Other = 0.06 ms`）**
+- **`pir2_dit_hit`（缓存 VLM 下的单步流式 DiT 控制拍，`t2`）**：
+  - `original-bf16`：`41.58 ms` → `lossless-bf16`：**`15.24 ms`（`2.727×`，`BF16 GEMM = 13.29 ms` 占 88.5%，`Other = 0.02 ms`）**
+  - `lossy-int8-dit`：**`10.16 ms`（`4.094× vsOrig / 1.501× vsLL`）**
+  - **`lossy-int4-dit`**：**`7.01 ms`（`5.932× vsOrig / 2.175× vsLL`，142.7 Hz；DiT GEMM 由 `13.29 → 4.15 ms`，提速 `3.20×`，`Quant = 0.87 ms`）**。
+
+### 4.4 结论与验证边界
+
+- **跨设备结论**：142-SM Ada 上 `lossless` CUDA Graph 与算子融合收益极大（`2.96×`），`INT4` 进一步压至 `11.38 ms / 5.03 ms`；20-SM Jetson AGX Thor 上 `MXFP8 / NVFP4` 带来 `1.40×–2.18×` `vsLossless` 增量（完整拍 `70.1 Hz`、DiT 缓存命中拍 `210 Hz`）；16-SM 带宽受限的 Jetson AGX Orin 上 `INT8 / INT4` 带来 `1.50×–2.18×` `vsLossless` 增量（完整拍 `23.71 ms / 42.2 Hz`、DiT 缓存命中拍 `7.01 ms / 142.7 Hz`），验证了边缘低 SM 硬件下小 `M` 线性量化可充分兑现带宽压缩收益。完整跨模型汇总见 [`docs/cross-device-inference-benchmarks.md`](./cross-device-inference-benchmarks.md)。
 - **验证边界**：以上均为 `weights=random_init_timing_only` 合成基准时延与算子归因；有损量化（`INT8/INT4/FP8/MXFP8/NVFP4`）的真实权重动作误差与 LIBERO 闭环成功率须在真实检查点环境下另行验收。
