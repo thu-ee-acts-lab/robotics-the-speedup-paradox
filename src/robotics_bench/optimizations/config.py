@@ -128,10 +128,25 @@ PSI0_SWITCHES = (
     "integer_biasless",
 )
 
+PIR2_SWITCHES = (
+    "projection_fusion",
+    "condition_cache",
+    "modulation",
+    "rope",
+    "cuda_graph",
+    "rmsnorm_quant",
+    "modulation_quant",
+    "shared_quant",
+    "activation_quant_fusion",
+    "integer_pack_reuse",
+    "integer_biasless",
+)
+
 MODEL_SWITCHES = {
     "pi05": PI05_SWITCHES,
     "cosmos": COSMOS_SWITCHES,
     "psi0": PSI0_SWITCHES,
+    "pir2": PIR2_SWITCHES,
 }
 
 PRESETS = {
@@ -151,6 +166,13 @@ PRESETS = {
         "gated_residual",
         "gelu_mul",
         "norm",
+        "cuda_graph",
+    ),
+    "pir2-bf16": (
+        "projection_fusion",
+        "condition_cache",
+        "modulation",
+        "rope",
         "cuda_graph",
     ),
 }

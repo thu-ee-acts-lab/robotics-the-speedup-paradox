@@ -49,10 +49,13 @@ MODEL_CHOICES = (
     "pi05",
     "psi0",
     "psi0_sonic",
+    "pir2",
+    "pir2_dit_hit",
     "dynamicvla",
 )
 COSMOS_FULL_MODELS = ("cosmos_robocasa", "cosmos_libero")
 PSI0_MODELS = ("psi0", "psi0_sonic")
+PIR2_MODELS = ("pir2", "pir2_dit_hit")
 PROTOCOL_CHOICES = ("original", "lossless", "lossy")
 
 PROFILE_CATEGORIES = (
@@ -167,11 +170,13 @@ def classify_cuda_kernel(name: str) -> str:
         tok in low
         for tok in (
             "layer_norm",
+            "layernorm",
             "rms_norm",
             "rmsnorm",
             "_rope",
             "rotary",
             "qk_norm",
+            "qknorm",
             "_vae_norm",
             "reduce_kernel",
             "_qkv_rope",
@@ -180,7 +185,17 @@ def classify_cuda_kernel(name: str) -> str:
         )
     ):
         return "norm_rope"
-    if any(tok in low for tok in ("memcpy", "memset", "catarray", "copy_kernel")):
+    if any(
+        tok in low
+        for tok in (
+            "memcpy",
+            "memset",
+            "catarray",
+            "copy_kernel",
+            "_qkv_bhsd",
+            "_kv_bhsd",
+        )
+    ):
         return "copy_mem"
     if any(
         tok in low
@@ -429,6 +444,7 @@ def build_variant_plan(
     """Build ordered (protocol, id, tier_label, OptimizationConfig | None) plan."""
     is_pi05 = model_name == "pi05"
     is_psi0 = model_name in PSI0_MODELS
+    is_pir2 = model_name in PIR2_MODELS
     is_dynamicvla = model_name == "dynamicvla"
     is_cosmos_full = model_name in COSMOS_FULL_MODELS
     if precisions is None:
@@ -531,6 +547,29 @@ def build_variant_plan(
             "activation_quant_fusion",
         )
         default_scopes = ("vision", "text", "dit")
+    elif is_pir2:
+        lossless_sw = (
+            "projection_fusion",
+            "condition_cache",
+            "modulation",
+            "rope",
+            "cuda_graph",
+        )
+        lossy_int_extra = (
+            "rmsnorm_quant",
+            "modulation_quant",
+            "activation_quant_fusion",
+            "integer_pack_reuse",
+            "integer_biasless",
+        )
+        lossy_fp_extra = (
+            "rmsnorm_quant",
+            "modulation_quant",
+            "activation_quant_fusion",
+        )
+        default_scopes = (
+            ("dit",) if model_name == "pir2_dit_hit" else ("vision", "text", "dit")
+        )
     else:
         vae_lossless = (
             (
@@ -631,6 +670,37 @@ def build_variant_plan(
                     )
                     psi0_tiers.append((f"{prec}-all", prec, ("vision", "text", "dit")))
             for label, prec, scopes in psi0_tiers:
+                is_int = prec.startswith("int")
+                extra = lossy_int_extra if is_int else lossy_fp_extra
+                run_tactics = tactics if is_int else (0,)
+                for tactic in run_tactics:
+                    suffix = f"-t{tactic}" if len(run_tactics) > 1 else ""
+                    plan.append(
+                        {
+                            "protocol": "lossy",
+                            "id": f"lossy-{label}{suffix}",
+                            "tier_label": (f"{label} (t{tactic})" if is_int else label),
+                            "config": OptimizationConfig(
+                                switches=(*lossless_sw, *extra),
+                                precision=prec,
+                                scopes=scopes,
+                                tactic=tactic,
+                            ),
+                        }
+                    )
+        elif is_pir2:
+            pir2_tiers: list[tuple[str, str, tuple[str, ...]]] = []
+            for prec in ("int8", "int4", "fp8", "fp4"):
+                if prec in selected_precisions:
+                    if model_name == "pir2_dit_hit":
+                        pir2_tiers.append((f"{prec}-dit", prec, ("dit",)))
+                    else:
+                        pir2_tiers.append((f"{prec}-vlm", prec, ("vision", "text")))
+                        pir2_tiers.append((f"{prec}-dit", prec, ("dit",)))
+                        pir2_tiers.append(
+                            (f"{prec}-all", prec, ("vision", "text", "dit"))
+                        )
+            for label, prec, scopes in pir2_tiers:
                 is_int = prec.startswith("int")
                 extra = lossy_int_extra if is_int else lossy_fp_extra
                 run_tactics = tactics if is_int else (0,)
@@ -1055,6 +1125,91 @@ def _build_psi0(model_name: str, *, steps: int, device: str):
     return call, lambda opt_cfg: optimize_psi0(model, opt_cfg), meta
 
 
+def _build_pir2(model_name: str, *, steps: int, device: str):
+    """Build standalone piR2 (GR00T-N1.7-LIBERO: Qwen3-VL 24V+16L + 4L VLSA + 32L DiT)."""
+    import torch
+
+    from robotics_bench.models.pir2.modeling_pir2 import PiR2Config, PiR2Model
+    from robotics_bench.optimizations.pir2 import optimize_pir2
+
+    cfg = PiR2Config.libero_spatial()
+    cfg.num_substeps = steps
+    torch.manual_seed(0)
+    model = PiR2Model(cfg).eval().to(device=device, dtype=torch.bfloat16)
+
+    patch_dim = (
+        3
+        * cfg.vision_temporal_patch_size
+        * cfg.vision_patch_size
+        * cfg.vision_patch_size
+    )
+    pixel_values = torch.randn(
+        cfg.num_vision_patches, patch_dim, device=device, dtype=torch.bfloat16
+    )
+    input_ids = torch.randint(
+        1, 1000, (1, cfg.text_seq_len), device=device, dtype=torch.long
+    )
+    visual_idx = torch.arange(
+        cfg.text_visual_start,
+        cfg.text_visual_start + cfg.num_visual_tokens,
+        device=device,
+        dtype=torch.long,
+    )
+    image_mask = torch.zeros(1, cfg.text_seq_len, device=device, dtype=torch.bool)
+    image_mask[0, visual_idx] = True
+    state = torch.randn(1, 1, cfg.max_state_dim, device=device, dtype=torch.bfloat16)
+    emb_id = torch.tensor([0], device=device, dtype=torch.long)
+    buf = torch.randn(
+        1, cfg.action_horizon, cfg.max_action_dim, device=device, dtype=torch.bfloat16
+    )
+    buf_t = torch.zeros(1, cfg.action_horizon, device=device, dtype=torch.bfloat16)
+    noise = torch.randn(
+        1, cfg.slide_steps, cfg.max_action_dim, device=device, dtype=torch.bfloat16
+    )
+    cached_vl = None
+    if model_name == "pir2_dit_hit":
+        with torch.inference_mode():
+            cached_vl = model.encode_vlm(pixel_values, input_ids, visual_idx).detach()
+
+    def call(stage_events=None):
+        with torch.inference_mode():
+            return model.predict_action(
+                pixel_values,
+                input_ids,
+                visual_idx,
+                image_mask,
+                state,
+                emb_id,
+                buf,
+                buf_t,
+                noise,
+                cached_vl_raw=cached_vl,
+                stage_events=stage_events,
+            )
+
+    meta = {
+        "architecture": (
+            "piR2 GR00T-N1.7-LIBERO "
+            + (
+                "(1-step Streaming DiT Cache-HIT)"
+                if model_name == "pir2_dit_hit"
+                else "(Qwen3-VL 24V+16L + 4L VLSA + 32L AlternateVLDiT, 1-step Streaming)"
+            )
+        ),
+        "steps": steps,
+        "action_horizon": cfg.action_horizon,
+        "vision_patches": cfg.num_vision_patches,
+        "visual_tokens": cfg.num_visual_tokens,
+        "text_seq_len": cfg.text_seq_len,
+        "block_linears": model.block_linear_counts(),
+        "has_stage_events": True,
+        "scope": "dit_cache_hit"
+        if model_name == "pir2_dit_hit"
+        else "full_policy_model",
+    }
+    return call, lambda opt_cfg: optimize_pir2(model, opt_cfg), meta
+
+
 def _build_dynamicvla(*, steps: int, device: str):
     """Build repository-owned DynamicVLA (FastVLM-0.5B Qwen2 + 16L Action Expert) zero-download."""
     import torch
@@ -1320,7 +1475,9 @@ def main(argv=None):
     out_dir.mkdir(parents=True, exist_ok=True)
     device = "cuda:0"
     steps = args.steps or (
-        10 if args.model in ("pi05", "dynamicvla", *PSI0_MODELS) else 5
+        1
+        if args.model in PIR2_MODELS
+        else (10 if args.model in ("pi05", "dynamicvla", *PSI0_MODELS) else 5)
     )
 
     if args.model == "pi05":
@@ -1329,6 +1486,10 @@ def main(argv=None):
         call, apply_opt, model_meta = _build_dynamicvla(steps=steps, device=device)
     elif args.model in PSI0_MODELS:
         call, apply_opt, model_meta = _build_psi0(
+            args.model, steps=steps, device=device
+        )
+    elif args.model in PIR2_MODELS:
+        call, apply_opt, model_meta = _build_pir2(
             args.model, steps=steps, device=device
         )
     elif args.model in COSMOS_FULL_MODELS:
