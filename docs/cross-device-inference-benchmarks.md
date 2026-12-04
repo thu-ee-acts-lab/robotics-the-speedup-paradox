@@ -10,6 +10,7 @@
 > - **`cosmos_dit_robocasa` / `cosmos_dit_libero`**（DiT 消融对照）：仅 28 层 2B DiT 5 步去噪，不含 3D VAE，用于剥离 3D VAE 占比做 Amdahl 对照。
 > - **`pi05`**：完整 PaliGemma-2B + Gemma-300M Action Expert 的 10 步去噪前向。
 > - **`psi0` / `psi0_sonic`**：完整 Ψ₀（Qwen3-VL-2B Vision 24L + Language 28L + 6 层双流 Flow-Matching Action DiT 10 步去噪，36-D Decoupled-WBC 与 78-D SONIC 两档），内置纯 PyTorch [modeling_psi0.py](../src/robotics_bench/models/psi0/modeling_psi0.py)，零外部依赖；支持三阶段计时（`Vision` / `Lang` / `DiT`）与 `--profile` 算子分类 breakdown。
+- **`pir2` / `pir2_dit_hit`**：完整 πR²（GR00T-N1.7-LIBERO：Qwen3-VL 24L Vision + 16L Language + 4L `vl_self_attention` + 32L `AlternateVLDiT` 1-step 流式策略，以及缓存 VLM 的 `pir2_dit_hit` 稳态控制拍），内置纯 PyTorch [modeling_pir2.py](../src/robotics_bench/models/pir2/modeling_pir2.py)，零外部依赖；详细代码地图见 [pir2-lossless-optimization.md](./pir2-lossless-optimization.md)。
 > - **`dynamicvla`**：完整 DynamicVLA（FastViT 512×512 + Qwen2-0.5B 16L + 16L Action Expert，chunk=50，10 步去噪）。
 
 ---
@@ -45,6 +46,11 @@ TORCH_CUDA_ARCH_LIST=<CC> MAX_JOBS=4 PYTHONPATH=src python benchmarks/inference/
 TORCH_CUDA_ARCH_LIST=<CC> MAX_JOBS=4 PYTHONPATH=src python benchmarks/inference/bench_synthetic.py \
   --model psi0 --gpu 0 --tactics 2 --warmup 3 --repeats 10 --profile \
   --output-dir runs/hw-bench/<device>-psi0
+
+# 4. πR²（完整 1V+1D 用 pir2，缓存 VLM 稳态 DiT 控制拍用 pir2_dit_hit）
+TORCH_CUDA_ARCH_LIST=<CC> MAX_JOBS=4 PYTHONPATH=src python benchmarks/inference/bench_synthetic.py \
+  --model pir2 --gpu 0 --tactics 2 --warmup 3 --repeats 10 --profile \
+  --output-dir runs/hw-bench/<device>-pir2
 ```
 
 ### 2.2 Blackwell / Jetson AGX Thor (`SM10.0–11.0`，FP8 E4M3 / MXFP8 / NVFP4 W4A4)
@@ -64,6 +70,14 @@ python tools/build_blackwell.py --backend core \
 PYTHONPATH=src python benchmarks/inference/bench_synthetic.py \
   --model psi0 --protocols original lossless lossy --precisions fp8 fp4 \
   --warmup 3 --repeats 10 --profile --output-dir runs/hw-bench/thor-psi0
+
+# πR²（完整 1V+1D 与 DiT Cache-HIT）
+PYTHONPATH=src python benchmarks/inference/bench_synthetic.py \
+  --model pir2 --protocols original lossless lossy --precisions fp8 fp4 \
+  --warmup 3 --repeats 10 --profile --output-dir runs/hw-bench/thor-pir2
+PYTHONPATH=src python benchmarks/inference/bench_synthetic.py \
+  --model pir2_dit_hit --protocols original lossless lossy --precisions fp8 fp4 \
+  --warmup 3 --repeats 10 --profile --output-dir runs/hw-bench/thor-pir2-dit-hit
 
 # 可选：开启单遍 MXFP8 prefill（M >= 128 自动走 block-32 MXFP8，对大 M 如 Cosmos DiT 收益显著）
 ROBOTICS_FP8_PREFILL_MXFP8_ROLES=all PYTHONPATH=src python benchmarks/inference/bench_synthetic.py \
@@ -123,14 +137,32 @@ ROBOTICS_FP8_PREFILL_MXFP8_ROLES=all PYTHONPATH=src python benchmarks/inference/
 | **Thor** `lossy-fp8-all` (+mxfp8) | 5.36 | 8.93 | 22.49 | 0.23 | 26.53 (FP8/MX) | 0.62 | 2.29 | 4.78 | 1.83 | 1.01 | 0.16 | 0.04 |
 | **Thor** `lossy-fp4-all` (NVFP4) | **4.62** | **5.61** | **14.24** | **0.23** | **16.02 (NVFP4)** | **0.62** | **2.26** | **3.39** | **1.82** | **0.38** | **0.15** | **0.04** |
 
-### 3.5 DynamicVLA（FastViT 512×512 + Qwen2-0.5B 16L + 16L Action Expert, `chunk=50`, `10 steps`）
+### 3.5 πR²（GR00T-N1.7-LIBERO：Qwen3-VL 24V+16L + 4L VLSA + 32L `AlternateVLDiT`，`H=40`，1-step 流式）
+
+| 模型 / 设备 (SM / SMs) | 量化后端与备注 | `original` (ms) | `lossless` (ms / vsOrig) | 8-bit `vlm` (ms / vsLL) | 8-bit `dit` (ms / vsLL) | 8-bit `all` (ms / vsOrig / vsLL) | 4-bit `vlm` (ms / vsLL) | 4-bit `dit` (ms / vsLL) | 4-bit `all` (ms / vsOrig / vsLL) |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| **`pir2` (1V+1D)** / **RTX 6000 Ada** (`SM8.9`, 142 SMs) | `INT8/INT4` (`t2`), 空闲 GPU 0, 2026-12-04 | 56.37 | 18.98 (2.970×) | 15.53 (1.222×) | 20.14 (0.942×) | 16.71 (3.374× / 1.136×) | **13.11 (1.448×)** | 18.64 (1.018×) | **13.09 (4.307× / 1.450×)** |
+| **`pir2_dit_hit` (DiT Hit)** / **RTX 6000 Ada** (`SM8.9`, 142 SMs) | `INT8/INT4` (`t2`), 空闲 GPU 0, 2026-12-04 | 21.25 | 5.44 (3.908×) | — | 6.76 (0.805×) | — | — | **5.24 (1.038× / 4.056× vsOrig)** | — |
+| **`pir2` / `pir2_dit_hit`** / **Jetson AGX Thor** (`SM11.0`, 20 SMs) | `FP8 / NVFP4`, *待实机运行* | — | — | — | — | — | — | — | — |
+
+**πR² 分阶段与算子分类实测 Breakdown（RTX 6000 Ada，`--profile`）**：
+
+| 模型 / 挡位 | Vision (ms) | Lang (ms) | DiT 1步 (ms) | BF16 GEMM | INT GEMM | Conv | Attn | Quant/Pack | Norm/RoPE | Elem | Copy | Other |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `pir2` `lossless-bf16` | 7.58 | 5.60 | 5.57 | 13.54 | 0.00 | 0.67 | 1.55 | 0.00 | 1.44 | 0.67 | 0.54 | 0.02 |
+| `pir2` `lossy-int4-vlm` | 5.04 | 2.54 | 5.40 | 4.31 | 3.01 (INT4) | 0.68 | 1.55 | 1.00 | 1.31 | 0.58 | 0.50 | 0.02 |
+| `pir2` `lossy-int4-all` | 5.10 | 2.54 | 5.24 | 1.20 | 4.86 (INT4) | 0.67 | 1.54 | 1.84 | 1.31 | 0.58 | 0.49 | 0.02 |
+| `pir2_dit_hit` `lossless-bf16` | 0.01 | 0.01 | 5.38 | 3.90 | 0.00 | 0.00 | 0.67 | 0.00 | 0.21 | 0.26 | 0.28 | 0.01 |
+| `pir2_dit_hit` `lossy-int4-dit` | 0.01 | 0.01 | 5.17 | 0.80 | 1.85 (INT4) | 0.00 | 0.65 | 0.85 | 0.21 | 0.27 | 0.26 | 0.01 |
+
+### 3.6 DynamicVLA（FastViT 512×512 + Qwen2-0.5B 16L + 16L Action Expert, `chunk=50`, `10 steps`）
 
 | 设备 (SM / SMs) | 量化后端与备注 | `original` (ms) | `lossless` (ms / vsOrig) | 8-bit `text` (ms / vsLL) | 8-bit `text+expert` (ms / vsOrig / vsLL) | 4-bit `text` (ms / vsLL) | 4-bit `text+expert` (ms / vsOrig / vsLL) |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
 | **RTX 6000 Ada** (`SM8.9`, 142 SMs) | `INT8/INT4` (`t0`), torch 2.8.0+cu129, 2026-12-04 *(共享 GPU 0)* | 353.86 | 161.19 (2.195×) | 169.73 (0.950×) | 159.80 (2.214× / 1.009×) | 166.54 (0.968×) | **150.21 (2.356× / 1.073×)** |
 | **Jetson AGX Thor** (`SM11.0`, 20 SMs) | `FP8 (+mxfp8) / NVFP4`, MAXN, 2026-12-04 | 171.36 | 72.72 (2.356×) | e4m3: 77.23<br>mx: 71.74 (1.014×) | e4m3: 75.65<br>**mx: 70.10 (2.445× / 1.037×)** | 76.80 (0.947×) | **70.56 (2.429× / 1.031×)** |
 
-### 3.6 附录对照：Cosmos 纯 DiT 消融（不含 3D VAE，`--attn-backend torch`）
+### 3.7 附录对照：Cosmos 纯 DiT 消融（不含 3D VAE，`--attn-backend torch`）
 
 | 模型 / 设备 | 量化后端与备注 | `original` (ms) | `lossless` (ms / vsOrig) | 8-bit (`INT8` / `FP8`) (ms / vsOrig / vsLL) | 混合档 (`W4-T3/T6/T8` 或 `MXFP8`) | 4-bit (`INT4` / `NVFP4`) (ms / vsOrig / vsLL) |
 | --- | --- | ---: | ---: | ---: | --- | ---: |
