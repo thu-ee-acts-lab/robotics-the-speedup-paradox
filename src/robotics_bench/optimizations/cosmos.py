@@ -6,6 +6,27 @@ from .config import ATTENTION_SWITCHES, CONVOLUTION_SWITCHES, MODEL_SWITCHES
 
 
 def _modulation(x, norm, scale, shift, enabled):
+    fp_prec = getattr(norm, "_robotics_quant_fp", None)
+    if fp_prec is not None:
+        from robotics_kernels.blackwell.prequant import (
+            PackedFpActivations,
+            prepare_norm_modulation,
+        )
+
+        b, t, h, w, d = x.shape
+        scale = scale.reshape(b * t, 1, d)
+        shift = shift.reshape(b * t, 1, d)
+        fuse_norm = getattr(norm, "_robotics_norm_quant", False)
+        src = x if fuse_norm else norm(x)
+        packed = prepare_norm_modulation(
+            src.reshape(b * t, h * w, d),
+            scale,
+            shift,
+            fp_prec,
+            eps=norm.eps,
+            fuse_norm=fuse_norm,
+        )
+        return PackedFpActivations({fp_prec: packed}).with_leading_shape(x.shape[:-1])
     formats = getattr(norm, "_robotics_quant_bits", ())
     if formats:
         from robotics_kernels.ampere_ada.modulation import (
@@ -69,6 +90,26 @@ def _attention_input(value, leading_shape):
 def _residual_modulation(
     x, y, gate, norm, scale, shift, residual_enabled, modulation_enabled
 ):
+    fp_prec = getattr(norm, "_robotics_quant_fp", None)
+    if fp_prec is not None and getattr(norm, "_robotics_norm_quant", False):
+        from robotics_kernels.blackwell.prequant import (
+            PackedFpActivations,
+            prepare_residual_norm_modulation,
+        )
+
+        b, t, h, w, d = x.shape
+        result, packed = prepare_residual_norm_modulation(
+            x.reshape(b * t, h * w, d),
+            y.reshape(b * t, h * w, d).contiguous(),
+            gate.reshape(b * t, 1, d),
+            scale.reshape(b * t, 1, d),
+            shift.reshape(b * t, 1, d),
+            fp_prec,
+            eps=norm.eps,
+        )
+        return result.reshape_as(x), PackedFpActivations(
+            {fp_prec: packed}
+        ).with_leading_shape(x.shape[:-1])
     formats = getattr(norm, "_robotics_quant_bits", ())
     if getattr(norm, "_robotics_norm_quant", False) and len(formats) == 1:
         from robotics_kernels.ampere_ada.modulation import (
@@ -274,10 +315,10 @@ def optimize_cosmos(model, config):
                     )
                 )
         if "modulation_quant" in config.enabled and (
-            not config.precision.startswith("int") or "modulation" not in config.enabled
+            config.precision == "bf16" or "modulation" not in config.enabled
         ):
             raise ValueError(
-                "modulation_quant requires integer precision and modulation"
+                "modulation_quant requires a low-precision backend and modulation"
             )
         for name, module in model.net.named_modules():
             if isinstance(module, dit.Block):
@@ -330,13 +371,13 @@ def optimize_cosmos(model, config):
                 )
             )
         if "activation_quant_fusion" in config.enabled:
-            from robotics_kernels.ampere_ada.integer import IntegerLinear
-
-            if not config.precision.startswith("int"):
-                raise ValueError("activation_quant_fusion requires an integer backend")
+            if config.precision == "bf16":
+                raise ValueError(
+                    "activation_quant_fusion requires a low-precision backend"
+                )
             for name, module in model.net.named_modules():
-                if isinstance(module, dit.GPT2FeedForward) and isinstance(
-                    module.layer2, IntegerLinear
+                if isinstance(module, dit.GPT2FeedForward) and hasattr(
+                    module.layer2, "forward_gelu"
                 ):
 
                     def forward_mlp(module, x):
@@ -347,14 +388,22 @@ def optimize_cosmos(model, config):
                     patches.bind(module, "forward", forward_mlp)
                     report["coverage"][name + ".activation"] = "fused_gelu_quant"
         if "modulation_quant" in config.enabled:
-            from robotics_kernels.ampere_ada.integer import (
-                IntegerLinear,
-                IntegerProjectionSlice,
-            )
-
             if model.net.training:
                 raise ValueError(
                     "Modulation quantization is an inference-only optimization"
+                )
+            is_fp = config.precision in ("fp8", "fp4")
+            if is_fp:
+                from robotics_kernels.blackwell.fp4_linear import Fp4CutlassLinear
+                from robotics_kernels.blackwell.fp8_linear import Fp8CutlassLinear
+
+                fp_cls = (
+                    Fp8CutlassLinear if config.precision == "fp8" else Fp4CutlassLinear
+                )
+            else:
+                from robotics_kernels.ampere_ada.integer import (
+                    IntegerLinear,
+                    IntegerProjectionSlice,
                 )
             for name, module in model.net.named_modules():
                 if not isinstance(module, dit.Block):
@@ -377,13 +426,40 @@ def optimize_cosmos(model, config):
                     ("layer_norm_mlp", [module.mlp.layer1]),
                 )
                 for norm_name, consumers in boundaries:
-                    if all(
+                    norm = getattr(module, norm_name)
+                    fuse_norm = "norm_modulation_quant" in config.enabled
+                    if is_fp:
+                        if all(isinstance(m, fp_cls) for m in consumers):
+                            if fuse_norm and (
+                                type(norm) is not torch.nn.LayerNorm
+                                or norm.elementwise_affine
+                                or tuple(norm.normalized_shape) != (module.x_dim,)
+                                or norm.training
+                            ):
+                                raise ValueError(
+                                    "Norm packing requires an eval non-affine LayerNorm"
+                                )
+                            patches.set(norm, "_robotics_quant_fp", config.precision)
+                            if fuse_norm:
+                                patches.set(norm, "_robotics_norm_quant", True)
+                            report["coverage"][name + "." + norm_name + ".quant"] = {
+                                "formats": [config.precision],
+                                "backend": "fused_norm_modulation_pack"
+                                if fuse_norm
+                                else "fused_modulation_pack",
+                            }
+                            if (
+                                "residual_norm_modulation_quant" in config.enabled
+                                and norm_name != "layer_norm_self_attn"
+                            ):
+                                report["coverage"][name + "." + norm_name + ".quant"][
+                                    "backend"
+                                ] = "fused_residual_norm_modulation_pack"
+                    elif all(
                         isinstance(m, (IntegerLinear, IntegerProjectionSlice))
                         for m in consumers
                     ):
                         formats = tuple(sorted({m.bits for m in consumers}))
-                        norm = getattr(module, norm_name)
-                        fuse_norm = "norm_modulation_quant" in config.enabled
                         if fuse_norm and (
                             type(norm) is not torch.nn.LayerNorm
                             or norm.elementwise_affine

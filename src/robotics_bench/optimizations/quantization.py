@@ -39,6 +39,26 @@ def pi05_scope(name):
     return None
 
 
+def _infer_blackwell_role(name: str) -> str:
+    leaf = name.rsplit(".", 1)[-1]
+    if leaf in ("q_proj", "k_proj", "v_proj", "qkv", "merged_qkv"):
+        return "attn_qkv"
+    if leaf in ("o_proj", "proj", "output_proj", "to_out", "to_add_out"):
+        return "attn_o"
+    if leaf in (
+        "gate_proj",
+        "up_proj",
+        "merged_gate_up",
+        "layer1",
+        "fc1",
+        "linear_fc1",
+    ):
+        return "mlp_gate_up"
+    if leaf in ("down_proj", "layer2", "fc2", "linear_fc2"):
+        return "mlp_down"
+    return "linear"
+
+
 @contextmanager
 def quantize_linears(
     model,
@@ -81,12 +101,16 @@ def quantize_linears(
         from robotics_kernels.blackwell.fp8_linear import Fp8CutlassLinear
 
         def make(m, n):
-            return Fp8CutlassLinear.from_linear(m, role="linear", target_name=n)
+            return Fp8CutlassLinear.from_linear(
+                m, role=_infer_blackwell_role(n), target_name=n
+            )
     else:
         from robotics_kernels.blackwell.fp4_linear import Fp4CutlassLinear
 
         def make(m, n):
-            return Fp4CutlassLinear.from_linear(m, role="linear", target_name=n)
+            return Fp4CutlassLinear.from_linear(
+                m, role=_infer_blackwell_role(n), target_name=n
+            )
 
     p = Patches()
     report = {
@@ -125,65 +149,113 @@ def quantize_linears(
         if not replacements:
             raise ValueError("No eligible Linear modules in the selected scope")
         if shared_quant or grouped or group_qkv or group_gate_up:
-            if not precision.startswith("int"):
+            if (grouped or group_qkv or group_gate_up) and not precision.startswith(
+                "int"
+            ):
                 raise ValueError(
-                    "Shared preparation currently supports integer backends"
+                    "Integer projection grouping switches require integer backends; "
+                    "use projection_fusion for FP8/FP4"
                 )
-            from robotics_kernels.ampere_ada.integer import (
-                IntegerProjectionGroup,
-                IntegerProjectionSlice,
-            )
+            if precision.startswith("int"):
+                from robotics_kernels.ampere_ada.integer import (
+                    IntegerProjectionGroup,
+                    IntegerProjectionSlice,
+                )
 
-            for module_name, module in list(model.named_modules()):
-                attention_names = (
-                    ("q_proj", "k_proj", "v_proj")
-                    if getattr(module, "is_selfattn", True)
-                    else ("k_proj", "v_proj")
-                )
-                for group_index, names in enumerate(
-                    (attention_names, ("gate_proj", "up_proj"))
-                ):
-                    group_this = grouped or (
-                        group_qkv if group_index == 0 else group_gate_up
+                for module_name, module in list(model.named_modules()):
+                    attention_names = (
+                        ("q_proj", "k_proj", "v_proj")
+                        if getattr(module, "is_selfattn", True)
+                        else ("k_proj", "v_proj")
                     )
-                    compatible = {}
-                    for attr in names:
-                        m = getattr(module, attr, None)
-                        if isinstance(m, IntegerLinear):
-                            compatible.setdefault((m.bits, m.in_features), []).append(
-                                (attr, m)
-                            )
-                    for (bits, _), pairs in compatible.items():
-                        if len(pairs) < 2:
-                            continue
-                        siblings = [m for _, m in pairs]
-                        if group_this:
-                            group = IntegerProjectionGroup(
-                                siblings, contiguous_outputs=not group_views
-                            )
-                            key = f"_robotics_integer_group_{group_index}_{bits}"
-                            p.set(module, key, group)
-                            for index, (attr, _) in enumerate(pairs):
-                                p.set(
-                                    module, attr, IntegerProjectionSlice(group, index)
+                    for group_index, names in enumerate(
+                        (attention_names, ("gate_proj", "up_proj"))
+                    ):
+                        group_this = grouped or (
+                            group_qkv if group_index == 0 else group_gate_up
+                        )
+                        compatible = {}
+                        for attr in names:
+                            m = getattr(module, attr, None)
+                            if isinstance(m, IntegerLinear):
+                                compatible.setdefault(
+                                    (m.bits, m.in_features), []
+                                ).append((attr, m))
+                        for (bits, _), pairs in compatible.items():
+                            if len(pairs) < 2:
+                                continue
+                            siblings = [m for _, m in pairs]
+                            if group_this:
+                                group = IntegerProjectionGroup(
+                                    siblings, contiguous_outputs=not group_views
                                 )
-                            report["grouped"][module_name + "." + key] = {
-                                "members": [attr for attr, _ in pairs],
-                                "bits": bits,
-                                "in_features": group.linear.in_features,
-                                "out_features": list(group.sizes),
-                                "contiguous_outputs": not group_views,
-                            }
-                            continue
-                        if not shared_quant:
-                            continue
-                        cache = ActivationCache(siblings[0].pack_input, len(siblings))
-                        for m in siblings:
+                                key = f"_robotics_integer_group_{group_index}_{bits}"
+                                p.set(module, key, group)
+                                for index, (attr, _) in enumerate(pairs):
+                                    p.set(
+                                        module,
+                                        attr,
+                                        IntegerProjectionSlice(group, index),
+                                    )
+                                report["grouped"][module_name + "." + key] = {
+                                    "members": [attr for attr, _ in pairs],
+                                    "bits": bits,
+                                    "in_features": group.linear.in_features,
+                                    "out_features": list(group.sizes),
+                                    "contiguous_outputs": not group_views,
+                                }
+                                continue
+                            if not shared_quant:
+                                continue
+                            cache = ActivationCache(
+                                siblings[0].pack_input, len(siblings)
+                            )
+                            for m in siblings:
 
-                            def forward(linear, x, cache=cache):
-                                return linear.forward_packed(cache.get(x))
+                                def forward(linear, x, cache=cache):
+                                    return linear.forward_packed(cache.get(x))
 
-                            p.bind(m, "forward", forward)
+                                p.bind(m, "forward", forward)
+            else:
+                from robotics_kernels.blackwell.prequant import prepare_fp_activation
+
+                fp_cls = Fp8CutlassLinear if precision == "fp8" else Fp4CutlassLinear
+                for _module_name, module in list(model.named_modules()):
+                    attention_names = (
+                        ("q_proj", "k_proj", "v_proj")
+                        if getattr(module, "is_selfattn", True)
+                        else ("k_proj", "v_proj")
+                    )
+                    for names in (attention_names, ("gate_proj", "up_proj")):
+                        compatible = {}
+                        for attr in names:
+                            m = getattr(module, attr, None)
+                            if isinstance(m, fp_cls):
+                                compatible.setdefault(m.in_features, []).append(
+                                    (attr, m)
+                                )
+                        for _in_feat, pairs in compatible.items():
+                            if len(pairs) < 2:
+                                continue
+                            siblings = [m for _, m in pairs]
+                            cache = ActivationCache(
+                                lambda x, prec=precision: prepare_fp_activation(
+                                    x, prec
+                                ),
+                                len(siblings),
+                            )
+                            for m in siblings:
+
+                                def forward_fp(linear, x, cache=cache, prec=precision):
+                                    if getattr(x, "_robotics_packed_input", False):
+                                        return linear.forward_packed(
+                                            x.for_precision(prec)
+                                        )
+                                    if hasattr(x, "data") and hasattr(x, "scales"):
+                                        return linear.forward_packed(x)
+                                    return linear.forward_packed(cache.get(x))
+
+                                p.bind(m, "forward", forward_fp)
         yield report
     finally:
         p.restore()

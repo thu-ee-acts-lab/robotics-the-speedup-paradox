@@ -72,8 +72,13 @@ class ModelFusionSpec:
     extra_metadata: dict[str, Any] = field(default_factory=dict)
 
 
-def _bind_rmsnorm_quant(boundary: NormQuantBoundary, bits: int, patches: Patches):
-    from robotics_kernels.ampere_ada.prequant import prepare_rmsnorm_quant
+def _bind_rmsnorm_quant(
+    boundary: NormQuantBoundary, target: int | str, patches: Patches
+):
+    if isinstance(target, str) and target in ("fp8", "fp4"):
+        from robotics_kernels.blackwell.prequant import prepare_rmsnorm_quant
+    else:
+        from robotics_kernels.ampere_ada.prequant import prepare_rmsnorm_quant
 
     norm = boundary.norm_module
     eps = float(getattr(norm, boundary.eps_attr, 1e-6))
@@ -87,7 +92,7 @@ def _bind_rmsnorm_quant(boundary: NormQuantBoundary, bits: int, patches: Patches
                     prepare_rmsnorm_quant(
                         x,
                         module.weight,
-                        bits,
+                        target,
                         eps=eps,
                         scale_offset=scale_offset,
                     ),
@@ -99,7 +104,7 @@ def _bind_rmsnorm_quant(boundary: NormQuantBoundary, bits: int, patches: Patches
                 prepare_rmsnorm_quant(
                     x,
                     None,
-                    bits,
+                    target,
                     eps=eps,
                     cond_scale=scale,
                     cond_shift=shift,
@@ -114,7 +119,7 @@ def _bind_rmsnorm_quant(boundary: NormQuantBoundary, bits: int, patches: Patches
             return prepare_rmsnorm_quant(
                 x,
                 module.weight,
-                bits,
+                target,
                 eps=eps,
                 scale_offset=scale_offset,
             )
@@ -123,8 +128,6 @@ def _bind_rmsnorm_quant(boundary: NormQuantBoundary, bits: int, patches: Patches
 
 
 def _bind_act_quant(boundary: ActQuantBoundary, patches: Patches):
-    from robotics_kernels.ampere_ada.prequant import prepare_silu_mul_quant
-
     parent = boundary.parent_module
     consumer_name = boundary.consumer_name
 
@@ -135,7 +138,15 @@ def _bind_act_quant(boundary: ActQuantBoundary, patches: Patches):
             gate = getattr(module, gate_name)(x)
             up = getattr(module, up_name)(x)
             down = getattr(module, consumer_name)
-            packed = prepare_silu_mul_quant(gate, up, down.bits)
+            prec = getattr(down, "precision", None)
+            if prec in ("fp8", "fp4"):
+                from robotics_kernels.blackwell.prequant import prepare_silu_mul_quant
+
+                packed = prepare_silu_mul_quant(gate, up, prec)
+            else:
+                from robotics_kernels.ampere_ada.prequant import prepare_silu_mul_quant
+
+                packed = prepare_silu_mul_quant(gate, up, down.bits)
             return down.forward_packed(packed)
 
         patches.bind(parent, "forward", forward_silu_mlp)
@@ -182,11 +193,19 @@ def apply_fusion_spec(
     site_bits: dict[str, int] | None = None,
 ):
     """Apply the 4-rule quantized fusion template declaratively to any model."""
-    from robotics_kernels.ampere_ada.integer import (
-        IntegerLinear,
-        IntegerProjectionSlice,
-    )
     from .quantization import quantize_linears
+
+    is_fp = precision in ("fp8", "fp4")
+    if is_fp:
+        from robotics_kernels.blackwell.fp4_linear import Fp4CutlassLinear
+        from robotics_kernels.blackwell.fp8_linear import Fp8CutlassLinear
+
+        fp_cls = Fp8CutlassLinear if precision == "fp8" else Fp4CutlassLinear
+    elif precision != "bf16":
+        from robotics_kernels.ampere_ada.integer import (
+            IntegerLinear,
+            IntegerProjectionSlice,
+        )
 
     patches = Patches()
     stack = ExitStack()
@@ -205,12 +224,12 @@ def apply_fusion_spec(
                     shared_quant=shared_quant,
                     tactic=tactic,
                     selector=spec.candidate_selector,
-                    grouped=group_siblings,
-                    pack_reuse=pack_reuse,
-                    group_qkv=group_siblings,
-                    group_gate_up=group_siblings,
-                    group_views=group_views,
-                    biasless_epilogue=biasless_epilogue,
+                    grouped=False if is_fp else group_siblings,
+                    pack_reuse=False if is_fp else pack_reuse,
+                    group_qkv=False if is_fp else group_siblings,
+                    group_gate_up=False if is_fp else group_siblings,
+                    group_views=False if is_fp else group_views,
+                    biasless_epilogue=False if is_fp else biasless_epilogue,
                     site_bits=site_bits,
                 )
             )
@@ -219,7 +238,19 @@ def apply_fusion_spec(
                     live = boundary.live_consumers()
                     if not live:
                         continue
-                    if all(
+                    if is_fp:
+                        if boundary.norm_kind == "rmsnorm" and all(
+                            isinstance(m, fp_cls) for m in live
+                        ):
+                            _bind_rmsnorm_quant(boundary, precision, patches)
+                            report["coverage"]["norm_quant"].append(
+                                {
+                                    "name": boundary.name,
+                                    "precision": precision,
+                                    "backend": "fused_rmsnorm_quant",
+                                }
+                            )
+                    elif all(
                         isinstance(m, (IntegerLinear, IntegerProjectionSlice))
                         for m in live
                     ):
@@ -238,13 +269,17 @@ def apply_fusion_spec(
                     consumer = getattr(
                         boundary.parent_module, boundary.consumer_name, None
                     )
-                    if isinstance(consumer, IntegerLinear):
+                    if (is_fp and isinstance(consumer, fp_cls)) or (
+                        not is_fp and isinstance(consumer, IntegerLinear)
+                    ):
                         _bind_act_quant(boundary, patches)
                         report["coverage"]["act_quant"].append(
                             {
                                 "name": boundary.name,
                                 "act_kind": boundary.act_kind,
-                                "bits": consumer.bits,
+                                "precision" if is_fp else "bits": (
+                                    precision if is_fp else consumer.bits
+                                ),
                                 "backend": f"fused_{boundary.act_kind}_quant",
                             }
                         )

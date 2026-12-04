@@ -25,7 +25,7 @@ Ampere 和 Ada 使用同一套整数实现，通过 tactic 选择分块配置。
 | `ampere_ada/integer.py` / `ampere_ada/csrc/integer_gemm.cu` | signed INT8/W8A8、signed INT4/W4A4；S32 Tensor Core 累加，融合 scale/bias，BF16 输出 | SM89 实机验证；Ampere 源码路径仍需目标设备验证 |
 | `projections.py` | 加载时 QKV/Gate-Up 权重合并与输出切片 | BF16 合并可能改变 GEMM 舍入；不列入已验证无损配置 |
 | `graph.py` | 输入刷新、输出复制、目标设备 capture stream、失败恢复和常量所有权 | 每个实例串行调用；权重在上下文内不可变 |
-| `blackwell/` | 保留 FP4、tensor FP8、MXFP8、相关 mixed-input 及 CuTe 实现 | 独立来源记录；Blackwell 编译/模型性能尚待实机验证 |
+| `blackwell/` | 保留 FP4 (NVFP4 W4A4)、tensor FP8 (E4M3)、MXFP8、相关 mixed-input、CuTe 实现及统一 Triton 规则一 PreQuant (`blackwell/prequant.py`) | 独立来源记录；已在 Jetson AGX Thor (`SM11.0`, `11.0a`, CUDA 13.2) 验证 `fp8`/`fp4`/`mxfp8` 算子数值（14/14）及合成全模型计时 |
 | `ampere_ada/convolution.py` | 仓内CUTLASS 2D/3D卷积，8个显式tactic，权重预打包、布局处理与bias epilogue | Ada实测；近似数值，不是无损替换；不支持的模块保持native并记录 |
 | `common/vae.py` | 保留原生通道归约，融合后续除法、scale、affine和可选SiLU | BF16逐值GPU检查及LIBERO/RoboCasa固定输入检查；不代表全任务集质量 |
 

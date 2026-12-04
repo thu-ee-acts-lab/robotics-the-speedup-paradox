@@ -37,13 +37,15 @@ COSMOS_HOTSPOT_SWITCHES = (
 PRECISIONS = ("bf16", "int8", "int4", "fp8", "fp4")
 SCOPES = ("text", "expert", "vision", "projector", "dit", "dit_obs")
 
-PRECISION_SWITCHES = {
+LOW_PRECISION_SWITCHES = {
     "residual_norm_modulation_quant",
     "norm_modulation_quant",
     "modulation_quant",
     "rmsnorm_quant",
     "shared_quant",
     "activation_quant_fusion",
+}
+INTEGER_ONLY_SWITCHES = {
     "integer_grouped",
     "integer_pack_reuse",
     "integer_qkv",
@@ -51,6 +53,7 @@ PRECISION_SWITCHES = {
     "integer_group_views",
     "integer_biasless",
 }
+PRECISION_SWITCHES = LOW_PRECISION_SWITCHES | INTEGER_ONLY_SWITCHES
 
 SWITCHES = (
     *COSMOS_HOTSPOT_SWITCHES,
@@ -185,12 +188,12 @@ class OptimizationConfig:
             )
         if "norm_modulation_quant" in self.switches and (
             not {"modulation", "modulation_quant"} <= set(self.switches)
-            or self.precision not in ("int4", "int8")
+            or self.precision not in ("int4", "int8", "fp4", "fp8")
             or self.scopes != ("dit",)
         ):
             raise ValueError(
                 "norm_modulation_quant requires modulation, modulation_quant, "
-                "INT4/INT8 and the Cosmos dit scope"
+                "a low-precision backend (INT4/INT8/FP4/FP8) and the Cosmos dit scope"
             )
         if len(set(self.switches) & ATTENTION_SWITCHES.keys()) > 1:
             raise ValueError("Choose one attention backend per configuration")
@@ -255,11 +258,13 @@ class OptimizationConfig:
     def validate_for_model(self, model="pi05"):
         if model not in MODEL_SWITCHES:
             raise ValueError(f"Unknown optimization model: {model}")
-        if (set(self.enabled) & PRECISION_SWITCHES) and not self.precision.startswith(
-            "int"
-        ):
+        if (
+            set(self.enabled) & INTEGER_ONLY_SWITCHES
+        ) and not self.precision.startswith("int"):
+            raise ValueError("Integer-only switches require int8 or int4 precision")
+        if (set(self.enabled) & LOW_PRECISION_SWITCHES) and self.precision == "bf16":
             raise ValueError(
-                "Integer preparation switches require int8 or int4 precision"
+                "Low-precision preparation switches require int8, int4, fp8, or fp4 precision"
             )
         if set(self.enabled) - set(MODEL_SWITCHES[model]):
             raise ValueError(f"Unsupported {model} optimization switch")
@@ -355,8 +360,15 @@ def measurement_configurations(config, variants=None, *, allow_shared_variants=F
             )
         if set(
             current.enabled
-        ) & PRECISION_SWITCHES and not current.precision.startswith("int"):
-            raise ValueError("Integer switches require integer precision")
+        ) & INTEGER_ONLY_SWITCHES and not current.precision.startswith("int"):
+            raise ValueError("Integer-only switches require integer precision")
+        if (
+            set(current.enabled) & LOW_PRECISION_SWITCHES
+            and current.precision == "bf16"
+        ):
+            raise ValueError(
+                "Low-precision switches require int8, int4, fp8, or fp4 precision"
+            )
         if frozenset(current_shared) not in shared_references:
             reference_id = f"optimized-bf16-{len(shared_references) + 1}"
             rows.append(

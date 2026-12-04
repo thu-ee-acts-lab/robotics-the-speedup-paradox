@@ -49,6 +49,7 @@ MODEL_CHOICES = (
     "pi05",
     "psi0",
     "psi0_sonic",
+    "dynamicvla",
 )
 COSMOS_FULL_MODELS = ("cosmos_robocasa", "cosmos_libero")
 PSI0_MODELS = ("psi0", "psi0_sonic")
@@ -57,6 +58,8 @@ PROTOCOL_CHOICES = ("original", "lossless", "lossy")
 PROFILE_CATEGORIES = (
     "gemm_bf16",
     "gemm_int",
+    "gemm_fp8",
+    "gemm_fp4",
     "conv",
     "attention",
     "quant_pack",
@@ -83,6 +86,26 @@ def classify_cuda_kernel(name: str) -> str:
             "pack_activation",
             "_dual_modulation_quant",
             "normalize_pack",
+            "_rmsnorm_fp_kernel",
+            "_residual_rmsnorm_fp_kernel",
+            "_layernorm_fp_kernel",
+            "_norm_modulation_fp_kernel",
+            "_residual_norm_modulation_fp_kernel",
+            "_bhsd_fp_",
+            "_silu_mul_fp_",
+            "_prepare_fp_act_",
+            "_bf16_to_fp8",
+            "bf16_to_fp8",
+            "bf16_amax",
+            "finalize_scale",
+            "pack_matrix_fp4",
+            "pack_bf16_mxfp8",
+            "silu_mul_pack_fp4",
+            "swiglu_to_fp8",
+            "swiglu_to_bf16_amax",
+            "add_rms_norm_quant",
+            "add_rms_norm_amax",
+            "rms_norm_fp4_quant",
         )
     ):
         return "quant_pack"
@@ -103,6 +126,10 @@ def classify_cuda_kernel(name: str) -> str:
         for tok in ("xmma_fprop", "implicit_convolve", "cudnn", "conv3d", "conv2d")
     ):
         return "conv"
+    if any(tok in low for tok in ("e2m1", "nvf4", "nvfp4", "fp4")):
+        return "gemm_fp4"
+    if any(tok in low for tok in ("e4m3", "mx_float8", "mxfp8", "mxf8f6f4", "fp8")):
+        return "gemm_fp8"
     if any(
         tok in low
         for tok in (
@@ -124,6 +151,7 @@ def classify_cuda_kernel(name: str) -> str:
     if any(
         tok in low
         for tok in (
+            "nvjet",
             "gemm",
             "gemv",
             "cutlass",
@@ -259,8 +287,42 @@ def _install_cosmos_stubs_if_missing():
     )
 
 
+def _install_transformers_compat_shims():
+    """Backfill tiny transformers >=4.53 import symbols when running on 4.51.x."""
+    import torch
+    import transformers.utils as tf_utils
+
+    if not hasattr(tf_utils, "auto_docstring"):
+
+        def _auto_docstring(*args, **kwargs):
+            if len(args) == 1 and callable(args[0]) and not kwargs:
+                return args[0]
+
+            def _decorator(obj):
+                return obj
+
+            return _decorator
+
+        tf_utils.auto_docstring = _auto_docstring
+
+    if importlib.util.find_spec("transformers.masking_utils") is None:
+        mod = ModuleType("transformers.masking_utils")
+        mod.create_causal_mask = lambda *a, **kw: None
+        sys.modules["transformers.masking_utils"] = mod
+
+    if importlib.util.find_spec("transformers.modeling_layers") is None:
+        mod = ModuleType("transformers.modeling_layers")
+
+        class GradientCheckpointingLayer(torch.nn.Module):
+            gradient_checkpointing = False
+
+        mod.GradientCheckpointingLayer = GradientCheckpointingLayer
+        sys.modules["transformers.modeling_layers"] = mod
+
+
 def _install_lerobot_stubs_if_missing():
-    """Allow importing owned PI05Pytorch on bare devices without lerobot installed."""
+    """Allow importing owned PI05Pytorch / DynamicVLA on bare devices without lerobot."""
+    _install_transformers_compat_shims()
     if importlib.util.find_spec("lerobot") is not None:
         return
     import torch
@@ -278,16 +340,68 @@ def _install_lerobot_stubs_if_missing():
 
     for pkg in (
         "lerobot",
+        "lerobot.constants",
         "lerobot.utils",
+        "lerobot.utils.utils",
         "lerobot.configs",
+        "lerobot.configs.types",
+        "lerobot.optim",
+        "lerobot.optim.optimizers",
+        "lerobot.optim.schedulers",
         "lerobot.policies",
         "lerobot.policies.pi05",
+        "lerobot.policies.normalize",
+        "lerobot.policies.utils",
     ):
         _register(pkg)
 
+    _register(
+        "lerobot.constants",
+        {"ACTION": "action", "OBS_STATE": "observation.state"},
+    )
+    _register("lerobot.utils.utils", {"get_safe_dtype": lambda d, _dev: d})
+    _register("lerobot.policies.utils", {"populate_queues": lambda *a, **kw: None})
+
+    class _PreTrainedConfig:
+        @classmethod
+        def register_subclass(cls, _name):
+            def _dec(sub):
+                return sub
+
+            return _dec
+
+        def __post_init__(self):
+            pass
+
+    class _FeatureType(Enum):
+        VISUAL = "VISUAL"
+        STATE = "STATE"
+        ACTION = "ACTION"
+
+    class _NormalizationMode(Enum):
+        IDENTITY = "IDENTITY"
+        MEAN_STD = "MEAN_STD"
+
     _register("lerobot.utils.import_utils", {"_transformers_available": True})
-    _register("lerobot.configs.policies", {"PreTrainedConfig": object})
+    _register("lerobot.configs.policies", {"PreTrainedConfig": _PreTrainedConfig})
+    _register(
+        "lerobot.configs.types",
+        {
+            "FeatureType": _FeatureType,
+            "NormalizationMode": _NormalizationMode,
+            "PolicyFeature": SimpleNamespace,
+        },
+    )
+    _register("lerobot.optim.optimizers", {"AdamWConfig": SimpleNamespace})
+    _register(
+        "lerobot.optim.schedulers",
+        {"CosineDecayWithWarmupSchedulerConfig": SimpleNamespace},
+    )
     _register("lerobot.policies.pi05.configuration_pi05", {"PI05Config": object})
+    _register(
+        "lerobot.policies.normalize",
+        {"Normalize": torch.nn.Identity, "Unnormalize": torch.nn.Identity},
+    )
     _register(
         "lerobot.policies.pretrained",
         {"PreTrainedPolicy": torch.nn.Module, "T": object},
@@ -310,11 +424,68 @@ def build_variant_plan(
     bits: tuple[int, ...],
     tactics: tuple[int, ...],
     tiers: tuple[int, ...],
+    precisions: tuple[str, ...] | None = None,
 ) -> list[dict]:
     """Build ordered (protocol, id, tier_label, OptimizationConfig | None) plan."""
     is_pi05 = model_name == "pi05"
     is_psi0 = model_name in PSI0_MODELS
+    is_dynamicvla = model_name == "dynamicvla"
     is_cosmos_full = model_name in COSMOS_FULL_MODELS
+    if precisions is None:
+        selected_precisions = tuple(
+            p for b, p in ((8, "int8"), (4, "int4")) if b in bits
+        )
+    else:
+        selected_precisions = tuple(precisions)
+    if is_dynamicvla:
+        plan: list[dict] = []
+        if "original" in protocols:
+            plan.append(
+                {
+                    "protocol": "original",
+                    "id": "original-bf16",
+                    "tier_label": "bf16 (0 opt)",
+                    "config": None,
+                }
+            )
+        if "lossless" in protocols:
+            plan.append(
+                {
+                    "protocol": "lossless",
+                    "id": "lossless-bf16",
+                    "tier_label": "bf16 (lossless)",
+                    "config": OptimizationConfig(
+                        switches=("cuda_graph",),
+                        precision="bf16",
+                        scopes=("text", "expert"),
+                    ),
+                }
+            )
+        if "lossy" in protocols:
+            dyn_tiers: list[tuple[str, str, tuple[str, ...]]] = []
+            for prec in ("int8", "int4", "fp8", "fp4"):
+                if prec in selected_precisions:
+                    dyn_tiers.append((f"{prec}-text", prec, ("text",)))
+                    dyn_tiers.append((f"{prec}-text+expert", prec, ("text", "expert")))
+            for label, prec, scopes in dyn_tiers:
+                is_int = prec.startswith("int")
+                run_tactics = tactics if is_int else (0,)
+                for tactic in run_tactics:
+                    suffix = f"-t{tactic}" if len(run_tactics) > 1 else ""
+                    plan.append(
+                        {
+                            "protocol": "lossy",
+                            "id": f"lossy-{label}{suffix}",
+                            "tier_label": (f"{label} (t{tactic})" if is_int else label),
+                            "config": OptimizationConfig(
+                                switches=("cuda_graph",),
+                                precision=prec,
+                                scopes=scopes,
+                                tactic=tactic,
+                            ),
+                        }
+                    )
+        return plan
     if is_pi05:
         lossless_sw = (
             "flow_loop",
@@ -325,11 +496,17 @@ def build_variant_plan(
             "norm",
             "cuda_graph",
         )
-        lossy_extra = (
+        lossy_int_extra = (
             "rmsnorm_quant",
             "shared_quant",
             "activation_quant_fusion",
             "integer_pack_reuse",
+        )
+        lossy_fp_extra = (
+            "projection_fusion",
+            "rmsnorm_quant",
+            "shared_quant",
+            "activation_quant_fusion",
         )
         default_scopes = ("text",)
     elif is_psi0:
@@ -341,12 +518,17 @@ def build_variant_plan(
             "rope",
             "cuda_graph",
         )
-        lossy_extra = (
+        lossy_int_extra = (
             "rmsnorm_quant",
             "modulation_quant",
             "activation_quant_fusion",
             "integer_pack_reuse",
             "integer_biasless",
+        )
+        lossy_fp_extra = (
+            "rmsnorm_quant",
+            "modulation_quant",
+            "activation_quant_fusion",
         )
         default_scopes = ("vision", "text", "dit")
     else:
@@ -370,11 +552,18 @@ def build_variant_plan(
             "adaln_batch",
             "qk_norm_rope",
         )
-        lossy_extra = (
+        lossy_int_extra = (
             "modulation_quant",
             "shared_quant",
             "activation_quant_fusion",
             "integer_pack_reuse",
+        )
+        lossy_fp_extra = (
+            "modulation_quant",
+            "norm_modulation_quant",
+            "residual_norm_modulation_quant",
+            "shared_quant",
+            "activation_quant_fusion",
         )
         default_scopes = ("dit",)
 
@@ -401,23 +590,31 @@ def build_variant_plan(
         )
     if "lossy" in protocols:
         if is_pi05:
-            # Tiered lossy configs for PI0.5: INT8 text, INT8 text+expert, INT4 text
             pi05_tiers: list[tuple[str, str, tuple[str, ...]]] = []
-            if 8 in bits:
+            if "int8" in selected_precisions:
                 pi05_tiers.append(("int8-text", "int8", ("text",)))
                 pi05_tiers.append(("int8-text+expert", "int8", ("text", "expert")))
-            if 4 in bits:
+            if "int4" in selected_precisions:
                 pi05_tiers.append(("int4-text", "int4", ("text",)))
+            if "fp8" in selected_precisions:
+                pi05_tiers.append(("fp8-text", "fp8", ("text",)))
+                pi05_tiers.append(("fp8-text+expert", "fp8", ("text", "expert")))
+            if "fp4" in selected_precisions:
+                pi05_tiers.append(("fp4-text", "fp4", ("text",)))
+                pi05_tiers.append(("fp4-text+expert", "fp4", ("text", "expert")))
             for label, prec, scopes in pi05_tiers:
-                for tactic in tactics:
-                    suffix = f"-t{tactic}" if len(tactics) > 1 else ""
+                is_int = prec.startswith("int")
+                extra = lossy_int_extra if is_int else lossy_fp_extra
+                run_tactics = tactics if is_int else (0,)
+                for tactic in run_tactics:
+                    suffix = f"-t{tactic}" if len(run_tactics) > 1 else ""
                     plan.append(
                         {
                             "protocol": "lossy",
                             "id": f"lossy-{label}{suffix}",
-                            "tier_label": f"{label} (t{tactic})",
+                            "tier_label": (f"{label} (t{tactic})" if is_int else label),
                             "config": OptimizationConfig(
-                                switches=(*lossless_sw, *lossy_extra),
+                                switches=(*lossless_sw, *extra),
                                 precision=prec,
                                 scopes=scopes,
                                 tactic=tactic,
@@ -425,31 +622,27 @@ def build_variant_plan(
                         }
                     )
         elif is_psi0:
-            # Tiered lossy configs for Psi0:
-            # VLM-only (vision+text), VLM+DiT-obs (M>=110, keeping small-M=30 act BF16), and All
             psi0_tiers: list[tuple[str, str, tuple[str, ...]]] = []
-            if 8 in bits:
-                psi0_tiers.append(("int8-vlm", "int8", ("vision", "text")))
-                psi0_tiers.append(
-                    ("int8-vlm+obs", "int8", ("vision", "text", "dit_obs"))
-                )
-                psi0_tiers.append(("int8-all", "int8", ("vision", "text", "dit")))
-            if 4 in bits:
-                psi0_tiers.append(("int4-vlm", "int4", ("vision", "text")))
-                psi0_tiers.append(
-                    ("int4-vlm+obs", "int4", ("vision", "text", "dit_obs"))
-                )
-                psi0_tiers.append(("int4-all", "int4", ("vision", "text", "dit")))
+            for prec in ("int8", "int4", "fp8", "fp4"):
+                if prec in selected_precisions:
+                    psi0_tiers.append((f"{prec}-vlm", prec, ("vision", "text")))
+                    psi0_tiers.append(
+                        (f"{prec}-vlm+obs", prec, ("vision", "text", "dit_obs"))
+                    )
+                    psi0_tiers.append((f"{prec}-all", prec, ("vision", "text", "dit")))
             for label, prec, scopes in psi0_tiers:
-                for tactic in tactics:
-                    suffix = f"-t{tactic}" if len(tactics) > 1 else ""
+                is_int = prec.startswith("int")
+                extra = lossy_int_extra if is_int else lossy_fp_extra
+                run_tactics = tactics if is_int else (0,)
+                for tactic in run_tactics:
+                    suffix = f"-t{tactic}" if len(run_tactics) > 1 else ""
                     plan.append(
                         {
                             "protocol": "lossy",
                             "id": f"lossy-{label}{suffix}",
-                            "tier_label": f"{label} (t{tactic})",
+                            "tier_label": (f"{label} (t{tactic})" if is_int else label),
                             "config": OptimizationConfig(
-                                switches=(*lossless_sw, *lossy_extra),
+                                switches=(*lossless_sw, *extra),
                                 precision=prec,
                                 scopes=scopes,
                                 tactic=tactic,
@@ -457,50 +650,66 @@ def build_variant_plan(
                         }
                     )
         else:
-            # Tiered lossy configs for Cosmos DiT: INT8, mixed W4-T{k}, INT4
-            for tactic in tactics:
-                suffix = f"-t{tactic}" if len(tactics) > 1 else ""
-                if 8 in bits:
-                    plan.append(
-                        {
-                            "protocol": "lossy",
-                            "id": f"lossy-int8{suffix}",
-                            "tier_label": f"W8A8 all (t{tactic})",
-                            "config": OptimizationConfig(
-                                switches=(*lossless_sw, *lossy_extra),
-                                precision="int8",
-                                scopes=("dit",),
-                                tactic=tactic,
-                            ),
-                        }
-                    )
-                for tier in tiers:
-                    if 1 <= tier <= 10:
+            has_int = any(p in selected_precisions for p in ("int8", "int4"))
+            if has_int:
+                for tactic in tactics:
+                    suffix = f"-t{tactic}" if len(tactics) > 1 else ""
+                    if "int8" in selected_precisions:
                         plan.append(
                             {
                                 "protocol": "lossy",
-                                "id": f"lossy-w4-tier{tier}{suffix}",
-                                "tier_label": f"mixed W4-T{tier} (t{tactic})",
+                                "id": f"lossy-int8{suffix}",
+                                "tier_label": f"W8A8 all (t{tactic})",
                                 "config": OptimizationConfig(
-                                    switches=(*lossless_sw, *lossy_extra),
+                                    switches=(*lossless_sw, *lossy_int_extra),
                                     precision="int8",
                                     scopes=("dit",),
                                     tactic=tactic,
-                                    quant_tier=tier,
                                 ),
                             }
                         )
-                if 4 in bits:
+                    for tier in tiers:
+                        if 1 <= tier <= 10:
+                            plan.append(
+                                {
+                                    "protocol": "lossy",
+                                    "id": f"lossy-w4-tier{tier}{suffix}",
+                                    "tier_label": f"mixed W4-T{tier} (t{tactic})",
+                                    "config": OptimizationConfig(
+                                        switches=(*lossless_sw, *lossy_int_extra),
+                                        precision="int8",
+                                        scopes=("dit",),
+                                        tactic=tactic,
+                                        quant_tier=tier,
+                                    ),
+                                }
+                            )
+                    if "int4" in selected_precisions:
+                        plan.append(
+                            {
+                                "protocol": "lossy",
+                                "id": f"lossy-int4{suffix}",
+                                "tier_label": f"W4A4 all (t{tactic})",
+                                "config": OptimizationConfig(
+                                    switches=(*lossless_sw, *lossy_int_extra),
+                                    precision="int4",
+                                    scopes=("dit",),
+                                    tactic=tactic,
+                                ),
+                            }
+                        )
+            for prec, label in (("fp8", "FP8 E4M3 all"), ("fp4", "NVFP4 W4A4 all")):
+                if prec in selected_precisions:
                     plan.append(
                         {
                             "protocol": "lossy",
-                            "id": f"lossy-int4{suffix}",
-                            "tier_label": f"W4A4 all (t{tactic})",
+                            "id": f"lossy-{prec}",
+                            "tier_label": label,
                             "config": OptimizationConfig(
-                                switches=(*lossless_sw, *lossy_extra),
-                                precision="int4",
+                                switches=(*lossless_sw, *lossy_fp_extra),
+                                precision=prec,
                                 scopes=("dit",),
-                                tactic=tactic,
+                                tactic=0,
                             ),
                         }
                     )
@@ -846,6 +1055,105 @@ def _build_psi0(model_name: str, *, steps: int, device: str):
     return call, lambda opt_cfg: optimize_psi0(model, opt_cfg), meta
 
 
+def _build_dynamicvla(*, steps: int, device: str):
+    """Build repository-owned DynamicVLA (FastVLM-0.5B Qwen2 + 16L Action Expert) zero-download."""
+    import torch
+    import transformers
+    from transformers import Qwen2Config
+
+    _install_lerobot_stubs_if_missing()
+    from robotics_bench.models.dynamicvla.configuration_dynamicvla import (
+        DynamicVLAConfig,
+    )
+    from robotics_bench.models.dynamicvla.modeling_dynamicvla import (
+        VLAFlowMatching,
+    )
+    from robotics_bench.optimizations.dynamicvla import optimize_dynamicvla
+
+    qwen_cfg = Qwen2Config(
+        vocab_size=151936,
+        hidden_size=896,
+        intermediate_size=4864,
+        num_hidden_layers=24,
+        num_attention_heads=14,
+        num_key_value_heads=2,
+        rms_norm_eps=1e-6,
+    )
+    dummy_tok = SimpleNamespace(pad_token=0, eos_token=0)
+    orig_auto_cfg = transformers.AutoConfig.from_pretrained
+    orig_auto_tok = transformers.AutoTokenizer.from_pretrained
+    try:
+        transformers.AutoConfig.from_pretrained = staticmethod(
+            lambda *a, **kw: qwen_cfg
+        )
+        transformers.AutoTokenizer.from_pretrained = staticmethod(
+            lambda *a, **kw: dummy_tok
+        )
+        cfg = DynamicVLAConfig(
+            vlm_model_name="Qwen/Qwen2.5-0.5B-Instruct",
+            num_vlm_layers=16,
+            num_expert_layers=-1,
+            expert_width_multiplier=0.75,
+            chunk_size=50,
+            n_action_steps=50,
+            num_steps=steps,
+            max_state_dim=32,
+            max_action_dim=32,
+            resize_imgs_with_padding=(512, 512),
+            temporal_fusion="conv",
+            attention_mode="cross_attn",
+            self_attn_every_n_layers=2,
+            fastvlm_inference_mode=True,
+        )
+        torch.manual_seed(0)
+        model = VLAFlowMatching(cfg).eval().to(device=device)
+        model.vlm_with_expert.to(dtype=torch.bfloat16)
+        model.state_proj.to(dtype=torch.bfloat16)
+        if hasattr(model, "mults_proj"):
+            model.mults_proj.to(dtype=torch.bfloat16)
+    finally:
+        transformers.AutoConfig.from_pretrained = orig_auto_cfg
+        transformers.AutoTokenizer.from_pretrained = orig_auto_tok
+
+    images = [torch.randn(1, 3, 512, 512, device=device, dtype=torch.bfloat16)]
+    img_masks = [torch.ones(1, dtype=torch.bool, device=device)]
+    lang_tokens = torch.randint(0, 1000, (1, 48), dtype=torch.long, device=device)
+    lang_masks = torch.ones(1, 48, dtype=torch.bool, device=device)
+    state = torch.randn(1, 32, device=device, dtype=torch.bfloat16)
+    noise = torch.randn(1, 50, 32, device=device, dtype=torch.float32)
+
+    def call():
+        with torch.inference_mode():
+            return model.sample_actions(
+                images, img_masks, lang_tokens, lang_masks, state, noise=noise.clone()
+            )
+
+    def apply_opt(opt_cfg):
+        return optimize_dynamicvla(
+            model,
+            precision=opt_cfg.precision,
+            scopes=opt_cfg.scopes,
+            tactic=opt_cfg.tactic,
+            shared_quant=True,
+            group_siblings=False,
+            biasless_epilogue=True,
+            fuse_norm_quant=True,
+            fuse_act_quant=True,
+            pack_reuse=True,
+            cuda_graph="cuda_graph" in opt_cfg.enabled,
+        )
+
+    meta = {
+        "architecture": "DynamicVLA-FastVLM0.5B-16L-Expert",
+        "steps": steps,
+        "image_shape": [1, 3, 512, 512],
+        "lang_tokens": 48,
+        "chunk_size": 50,
+        "scope": "full_policy_model",
+    }
+    return call, apply_opt, meta
+
+
 def _measure(call, *, warmup: int, repeats: int, has_stage_events: bool = False):
     import torch
 
@@ -970,6 +1278,13 @@ def build_parser():
         help="Protocols to run: original (0 opt), lossless (BF16 fusion+graph), lossy (quant tiers)",
     )
     p.add_argument("--bits", type=int, choices=(4, 8), nargs="+", default=[8, 4])
+    p.add_argument(
+        "--precisions",
+        choices=("auto", "int8", "int4", "fp8", "fp4"),
+        nargs="+",
+        default=None,
+        help="Explicit low-precision backends (e.g. fp8 fp4 on Blackwell/Thor, or auto)",
+    )
     p.add_argument("--tactics", type=int, choices=TACTIC_IDS, nargs="+", default=[0])
     p.add_argument(
         "--tiers",
@@ -1004,10 +1319,14 @@ def main(argv=None):
     out_dir = args.output_dir.expanduser().resolve()
     out_dir.mkdir(parents=True, exist_ok=True)
     device = "cuda:0"
-    steps = args.steps or (10 if args.model in ("pi05", *PSI0_MODELS) else 5)
+    steps = args.steps or (
+        10 if args.model in ("pi05", "dynamicvla", *PSI0_MODELS) else 5
+    )
 
     if args.model == "pi05":
         call, apply_opt, model_meta = _build_pi05(steps=steps, device=device)
+    elif args.model == "dynamicvla":
+        call, apply_opt, model_meta = _build_dynamicvla(steps=steps, device=device)
     elif args.model in PSI0_MODELS:
         call, apply_opt, model_meta = _build_psi0(
             args.model, steps=steps, device=device
@@ -1021,12 +1340,21 @@ def main(argv=None):
             args.model, steps=steps, attn_backend=args.attn_backend, device=device
         )
 
+    precisions = None
+    if args.precisions is not None:
+        if "auto" in args.precisions:
+            cc_major, _ = torch.cuda.get_device_capability(0)
+            precisions = ("fp8", "fp4") if cc_major >= 10 else ("int8", "int4")
+        else:
+            precisions = tuple(args.precisions)
+
     plan = build_variant_plan(
         args.model,
         protocols=tuple(args.protocols),
         bits=tuple(args.bits),
         tactics=tuple(args.tactics),
         tiers=tuple(args.tiers),
+        precisions=precisions,
     )
 
     has_stages = bool(model_meta.get("has_stage_events", False))
@@ -1070,7 +1398,7 @@ def main(argv=None):
                 "precision": "bf16" if opt_cfg is None else opt_cfg.precision_label,
                 "tactic": (
                     None
-                    if opt_cfg is None or opt_cfg.precision == "bf16"
+                    if opt_cfg is None or not opt_cfg.precision.startswith("int")
                     else opt_cfg.tactic
                 ),
                 **stats,
@@ -1214,27 +1542,27 @@ def main(argv=None):
         md_lines = [
             f"# Operator Breakdown: `{args.model}` on {summary['gpu']} (SM{summary['compute_capability']})",
             "",
-            "| Variant | Kernel Sum (ms) | BF16 GEMM | INT GEMM | Conv | Attention | Quant/Pack | Norm/RoPE | Elementwise | Copy/Mem | Other |",
-            "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
+            "| Variant | Kernel Sum (ms) | BF16 GEMM | INT GEMM | FP8 GEMM | FP4 GEMM | Conv | Attention | Quant/Pack | Norm/RoPE | Elementwise | Copy/Mem | Other |",
+            "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
         ]
         print("\nOperator Breakdown (self CUDA kernel ms):")
         print(
-            f"{'Variant':<22} {'Sum':>7} {'BF16':>7} {'INT':>7} {'Conv':>6} "
-            f"{'Attn':>6} {'Quant':>6} {'Norm':>6} {'Elem':>6} {'Copy':>6} {'Other':>6}"
+            f"{'Variant':<22} {'Sum':>7} {'BF16':>7} {'INT':>6} {'FP8':>6} {'FP4':>6} "
+            f"{'Conv':>6} {'Attn':>6} {'Quant':>6} {'Norm':>6} {'Elem':>6} {'Copy':>6} {'Other':>6}"
         )
-        print("-" * 96)
+        print("-" * 110)
         for p in profile_rows:
             c = p["categories_ms"]
             md_lines.append(
                 f"| `{p['variant']}` | {p['total_cuda_kernel_ms']:.2f} | "
-                f"{c['gemm_bf16']:.2f} | {c['gemm_int']:.2f} | {c['conv']:.2f} | "
-                f"{c['attention']:.2f} | {c['quant_pack']:.2f} | {c['norm_rope']:.2f} | "
+                f"{c['gemm_bf16']:.2f} | {c['gemm_int']:.2f} | {c['gemm_fp8']:.2f} | {c['gemm_fp4']:.2f} | "
+                f"{c['conv']:.2f} | {c['attention']:.2f} | {c['quant_pack']:.2f} | {c['norm_rope']:.2f} | "
                 f"{c['elementwise']:.2f} | {c['copy_mem']:.2f} | {c['other']:.2f} |"
             )
             print(
                 f"{p['variant']:<22} {p['total_cuda_kernel_ms']:>7.2f} "
-                f"{c['gemm_bf16']:>7.2f} {c['gemm_int']:>7.2f} {c['conv']:>6.2f} "
-                f"{c['attention']:>6.2f} {c['quant_pack']:>6.2f} {c['norm_rope']:>6.2f} "
+                f"{c['gemm_bf16']:>7.2f} {c['gemm_int']:>6.2f} {c['gemm_fp8']:>6.2f} {c['gemm_fp4']:>6.2f} "
+                f"{c['conv']:>6.2f} {c['attention']:>6.2f} {c['quant_pack']:>6.2f} {c['norm_rope']:>6.2f} "
                 f"{c['elementwise']:>6.2f} {c['copy_mem']:>6.2f} {c['other']:>6.2f}"
             )
         (out_dir / "profile_breakdown.md").write_text(
