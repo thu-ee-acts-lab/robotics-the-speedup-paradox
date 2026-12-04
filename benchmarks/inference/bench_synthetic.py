@@ -47,9 +47,131 @@ MODEL_CHOICES = (
     "cosmos_dit_robocasa",
     "cosmos_dit_libero",
     "pi05",
+    "psi0",
+    "psi0_sonic",
 )
 COSMOS_FULL_MODELS = ("cosmos_robocasa", "cosmos_libero")
+PSI0_MODELS = ("psi0", "psi0_sonic")
 PROTOCOL_CHOICES = ("original", "lossless", "lossy")
+
+PROFILE_CATEGORIES = (
+    "gemm_bf16",
+    "gemm_int",
+    "conv",
+    "attention",
+    "quant_pack",
+    "norm_rope",
+    "elementwise",
+    "copy_mem",
+    "other",
+)
+
+
+def classify_cuda_kernel(name: str) -> str:
+    """Classify a PyTorch profiler CUDA kernel name into a coarse breakdown bucket."""
+    low = name.lower()
+    if any(
+        tok in low
+        for tok in (
+            "_prepare",
+            "_rmsnorm_quant",
+            "_layernorm_quant",
+            "_residual_rmsnorm_quant",
+            "_bhsd_quant",
+            "_silu_mul_quant",
+            "_pack_modulated",
+            "pack_activation",
+            "_dual_modulation_quant",
+            "normalize_pack",
+        )
+    ):
+        return "quant_pack"
+    if any(
+        tok in low
+        for tok in (
+            "fmha",
+            "flash_attn",
+            "flash_fwd",
+            "efficient_attention",
+            "cudnn_sdpa",
+            "scaled_dot_product",
+        )
+    ):
+        return "attention"
+    if any(
+        tok in low
+        for tok in ("xmma_fprop", "implicit_convolve", "cudnn", "conv3d", "conv2d")
+    ):
+        return "conv"
+    if any(
+        tok in low
+        for tok in (
+            "integer_subbyte",
+            "defaultgemmwithvisitor",
+            "i16832",
+            "i16864",
+            "i8816",
+            "int4",
+            "int8",
+            "cutlass_integer",
+            "gemm_s8",
+            "gemm_s4",
+            "s8_s8",
+            "s4_s4",
+        )
+    ):
+        return "gemm_int"
+    if any(
+        tok in low
+        for tok in (
+            "gemm",
+            "gemv",
+            "cutlass",
+            "cublas",
+            "splitk",
+            "s1688",
+            "s16816",
+            "hmma",
+        )
+    ):
+        return "gemm_bf16"
+    if any(
+        tok in low
+        for tok in (
+            "layer_norm",
+            "rms_norm",
+            "rmsnorm",
+            "_rope",
+            "rotary",
+            "qk_norm",
+            "_vae_norm",
+            "reduce_kernel",
+            "_qkv_rope",
+            "_qkv_rmsnorm",
+            "_joint_qkv",
+        )
+    ):
+        return "norm_rope"
+    if any(tok in low for tok in ("memcpy", "memset", "catarray", "copy_kernel")):
+        return "copy_mem"
+    if any(
+        tok in low
+        for tok in (
+            "elementwise",
+            "modulate",
+            "residual",
+            "gelu",
+            "silu",
+            "swiglu",
+            "index_",
+            "scatter",
+            "gather",
+            "fill",
+            "softmax",
+        )
+    ):
+        return "elementwise"
+    return "other"
 
 
 def _install_cosmos_stubs_if_missing():
@@ -191,6 +313,7 @@ def build_variant_plan(
 ) -> list[dict]:
     """Build ordered (protocol, id, tier_label, OptimizationConfig | None) plan."""
     is_pi05 = model_name == "pi05"
+    is_psi0 = model_name in PSI0_MODELS
     is_cosmos_full = model_name in COSMOS_FULL_MODELS
     if is_pi05:
         lossless_sw = (
@@ -209,6 +332,23 @@ def build_variant_plan(
             "integer_pack_reuse",
         )
         default_scopes = ("text",)
+    elif is_psi0:
+        lossless_sw = (
+            "projection_fusion",
+            "condition_cache",
+            "modulation",
+            "gated_residual",
+            "rope",
+            "cuda_graph",
+        )
+        lossy_extra = (
+            "rmsnorm_quant",
+            "modulation_quant",
+            "activation_quant_fusion",
+            "integer_pack_reuse",
+            "integer_biasless",
+        )
+        default_scopes = ("vision", "text", "dit")
     else:
         vae_lossless = (
             (
@@ -269,6 +409,38 @@ def build_variant_plan(
             if 4 in bits:
                 pi05_tiers.append(("int4-text", "int4", ("text",)))
             for label, prec, scopes in pi05_tiers:
+                for tactic in tactics:
+                    suffix = f"-t{tactic}" if len(tactics) > 1 else ""
+                    plan.append(
+                        {
+                            "protocol": "lossy",
+                            "id": f"lossy-{label}{suffix}",
+                            "tier_label": f"{label} (t{tactic})",
+                            "config": OptimizationConfig(
+                                switches=(*lossless_sw, *lossy_extra),
+                                precision=prec,
+                                scopes=scopes,
+                                tactic=tactic,
+                            ),
+                        }
+                    )
+        elif is_psi0:
+            # Tiered lossy configs for Psi0:
+            # VLM-only (vision+text), VLM+DiT-obs (M>=110, keeping small-M=30 act BF16), and All
+            psi0_tiers: list[tuple[str, str, tuple[str, ...]]] = []
+            if 8 in bits:
+                psi0_tiers.append(("int8-vlm", "int8", ("vision", "text")))
+                psi0_tiers.append(
+                    ("int8-vlm+obs", "int8", ("vision", "text", "dit_obs"))
+                )
+                psi0_tiers.append(("int8-all", "int8", ("vision", "text", "dit")))
+            if 4 in bits:
+                psi0_tiers.append(("int4-vlm", "int4", ("vision", "text")))
+                psi0_tiers.append(
+                    ("int4-vlm+obs", "int4", ("vision", "text", "dit_obs"))
+                )
+                psi0_tiers.append(("int4-all", "int4", ("vision", "text", "dit")))
+            for label, prec, scopes in psi0_tiers:
                 for tactic in tactics:
                     suffix = f"-t{tactic}" if len(tactics) > 1 else ""
                     plan.append(
@@ -606,7 +778,75 @@ def _build_pi05(*, steps: int, device: str):
     return call, lambda opt_cfg: optimize_pi05(model, opt_cfg), meta
 
 
-def _measure(call, *, warmup: int, repeats: int):
+def _build_psi0(model_name: str, *, steps: int, device: str):
+    """Build standalone Psi0 (Qwen3-VL-2B + 6-block Flow-Matching Action DiT)."""
+    import torch
+
+    from robotics_bench.models.psi0.modeling_psi0 import Psi0Config, Psi0Model
+    from robotics_bench.optimizations.psi0 import optimize_psi0
+
+    cfg = (
+        Psi0Config.sonic() if model_name == "psi0_sonic" else Psi0Config.decoupled_wbc()
+    )
+    cfg.num_inference_steps = steps
+    torch.manual_seed(0)
+    model = Psi0Model(cfg).eval().to(device=device, dtype=torch.bfloat16)
+
+    patch_dim = (
+        3
+        * cfg.vision_temporal_patch_size
+        * cfg.vision_patch_size
+        * cfg.vision_patch_size
+    )
+    pixel_values = torch.randn(
+        cfg.num_vision_patches, patch_dim, device=device, dtype=torch.bfloat16
+    )
+    input_ids = torch.randint(
+        1, 1000, (1, cfg.text_seq_len), device=device, dtype=torch.long
+    )
+    visual_idx = torch.arange(
+        cfg.text_visual_start,
+        cfg.text_visual_start + cfg.num_visual_tokens,
+        device=device,
+        dtype=torch.long,
+    )
+    states = torch.randn(1, 1, cfg.odim, device=device, dtype=torch.bfloat16)
+    noise = torch.randn(
+        1, cfg.action_chunk_size, cfg.action_dim, device=device, dtype=torch.bfloat16
+    )
+
+    def call(stage_events=None):
+        with torch.inference_mode():
+            return model.predict_action(
+                pixel_values,
+                input_ids,
+                visual_idx,
+                states,
+                noise,
+                num_steps=steps,
+                stage_events=stage_events,
+            )
+
+    meta = {
+        "architecture": (
+            f"Psi0 ({'78-D SONIC' if model_name == 'psi0_sonic' else '36-D Decoupled-WBC'}: "
+            "Qwen3-VL-2B + 6L Dual-Stream Flow DiT)"
+        ),
+        "steps": steps,
+        "action_dim": cfg.action_dim,
+        "state_dim": cfg.odim,
+        "action_chunk_size": cfg.action_chunk_size,
+        "vision_patches": cfg.num_vision_patches,
+        "visual_tokens": cfg.num_visual_tokens,
+        "text_seq_len": cfg.text_seq_len,
+        "block_linears": model.block_linear_counts(),
+        "has_stage_events": True,
+        "scope": "full_policy_model",
+    }
+    return call, lambda opt_cfg: optimize_psi0(model, opt_cfg), meta
+
+
+def _measure(call, *, warmup: int, repeats: int, has_stage_events: bool = False):
     import torch
 
     for _ in range(warmup):
@@ -614,27 +854,62 @@ def _measure(call, *, warmup: int, repeats: int):
     torch.cuda.synchronize()
     wall_samples = []
     gpu_samples = []
+    stage_samples: dict[str, list[float]] = {
+        "vision_ms": [],
+        "language_ms": [],
+        "dit_ms": [],
+    }
     start_ev = torch.cuda.Event(enable_timing=True)
     end_ev = torch.cuda.Event(enable_timing=True)
+    stage_events = (
+        {
+            "start": torch.cuda.Event(enable_timing=True),
+            "vision_end": torch.cuda.Event(enable_timing=True),
+            "language_end": torch.cuda.Event(enable_timing=True),
+            "end": torch.cuda.Event(enable_timing=True),
+        }
+        if has_stage_events
+        else None
+    )
     for _ in range(repeats):
         torch.cuda.synchronize()
         start_ev.record()
         t0 = time.perf_counter()
-        call()
+        if stage_events is not None:
+            call(stage_events=stage_events)
+        else:
+            call()
         end_ev.record()
         torch.cuda.synchronize()
         t1 = time.perf_counter()
         wall_samples.append((t1 - t0) * 1000.0)
         gpu_samples.append(float(start_ev.elapsed_time(end_ev)))
-    return {
+        if stage_events is not None:
+            stage_samples["vision_ms"].append(
+                float(stage_events["start"].elapsed_time(stage_events["vision_end"]))
+            )
+            stage_samples["language_ms"].append(
+                float(
+                    stage_events["vision_end"].elapsed_time(
+                        stage_events["language_end"]
+                    )
+                )
+            )
+            stage_samples["dit_ms"].append(
+                float(stage_events["language_end"].elapsed_time(stage_events["end"]))
+            )
+    result = {
         "wall_median_ms": median(wall_samples),
         "gpu_median_ms": median(gpu_samples),
         "wall_samples_ms": wall_samples,
         "gpu_samples_ms": gpu_samples,
     }
+    if has_stage_events:
+        result["stages_median_ms"] = {k: median(v) for k, v in stage_samples.items()}
+    return result
 
 
-def _collect_profile(call, output_dir: Path, variant_id: str):
+def _collect_profile(call, output_dir: Path, variant_id: str) -> dict:
     import torch
 
     torch.cuda.synchronize()
@@ -647,9 +922,39 @@ def _collect_profile(call, output_dir: Path, variant_id: str):
     ) as prof:
         call()
         torch.cuda.synchronize()
-    table = prof.key_averages().table(sort_by="self_cuda_time_total", row_limit=40)
+    averages = prof.key_averages()
+    table = averages.table(sort_by="self_cuda_time_total", row_limit=40)
     (output_dir / f"{variant_id}-profile.txt").write_text(table, encoding="utf-8")
     prof.export_chrome_trace(str(output_dir / f"{variant_id}-trace.json"))
+
+    buckets = {cat: 0.0 for cat in PROFILE_CATEGORIES}
+    top_kernels = []
+    for item in averages:
+        cuda_us = float(
+            getattr(item, "self_device_time_total", None)
+            or getattr(item, "self_cuda_time_total", 0.0)
+        )
+        if cuda_us <= 0.0:
+            continue
+        ms = cuda_us / 1000.0
+        cat = classify_cuda_kernel(item.key)
+        buckets[cat] += ms
+        top_kernels.append(
+            {"name": item.key, "category": cat, "cuda_ms": ms, "calls": item.count}
+        )
+    top_kernels.sort(key=lambda row: -row["cuda_ms"])
+    total_ms = sum(buckets.values())
+    pct = {
+        cat: (0.0 if total_ms <= 0.0 else 100.0 * buckets[cat] / total_ms)
+        for cat in PROFILE_CATEGORIES
+    }
+    return {
+        "variant": variant_id,
+        "total_cuda_kernel_ms": total_ms,
+        "categories_ms": buckets,
+        "categories_pct": pct,
+        "top_kernels": top_kernels[:15],
+    }
 
 
 def build_parser():
@@ -699,10 +1004,14 @@ def main(argv=None):
     out_dir = args.output_dir.expanduser().resolve()
     out_dir.mkdir(parents=True, exist_ok=True)
     device = "cuda:0"
-    steps = args.steps or (10 if args.model == "pi05" else 5)
+    steps = args.steps or (10 if args.model in ("pi05", *PSI0_MODELS) else 5)
 
     if args.model == "pi05":
         call, apply_opt, model_meta = _build_pi05(steps=steps, device=device)
+    elif args.model in PSI0_MODELS:
+        call, apply_opt, model_meta = _build_psi0(
+            args.model, steps=steps, device=device
+        )
     elif args.model in COSMOS_FULL_MODELS:
         call, apply_opt, model_meta = _build_cosmos_full(
             args.model, steps=steps, attn_backend=args.attn_backend, device=device
@@ -720,20 +1029,32 @@ def main(argv=None):
         tiers=tuple(args.tiers),
     )
 
+    has_stages = bool(model_meta.get("has_stage_events", False))
     rows = []
+    profile_rows = []
     orig_wall = orig_gpu = lossless_wall = lossless_gpu = None
     for item in plan:
         vid = item["id"]
         opt_cfg = item["config"]
         if opt_cfg is None:
-            stats = _measure(call, warmup=args.warmup, repeats=args.repeats)
+            stats = _measure(
+                call,
+                warmup=args.warmup,
+                repeats=args.repeats,
+                has_stage_events=has_stages,
+            )
             if args.profile:
-                _collect_profile(call, out_dir, vid)
+                profile_rows.append(_collect_profile(call, out_dir, vid))
         else:
             with apply_opt(opt_cfg):
-                stats = _measure(call, warmup=args.warmup, repeats=args.repeats)
+                stats = _measure(
+                    call,
+                    warmup=args.warmup,
+                    repeats=args.repeats,
+                    has_stage_events=has_stages,
+                )
                 if args.profile:
-                    _collect_profile(call, out_dir, vid)
+                    profile_rows.append(_collect_profile(call, out_dir, vid))
         if item["protocol"] == "original":
             orig_wall, orig_gpu = stats["wall_median_ms"], stats["gpu_median_ms"]
         elif item["protocol"] == "lossless":
@@ -790,66 +1111,134 @@ def main(argv=None):
     )
     with (out_dir / "summary.csv").open("w", newline="", encoding="utf-8") as fh:
         writer = csv.writer(fh)
-        writer.writerow(
-            [
-                "gpu",
-                "sm_cc",
-                "model",
-                "protocol",
-                "variant",
-                "tier_label",
-                "precision",
-                "tactic",
-                "wall_median_ms",
-                "gpu_median_ms",
-                "gpu_speedup_vs_original",
-                "gpu_speedup_vs_lossless",
-            ]
-        )
+        header = [
+            "gpu",
+            "sm_cc",
+            "model",
+            "protocol",
+            "variant",
+            "tier_label",
+            "precision",
+            "tactic",
+            "wall_median_ms",
+            "gpu_median_ms",
+            "gpu_speedup_vs_original",
+            "gpu_speedup_vs_lossless",
+        ]
+        if has_stages:
+            header.extend(["vision_ms", "language_ms", "dit_ms"])
+        writer.writerow(header)
         for r in rows:
-            writer.writerow(
-                [
-                    summary["gpu"],
-                    summary["compute_capability"],
-                    args.model,
-                    r["protocol"],
-                    r["id"],
-                    r["tier_label"],
-                    r["precision"],
-                    "" if r["tactic"] is None else r["tactic"],
-                    f"{r['wall_median_ms']:.3f}",
-                    f"{r['gpu_median_ms']:.3f}",
-                    ""
-                    if r["gpu_speedup_vs_original"] is None
-                    else f"{r['gpu_speedup_vs_original']:.3f}",
-                    ""
-                    if r["gpu_speedup_vs_lossless"] is None
-                    else f"{r['gpu_speedup_vs_lossless']:.3f}",
-                ]
-            )
+            csv_row = [
+                summary["gpu"],
+                summary["compute_capability"],
+                args.model,
+                r["protocol"],
+                r["id"],
+                r["tier_label"],
+                r["precision"],
+                "" if r["tactic"] is None else r["tactic"],
+                f"{r['wall_median_ms']:.3f}",
+                f"{r['gpu_median_ms']:.3f}",
+                ""
+                if r["gpu_speedup_vs_original"] is None
+                else f"{r['gpu_speedup_vs_original']:.3f}",
+                ""
+                if r["gpu_speedup_vs_lossless"] is None
+                else f"{r['gpu_speedup_vs_lossless']:.3f}",
+            ]
+            if has_stages:
+                st = r["stages_median_ms"]
+                csv_row.extend(
+                    [
+                        f"{st['vision_ms']:.3f}",
+                        f"{st['language_ms']:.3f}",
+                        f"{st['dit_ms']:.3f}",
+                    ]
+                )
+            writer.writerow(csv_row)
 
     print(
         f"\n[{summary['gpu']} (SM{summary['compute_capability']}, {summary['sm_count']} SMs)] "
         f"{args.model} (weights=random_init_timing_only)"
     )
-    print(
-        f"{'Protocol':<10} {'Variant':<24} {'Wall(ms)':>10} {'GPU(ms)':>10} {'vsOrig':>9} {'vsLossless':>11}"
-    )
-    print("-" * 78)
-    for r in rows:
-        vs_orig = (
-            "—"
-            if r["gpu_speedup_vs_original"] is None
-            else f"{r['gpu_speedup_vs_original']:.3f}x"
-        )
-        vs_ll = (
-            "—"
-            if r["gpu_speedup_vs_lossless"] is None
-            else f"{r['gpu_speedup_vs_lossless']:.3f}x"
-        )
+    if has_stages:
         print(
-            f"{r['protocol']:<10} {r['id']:<24} {r['wall_median_ms']:>10.2f} "
-            f"{r['gpu_median_ms']:>10.2f} {vs_orig:>9} {vs_ll:>11}"
+            f"{'Protocol':<10} {'Variant':<22} {'Vision':>8} {'Lang':>8} {'DiT':>8} "
+            f"{'GPU(ms)':>9} {'Wall(ms)':>9} {'vsOrig':>8} {'vsLL':>8}"
+        )
+        print("-" * 98)
+        for r in rows:
+            st = r["stages_median_ms"]
+            vs_orig = (
+                "—"
+                if r["gpu_speedup_vs_original"] is None
+                else f"{r['gpu_speedup_vs_original']:.3f}x"
+            )
+            vs_ll = (
+                "—"
+                if r["gpu_speedup_vs_lossless"] is None
+                else f"{r['gpu_speedup_vs_lossless']:.3f}x"
+            )
+            print(
+                f"{r['protocol']:<10} {r['id']:<22} {st['vision_ms']:>8.2f} "
+                f"{st['language_ms']:>8.2f} {st['dit_ms']:>8.2f} "
+                f"{r['gpu_median_ms']:>9.2f} {r['wall_median_ms']:>9.2f} "
+                f"{vs_orig:>8} {vs_ll:>8}"
+            )
+    else:
+        print(
+            f"{'Protocol':<10} {'Variant':<24} {'Wall(ms)':>10} {'GPU(ms)':>10} {'vsOrig':>9} {'vsLossless':>11}"
+        )
+        print("-" * 78)
+        for r in rows:
+            vs_orig = (
+                "—"
+                if r["gpu_speedup_vs_original"] is None
+                else f"{r['gpu_speedup_vs_original']:.3f}x"
+            )
+            vs_ll = (
+                "—"
+                if r["gpu_speedup_vs_lossless"] is None
+                else f"{r['gpu_speedup_vs_lossless']:.3f}x"
+            )
+            print(
+                f"{r['protocol']:<10} {r['id']:<24} {r['wall_median_ms']:>10.2f} "
+                f"{r['gpu_median_ms']:>10.2f} {vs_orig:>9} {vs_ll:>11}"
+            )
+
+    if profile_rows:
+        (out_dir / "profile_breakdown.json").write_text(
+            json.dumps(profile_rows, indent=2) + "\n", encoding="utf-8"
+        )
+        md_lines = [
+            f"# Operator Breakdown: `{args.model}` on {summary['gpu']} (SM{summary['compute_capability']})",
+            "",
+            "| Variant | Kernel Sum (ms) | BF16 GEMM | INT GEMM | Conv | Attention | Quant/Pack | Norm/RoPE | Elementwise | Copy/Mem | Other |",
+            "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
+        ]
+        print("\nOperator Breakdown (self CUDA kernel ms):")
+        print(
+            f"{'Variant':<22} {'Sum':>7} {'BF16':>7} {'INT':>7} {'Conv':>6} "
+            f"{'Attn':>6} {'Quant':>6} {'Norm':>6} {'Elem':>6} {'Copy':>6} {'Other':>6}"
+        )
+        print("-" * 96)
+        for p in profile_rows:
+            c = p["categories_ms"]
+            md_lines.append(
+                f"| `{p['variant']}` | {p['total_cuda_kernel_ms']:.2f} | "
+                f"{c['gemm_bf16']:.2f} | {c['gemm_int']:.2f} | {c['conv']:.2f} | "
+                f"{c['attention']:.2f} | {c['quant_pack']:.2f} | {c['norm_rope']:.2f} | "
+                f"{c['elementwise']:.2f} | {c['copy_mem']:.2f} | {c['other']:.2f} |"
+            )
+            print(
+                f"{p['variant']:<22} {p['total_cuda_kernel_ms']:>7.2f} "
+                f"{c['gemm_bf16']:>7.2f} {c['gemm_int']:>7.2f} {c['conv']:>6.2f} "
+                f"{c['attention']:>6.2f} {c['quant_pack']:>6.2f} {c['norm_rope']:>6.2f} "
+                f"{c['elementwise']:>6.2f} {c['copy_mem']:>6.2f} {c['other']:>6.2f}"
+            )
+        (out_dir / "profile_breakdown.md").write_text(
+            "\n".join(md_lines) + "\n", encoding="utf-8"
         )
 
 

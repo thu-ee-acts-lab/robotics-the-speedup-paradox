@@ -336,3 +336,219 @@ def prepare_dual_modulation_quant(
             4: PackedActivation(q4, s4, (b, t), k, 4),
         }
     )
+
+
+@triton.jit
+def _layernorm_quant_kernel(
+    X,
+    W,
+    B,
+    Q,
+    S,
+    K: tl.constexpr,
+    PAD: tl.constexpr,
+    BITS: tl.constexpr,
+    BLOCK: tl.constexpr,
+    EPS: tl.constexpr,
+    HAS_BIAS: tl.constexpr,
+):
+    row = tl.program_id(0)
+    cols = tl.arange(0, BLOCK)
+    mask = cols < K
+    x = tl.load(X + row * K + cols, mask=mask, other=0.0).to(tl.float32)
+    mean = tl.sum(x, axis=0) / K
+    diff = tl.where(mask, x - mean, 0.0)
+    var = tl.sum(diff * diff, axis=0) / K
+    inv = tl.rsqrt(var + EPS)
+    y = diff * inv
+    w = tl.load(W + cols, mask=mask, other=1.0).to(tl.float32)
+    y = y * w
+    if HAS_BIAS:
+        b = tl.load(B + cols, mask=mask, other=0.0).to(tl.float32)
+        y = y + b
+    y = tl.where(mask, y.to(tl.bfloat16).to(tl.float32), 0.0)
+    _store_quant_row(y, row, Q, S, PAD, BITS, BLOCK)
+
+
+@triton.jit
+def _residual_rmsnorm_quant_kernel(
+    X,
+    D,
+    W,
+    OUT,
+    Q,
+    S,
+    K: tl.constexpr,
+    PAD: tl.constexpr,
+    BITS: tl.constexpr,
+    BLOCK: tl.constexpr,
+    EPS: tl.constexpr,
+):
+    row = tl.program_id(0)
+    cols = tl.arange(0, BLOCK)
+    mask = cols < K
+    x = tl.load(X + row * K + cols, mask=mask, other=0.0).to(tl.float32)
+    d = tl.load(D + row * K + cols, mask=mask, other=0.0).to(tl.float32)
+    res_bf16 = (x + d).to(tl.bfloat16)
+    tl.store(OUT + row * K + cols, res_bf16, mask=mask)
+    rf = res_bf16.to(tl.float32)
+    inv = tl.rsqrt(tl.sum(rf * rf, axis=0) / K + EPS)
+    w = tl.load(W + cols, mask=mask, other=1.0).to(tl.float32)
+    y = (rf * inv).to(tl.bfloat16).to(tl.float32) * w
+    y = tl.where(mask, y.to(tl.bfloat16).to(tl.float32), 0.0)
+    _store_quant_row(y, row, Q, S, PAD, BITS, BLOCK)
+
+
+def prepare_layernorm_quant(
+    x: torch.Tensor,
+    weight: torch.Tensor,
+    bias: torch.Tensor | None,
+    bits: int,
+    *,
+    eps: float = 1e-6,
+) -> PackedActivations:
+    """Single-pass affine LayerNorm -> INT8/INT4 PackedActivations (Rule 1)."""
+    if bits not in (4, 8) or not x.is_cuda or x.dtype != torch.bfloat16 or x.ndim < 2:
+        raise ValueError("Expected CUDA BF16 tensor with ndim>=2 and bits in (4, 8)")
+    x_c = x.contiguous()
+    k = x_c.shape[-1]
+    rows = x_c.numel() // k
+    pad = triton.cdiv(k, 128) * 128
+    block = max(128, triton.next_power_of_2(pad))
+    w_c = weight.contiguous()
+    has_bias = bias is not None
+    b_c = bias.contiguous() if has_bias else w_c
+    q, s = _alloc_packed(rows, pad, bits, x_c.device)
+    with torch.cuda.device(x_c.device):
+        _layernorm_quant_kernel[(rows,)](
+            x_c,
+            w_c,
+            b_c,
+            q,
+            s,
+            K=k,
+            PAD=pad,
+            BITS=bits,
+            BLOCK=block,
+            EPS=float(eps),
+            HAS_BIAS=has_bias,
+            num_warps=4 if pad <= 2048 else 8,
+            enable_fp_fusion=False,
+        )
+    return PackedActivations(
+        {bits: PackedActivation(q, s, tuple(x_c.shape[:-1]), k, bits)}
+    )
+
+
+def prepare_residual_rmsnorm_quant(
+    x: torch.Tensor,
+    delta: torch.Tensor,
+    weight: torch.Tensor,
+    bits: int,
+    *,
+    eps: float = 1e-6,
+) -> tuple[torch.Tensor, PackedActivations]:
+    """Single-pass (x + delta) + RMSNorm -> (updated_residual, PackedActivations)."""
+    if (
+        bits not in (4, 8)
+        or not x.is_cuda
+        or x.dtype != torch.bfloat16
+        or delta.shape != x.shape
+    ):
+        raise ValueError("Expected matching CUDA BF16 tensors and bits in (4, 8)")
+    x_c = x.contiguous()
+    d_c = delta.contiguous()
+    k = x_c.shape[-1]
+    rows = x_c.numel() // k
+    pad = triton.cdiv(k, 128) * 128
+    block = max(128, triton.next_power_of_2(pad))
+    w_c = weight.contiguous()
+    out = torch.empty_like(x_c)
+    q, s = _alloc_packed(rows, pad, bits, x_c.device)
+    with torch.cuda.device(x_c.device):
+        _residual_rmsnorm_quant_kernel[(rows,)](
+            x_c,
+            d_c,
+            w_c,
+            out,
+            q,
+            s,
+            K=k,
+            PAD=pad,
+            BITS=bits,
+            BLOCK=block,
+            EPS=float(eps),
+            num_warps=4 if pad <= 2048 else 8,
+            enable_fp_fusion=False,
+        )
+    return out, PackedActivations(
+        {bits: PackedActivation(q, s, tuple(x_c.shape[:-1]), k, bits)}
+    )
+
+
+@triton.jit
+def _bhsd_quant_kernel(
+    Y,
+    Q,
+    S,
+    T_TOTAL,
+    T_START,
+    T_LEN,
+    H: tl.constexpr,
+    D: tl.constexpr,
+    K: tl.constexpr,
+    PAD: tl.constexpr,
+    BITS: tl.constexpr,
+    BLOCK: tl.constexpr,
+):
+    row = tl.program_id(0)
+    b = row // T_LEN
+    t = T_START + (row % T_LEN)
+    cols = tl.arange(0, BLOCK)
+    mask = cols < K
+    h = cols // D
+    d = cols % D
+    y_off = ((b * H + h) * T_TOTAL + t) * D + d
+    y = tl.load(Y + y_off, mask=mask, other=0.0).to(tl.float32)
+    y = tl.where(mask, y, 0.0)
+    _store_quant_row(y, row, Q, S, PAD, BITS, BLOCK)
+
+
+def prepare_bhsd_quant(
+    y: torch.Tensor,
+    bits: int,
+    *,
+    t_start: int = 0,
+    t_len: int | None = None,
+    squeeze_batch: bool = False,
+) -> PackedActivation:
+    """Fuse SDPA (B, H, T, D) transpose+reshape directly into INT8/INT4 PackedActivation."""
+    if bits not in (4, 8) or not y.is_cuda or y.dtype != torch.bfloat16 or y.ndim != 4:
+        raise ValueError("Expected 4D CUDA BF16 (B, H, T, D) tensor and bits in (4, 8)")
+    y_c = y if y.is_contiguous() else y.contiguous()
+    b, h, t_total, d = y_c.shape
+    length = t_total - t_start if t_len is None else t_len
+    k = h * d
+    rows = b * length
+    pad = triton.cdiv(k, 128) * 128
+    block = max(128, triton.next_power_of_2(pad))
+    q, s = _alloc_packed(rows, pad, bits, y_c.device)
+    with torch.cuda.device(y_c.device):
+        _bhsd_quant_kernel[(rows,)](
+            y_c,
+            q,
+            s,
+            t_total,
+            t_start,
+            length,
+            H=h,
+            D=d,
+            K=k,
+            PAD=pad,
+            BITS=bits,
+            BLOCK=block,
+            num_warps=4 if pad <= 2048 else 8,
+            enable_fp_fusion=False,
+        )
+    shape = (length,) if squeeze_batch else (b, length)
+    return PackedActivation(q, s, shape, k, bits)
