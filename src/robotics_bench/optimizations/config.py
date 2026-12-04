@@ -35,7 +35,7 @@ COSMOS_HOTSPOT_SWITCHES = (
 )
 
 PRECISIONS = ("bf16", "int8", "int4", "fp8", "fp4")
-SCOPES = ("text", "expert", "vision", "projector", "dit")
+SCOPES = ("text", "expert", "vision", "projector", "dit", "dit_obs")
 
 PRECISION_SWITCHES = {
     "residual_norm_modulation_quant",
@@ -110,7 +110,26 @@ PI05_SWITCHES = tuple(
     }
 )
 
-MODEL_SWITCHES = {"pi05": PI05_SWITCHES, "cosmos": COSMOS_SWITCHES}
+PSI0_SWITCHES = (
+    "projection_fusion",
+    "condition_cache",
+    "modulation",
+    "gated_residual",
+    "rope",
+    "cuda_graph",
+    "rmsnorm_quant",
+    "modulation_quant",
+    "shared_quant",
+    "activation_quant_fusion",
+    "integer_pack_reuse",
+    "integer_biasless",
+)
+
+MODEL_SWITCHES = {
+    "pi05": PI05_SWITCHES,
+    "cosmos": COSMOS_SWITCHES,
+    "psi0": PSI0_SWITCHES,
+}
 
 PRESETS = {
     "cosmos-bf16": ("modulation", "gated_residual", "cuda_graph"),
