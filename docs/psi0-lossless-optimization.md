@@ -149,7 +149,9 @@ opt_cfg = OptimizationConfig(
 with optimize_psi0(model, opt_cfg) as report:
     # report 包含 packed_projections、cuda_graphs 等实际生效证据
     with torch.inference_mode():
-        actions = model(pixel_values, input_ids, visual_idx, states, noise)
+        actions = model.predict_action(
+            pixel_values, input_ids, visual_idx, states, noise
+        )
 # 退出 with 块后，model 自动完整恢复为未修改的原始 BF16 模型
 ```
 
@@ -179,6 +181,30 @@ with optimize_psi0(model, opt_cfg) as report:
 
 **无损饱和度结论**：两张卡上 `Other < 0.2%`、`Copy/Mem <= 3.5%`（Thor 仅 `1.7%`）、稳态全部在 CUDA Graph 内运行，且核心 `BF16 GEMM + Conv + Attention` 已占 `80%–87%`。继续在 BF16 无损层面压榨的理论剩余空间已非常有限（`< 5%`）；若需进一步显著提速，需转向**有损量化**（例如实测 Thor 上叠加融合 `NVFP4 W4A4` 可由 `57.27 ms` 进一步降至 `24.51 ms`，`vsLossless = 2.337×`）。
 
+### 5.3 分级无损协议（`--lossless-ladder`）与 Ada vs Thor 阶梯实测
+
+[`benchmarks/inference/bench_synthetic.py`](../benchmarks/inference/bench_synthetic.py) 支持通过 `--lossless-ladder {off,progressive,graph-first}` 将单一 `lossless` 展开为**累计阶梯挡位**（且保留末行 `lossless-bf16` 作为 `vsLossless` 唯一锚点）：
+
+- **`progressive`（工程推进顺序，`cuda_graph` 放最后）**：`L1 (+condition_cache)` → `L2 (+projection_fusion)` → `L3 (+rope)` → `L4 (+modulation+residual)` → `lossless-bf16 (+cuda_graph)`。
+- **`graph-first`（严谨归因顺序，先消 CPU 发射气泡）**：`B1 (condition_cache+cuda_graph)` → `B2 (+projection_fusion)` → `B3 (+rope)` → `lossless-bf16 (+modulation+residual)`。注意 `cuda_graph` 必须与 `condition_cache` 同开（原版去噪循环的 `.item()` 同步会导致单独抓图失败）。
+
+**Ψ₀ (36-D) 阶梯实测对比（`weights: random_init_timing_only`，`warmup=5, repeats=15` 中位数）**：
+
+| 模式 / 挡位 | 开关组合 | Jetson AGX Thor (`SM11.0`, 20 SMs)<br>GPU ms (`vsOrig` / 本档净降) | RTX 6000 Ada (`SM8.9`, 142 SMs, 动态频率)<br>GPU ms (`vsOrig` / 本档净降) |
+| --- | --- | ---: | ---: |
+| **L0** | `original`（0 优化） | 85.58 (1.000×) | 127.92 / 139.40 (1.000×) |
+| **`progressive` L1** | `+ condition_cache` | 68.98 (1.241× / -16.60) | 109.49 (1.168× / -18.44) |
+| **`progressive` L2** | `+ projection_fusion` | 65.23 (1.312× / -3.74) | 96.53 (1.325× / -12.96) |
+| **`progressive` L3** | `+ rope` | 61.69 (1.387× / -3.54) | 95.80 (1.335× / -0.73) |
+| **`progressive` L4** | `+ modulation + gated_residual` | 58.84 (1.454× / -2.85) | 101.19 (1.264× / +5.40, Eager 发射反慢) |
+| **`progressive` L5** | `+ cuda_graph` (`lossless-bf16`) | **57.27 (1.494× / -1.58)** | **48.22 (2.653× / -52.98)** |
+| **`graph-first` B1** | `condition_cache + cuda_graph` | 66.02 (1.296× / -19.56) | 88.97 (1.567× / -50.43) |
+| **`graph-first` B2** | `+ projection_fusion` | 62.76 (1.364× / -3.26) | 79.41 (1.756× / -9.57) |
+| **`graph-first` B3** | `+ rope` | 59.64 (1.435× / -3.12) | 70.52 (1.977× / -8.88) |
+| **`graph-first` B4** | `+ modulation + gated_residual` (`lossless-bf16`) | **56.68 (1.510× / -2.96)** | **59.47 (2.344× / -11.05)** |
+
+> **关键现象**：在带宽受限的 **Thor（20 SM）**上，`progressive` 与 `graph-first` 全程严格单调且高度一致；在高算力、发射受限的 **Ada（142 SM）**上，Eager 模式会掩盖甚至反转逐点 Triton 融合收益，推荐采用 **`--lossless-ladder graph-first`** 做严谨归因。
+
 ---
 
 ## 六、复现与验证命令
@@ -195,6 +221,12 @@ PYTHONPATH=src python benchmarks/inference/bench_synthetic.py \
   --model psi0 --protocols original lossless --gpu 0 \
   --warmup 3 --repeats 10 --profile \
   --output-dir runs/hw-bench/psi0-lossless
+
+# 3b. 运行分级无损阶梯协议（progressive 或 graph-first）
+PYTHONPATH=src python benchmarks/inference/bench_synthetic.py \
+  --model psi0 --protocols original lossless --lossless-ladder graph-first --gpu 0 \
+  --warmup 5 --repeats 15 \
+  --output-dir runs/hw-bench/psi0-lossless-ladder
 
 # 4. Jetson AGX Thor（sm_110a）复现时请显式指向本机 CUDA Toolkit 的 ptxas
 export CUDA_HOME=/usr/local/cuda
