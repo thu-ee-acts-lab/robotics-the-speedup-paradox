@@ -11,7 +11,7 @@ Design every quantization backend behind **one uniform upper-layer interface** w
 | `int8` | Ampere / Ada (`SM80–89`) | Signed INT8 W8A8, per-row FP32 act scale, per-out-channel FP32 weight scale, INT32 acc → BF16 | Single-pass per row | `K % 128 == 0`, `N % 8 == 0` |
 | `int4` | Ampere / Ada (`SM80–89`) | Signed INT4 W4A4 (low nibble = even col), per-row FP32 act scale, per-out-channel FP32 weight scale, INT32 acc → BF16 | Single-pass per row | `K % 128 == 0`, `N % 8 == 0` |
 | `fp8` (`cutlass_e4m3`) | Blackwell / Thor (`SM100/110`) | E4M3 (`float8_e4m3fn`) W8A8, per-tensor FP32 scale `max(amax / 448, 1e-12)`, FP32 acc → BF16 | 1-pass if `M==1`, **2-pass** if `M>1` | `K % 16 == 0`, `N % 16 == 0` |
-| `mxfp8` (optional FP8 prefill) | Blackwell / Thor (`SM100/110`) | Block-32 E4M3 + unsigned E8M0 (`ue8m0`) TMA 128×4 swizzled scales, FP32 acc → BF16 | **Single-pass** per 32-elem block | `K % 32 == 0`, `N % 32 == 0` |
+| `mxfp8` (FP8 block-scaled) | Blackwell / Thor (`SM100/110`) | Block-32 E4M3 + unsigned E8M0 (`ue8m0`) TMA 128×4 swizzled scales, FP32 acc → BF16 | **Single-pass** per 32-elem block | `K % 32 == 0`, `N % 32 == 0` |
 | `fp4` (`nvfp4` W4A4) | Blackwell / Thor (`SM100/110`) | Block-16 E2M1 (low nibble = even col) + unsigned E4M3 (`ue4m3`) TMA 128×4 swizzled scales, FP32 acc → BF16 | **Single-pass** per 16-elem block | `K % 32 == 0`, `N % 32 == 0` |
 
 **Hard rule**: Never label `INT4` as `FP4`, never report fake quantization or enqueue-only calls as real speedup, and always record the real `backend` ID on every replaced module.
@@ -20,13 +20,13 @@ Design every quantization backend behind **one uniform upper-layer interface** w
 
 ## 2. Uniform Python Interface Contract (1:1 Across INT and FP)
 
-Every quantized Linear wrapper (`IntegerLinear`, `Fp8CutlassLinear`, `Fp4CutlassLinear`) and PreQuant producer MUST implement the exact same surface so model adapters stay architecture-agnostic:
+Every quantized Linear wrapper (`IntegerLinear`, `Fp8CutlassLinear`, `Fp4CutlassLinear`) and PreQuant producer MUST implement the exact same surface so model adapters stay architecture-agnostic across LLM, Diffusion/DiT, VLM, and VLA codebases:
 
 1. **Packed activation carriers**:
    - `PackedActivation(data, scales, shape, logical_k, ..., format_version)`
    - `PackedActivations` container (`_is_packed_input = True`) exposing:
      - `.for_bits(bits)` or `.for_precision(precision)`
-     - `@property def shape` -> `(*first.shape, first.logical_k)` *(critical for HuggingFace/Gemma/Qwen attention layers that read `hidden_states.shape[:-1]`!)*
+     - `@property def shape` -> `(*first.shape, first.logical_k)` *(critical for Transformer layers that inspect `hidden_states.shape[:-1]`!)*
      - `@property def dtype`, `@property def device`, `.to(*args, **kwargs) -> self`, `.with_leading_shape(shape)`
 2. **Linear module lifecycle**:
    - `from_linear(linear, ...)` -> offline weight packing + transparent zero-padding to hardware alignment (`16` / `32` / `128`).
@@ -34,17 +34,17 @@ Every quantized Linear wrapper (`IntegerLinear`, `Fp8CutlassLinear`, `Fp4Cutlass
    - `pack_input(x)` -> packs BF16 input (with automatic tail zero-padding if `padded_in != in_features`).
    - `forward_packed(packed)` -> accepts a single `Packed*Activation` object (and slices output back to `out_features` if `padded_out != out_features`).
    - `forward(x)` -> accepts raw BF16, `Packed*Activation`, or `Packed*Activations`.
-   - `forward_gelu(x, up=None, *, approximate="tanh"|"none")` -> fused GELU / gated-GELU + Quant/Pack + GEMM.
+   - `forward_gelu(x, up=None, *, approximate="tanh"|"none")` and `forward_swiglu(gate, up)` -> fused activation + Quant/Pack + GEMM.
 3. **Clean switch partitioning**:
    - **`LOW_PRECISION_SWITCHES`** (valid for `int8`, `int4`, `fp8`, `fp4`): `rmsnorm_quant`, `modulation_quant`, `norm_modulation_quant`, `residual_norm_modulation_quant`, `shared_quant`, `activation_quant_fusion`.
    - **`INTEGER_ONLY_SWITCHES`** (valid only for `int8`, `int4`): `integer_grouped`, `integer_pack_reuse`, `integer_qkv`, `integer_gate_up`, `integer_group_views`, `integer_biasless`.
-   - `PRECISION_SWITCHES = LOW_PRECISION_SWITCHES | INTEGER_ONLY_SWITCHES` so any benchmark harness can cleanly strip all precision switches to construct the matched `lossless-bf16` anchor.
+   - `PRECISION_SWITCHES = LOW_PRECISION_SWITCHES | INTEGER_ONLY_SWITCHES` so any benchmark harness can cleanly strip all precision switches to construct the matched `lossless` anchor.
 
 ---
 
 ## 3. Non-Aligned Dimension Padding (Critical Gotcha!)
 
-Many real Vision/SigLIP/Qwen3-VL MLPs use `intermediate_size = 4304` (`4304 % 16 == 0`, **but `4304 % 32 == 16`**!), which triggers `TORCH_CHECK` crashes on 32-aligned NVFP4 / MXFP8 CUTLASS GEMMs unless padded:
+Many real Transformer/Vision/DiT MLPs use dimensions like `4304` (`4304 % 16 == 0`, **but `4304 % 32 == 16`**!), which triggers `TORCH_CHECK` crashes on 32-aligned NVFP4 / MXFP8 CUTLASS GEMMs unless padded:
 
 - At `from_linear`: compute `padded_out = ceil_align(N, align)` and `padded_in = ceil_align(K, align)`, zero-pad weight (and bias if present) before packing.
 - In Triton PreQuant: mask `valid = idx < K`, fill masked lanes with `0.0`, and pack up to `PAD = ceil_align(K, align)` so zero-padding costs **0 extra kernels**.
@@ -68,7 +68,7 @@ sf_off = (
 )
 
 # MXFP8 (row: int64, grp_idx: int64 in [0, PAD // 32))
-# Remember to zero-initialize the scale buffer so padding rows/groups stay 0!
+# Zero-initialize the scale buffer so padding rows/groups stay 0!
 sf_off = (
     ((row // 128) * k_tiles + (grp_idx // 4)) * 512
     + (row % 32) * 16
@@ -83,7 +83,7 @@ Replace software E2M1 threshold cascades (18+ vector ops) in Triton with Blackwe
 ```python
 @triton.jit
 def _cvt_f32x2_to_e2m1x2(lo, hi):
-    # Note operand order: $2 -> high nibble, $1 -> low nibble
+    # Operand order: $2 -> high nibble, $1 -> low nibble
     return tl.inline_asm_elementwise(
         asm="{ .reg .b8 tmp; cvt.rn.satfinite.e2m1x2.f32 tmp, $2, $1; cvt.u32.u8 $0, tmp; }",
         constraints="=r,f,f",
@@ -94,14 +94,15 @@ def _cvt_f32x2_to_e2m1x2(lo, hi):
     ).to(tl.uint8)
 ```
 
-### 4.3 Avoid Register Spilling & LUT Thrashing on Wide MLPs (`K = 4096–16384`)
-- For K-independent producers (raw pack, GELU, gated-GELU, SwiGLU, BHSD transpose), **never** load an entire `K=8192` row into one CTA's registers (`BLOCK=8192` spills 32 KB to local memory!).
-- Launch a **2D grid `(rows, cdiv(pad_k, TILE_K))`** with `TILE_K = 256` or `512` (zero register spilling!).
-- Use inline ALU activations (`0.5 * x * (1 + tl.math.erf(x * 0.7071067811865476))` for exact GELU, `2.0 * tl.sigmoid(2.0 * inner) - 1.0` for tanh GELU, `x * tl.sigmoid(x)` for SiLU) instead of random 128 KB LUT gathers on wide `K`.
+### 4.3 Avoid Register Spilling, LUT Thrashing & Hidden Copies
+- **2D tiling on wide MLPs (`K = 4096–16384`)**: Never load an entire `K=8192` row into one CTA's registers (`BLOCK=8192` spills 32 KB to local memory!). Launch a 2D grid `(rows, cdiv(pad_k, TILE_K))` with `TILE_K = 256` or `512` (zero spilling).
+- **Inline ALU activations**: Use `0.5 * x * (1 + tl.math.erf(x * 0.7071067811865476))` (exact GELU), `2.0 * tl.sigmoid(2.0 * inner) - 1.0` (tanh GELU), and `x * tl.sigmoid(x)` (SiLU) instead of random 128 KB LUT gathers.
+- **Zero-copy strided views**: Never call `gate.contiguous(), up.contiguous()` or `x.reshape(rows, k)` on strided `ProjectionSlice` views (`stride(-1) == 1`); use `x.view(rows, k)` and pass `SX = matrix.stride(0)` directly into Triton PreQuant kernels.
+- **Eliminate `FillFunctor` storms**: Avoid calling `torch.zeros((1,), dtype=torch.int32)` per Linear for global `amax`; prefer single-pass block-scaled `MXFP8` / `NVFP4` / per-row `INT`.
 
 ### 4.4 Per-Tensor FP8 vs Single-Pass MXFP8
-- Per-tensor E4M3 (`cutlass_e4m3`) works well at small/medium `M`, but at large `M` (e.g. video DiT `M >= 1024`) its 2-pass global `amax` + BF16 intermediate write/read saturates LPDDR5X bandwidth.
-- Switching large-`M` layers (`M >= 128`, `K,N % 32 == 0`) to **single-pass MXFP8 (block-32 UE8M0)** eliminates Stage-2 HBM traffic and global `atomic_max` contention while also improving scale granularity (32 elements vs entire tensor).
+- Per-tensor E4M3 (`cutlass_e4m3`) works well at small/medium `M`, but at large `M` (e.g., LLM prefill or video DiT `M >= 1024`) its 2-pass global `amax` + BF16 intermediate write/read saturates memory bandwidth.
+- Switching large-`M` layers (`M >= 128`, `K,N % 32 == 0`) to **single-pass MXFP8 (block-32 UE8M0)** eliminates Stage-2 HBM traffic and global `atomic_max` contention while improving scale granularity (32 elements vs entire tensor).
 
 ### 4.5 Blackwell / Jetson AGX Thor (`sm_110a`) Toolchain Notes
 - Build CUTLASS 4.x extensions with explicit target arch (e.g. `TORCH_CUDA_ARCH_LIST=11.0a` for Thor, `10.0a` for B200) and CUDA 13.x Toolkit.

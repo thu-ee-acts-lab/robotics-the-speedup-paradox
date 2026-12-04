@@ -14,7 +14,7 @@ A model is **formally lossless-saturated** on a target GPU **if and only if ALL 
 | **2. Waste & Composition** | No hidden copies, layout thrashing, or multi-pass elementwise chains | `Other < 1%`, `Copy/Mem < 2%`, remaining `Norm/RoPE + Elem` are **1-pass fused**, `Core (GEMM+Conv+Attn) >= 80–85%` | Fix profiler buckets first (`Other < 1%`), then eliminate `Copy/Mem` & fuse multi-pass chains |
 | **3. Structural Redundancy** | Zero mathematically unnecessary compute | Exact causal/prefix pruning, constant caching, loop-invariant hoisting, dead-branch removal, sibling weight packing all verified | Audit forward graph — high GPU utilization on redundant frames/steps is a **false saturation**! |
 | **4. Roofline & Backend** | Core ops already hit native Tensor Cores near hardware peak | GEMM hits cuBLASLt/CUTLASS Tensor Cores (~60–80% sustained BW or TFLOPS); Conv is end-to-end `channels_last` cuDNN TC; Attn is Flash/cuDNN SDPA (native GQA) | Fix layout (`NDHWC`/`NHWC`), enable Flash/cuDNN SDPA (`enable_gqa=True`), merge tiny sibling GEMMs |
-| **5. Amdahl Stop Rule** | Remaining optimizable fraction cannot move end-to-end latency | `MaxWasteGain = T / (T - T_waste) < 1.03×` AND `MaxRealisticLosslessGain < 1.05×` | **STOP lossless work** → move to low-precision quantization or algorithmic changes |
+| **5. Amdahl Stop Rule** | Remaining optimizable fraction cannot move end-to-end latency | `MaxWasteGain = T / (T - T_waste) < 1.03×` AND `RealisticGainUB < 1.05×` | **STOP lossless work** → hand off to `lossy-quantization-optimization` or algorithmic changes |
 
 ---
 
@@ -36,7 +36,7 @@ host_gap_pct = host_gap_ms / gpu_median_ms
 
 ### Gate 2 — Profile Composition & Zero-Waste Gate
 
-Run `torch.profiler` on one steady-state iteration and bucket self-CUDA kernel time (see [Benchmark & Profile Protocol](./benchmark-and-profile-protocol.md)):
+Run `torch.profiler` on one steady-state iteration and bucket self-CUDA kernel time (see [Profiling & Harness Protocol](./profiling-and-harness.md)):
 
 1. **Visibility check (`Other < 1%`)**:
    - Never declare saturation while `Other >= 1%`. Unclassified kernels frequently hide unoptimized indexing, layout copies, or fallback GEMMs.
@@ -95,7 +95,7 @@ Once all remaining GPU time is irreducible `GEMM_BF16 + Conv + Attention`, confi
 
 ---
 
-### Gate 5 — Amdahl Upper-Bound Stop Rule
+### Gate 5 — Amdahl Upper-Bound Stop Rule & Handoff
 
 Compute two explicit upper bounds from the profiled kernel breakdown (`total_ms`):
 
@@ -118,14 +118,14 @@ RealisticGainUB  = total_ms / (total_ms - T_realistic_save)
 - `RealisticGainUB < 1.05×` (< 5% realistic end-to-end lossless gain remaining), **AND**
 - Gates 1–4 all pass.
 
-When these hold, **declare lossless BF16/FP16 optimization formally saturated**, freeze the `lossless` protocol as your permanent benchmark anchor, and decide the next step directly from the dominant core bucket:
+When these hold, **declare lossless BF16/FP16 optimization formally saturated**, freeze `lossless` as your permanent benchmark anchor, and hand off directly based on the dominant core bucket:
 
 | Dominant Core Bucket at Lossless Saturation | Next Lever That Actually Breaks the Ceiling |
 | --- | --- |
-| **`GEMM_BF16 >= 65%`** | **Low-precision linear quantization** (`FP8`/`MXFP8`/`NVFP4` on Blackwell; `INT8`/`INT4` on Ampere/Ada) with 4-rule producer/epilogue fusion |
-| **`Attention >= 40%`** | **Low-precision Attention** (FP8/SageAttention/FlashAttention-3/4), KV-cache compression, sparse/windowed attention, or token pruning/merging |
-| **`Conv >= 50%`** | **FP8/INT8 Conv** (if backend supports Tensor Core quantized conv), channel pruning/distillation, lower input resolution, or architecture replacement |
-| **Multi-step denoising loop (`N >= 5–10` steps)** | **Algorithmic step reduction** (consistency/flow distillation, better ODE/SDE solver, feature caching across adjacent steps) |
+| **`GEMM_BF16 >= 65%`** | Hand off to **`lossy-quantization-optimization`** (`FP8`/`MXFP8`/`NVFP4` on Blackwell; `INT8`/`INT4` on Ampere/Ada) with 4-rule producer/epilogue fusion |
+| **`Attention >= 40%`** | Low-precision Attention (FP8/SageAttention/FlashAttention-3/4), KV-cache compression, sparse/windowed attention, or token pruning/merging |
+| **`Conv >= 50%`** | FP8/INT8 Conv (if Tensor Core quantized conv is supported), channel pruning/distillation, lower input resolution, or architecture replacement |
+| **Multi-step denoising loop (`N >= 5–10` steps)** | Algorithmic step reduction (consistency/flow distillation, better ODE/SDE solver, cross-step feature caching) |
 
 ---
 
@@ -137,4 +137,4 @@ When these hold, **declare lossless BF16/FP16 optimization formally saturated**,
 | **B. Eager Small-Batch Policy** | `GEMM = 75%`, `Copy = 1%`, `Wall = 48 ms`, `GPU = 29 ms` | **NO (Fails Gate 1)** | `Wall - GPU = 19 ms` (65% host/launch overhead) → CUDA Graph capture gives **~1.6× lossless** immediately |
 | **C. Strided View Leak** | `GEMM = 62%`, `Copy = 18%`, `Other = 0.4%`, CUDA Graph on | **NO (Fails Gate 2 & 5)** | `MaxWasteGain = 1.22×`; `.contiguous()` / `torch.cat` / `repeat_interleave` leaking copies → strided Triton kernels + native GQA |
 | **D. Mystery Profiler Bucket** | `GEMM = 45%`, `Other = 38%` | **UNKNOWN (Fails Gate 2)** | Classifier missing kernel regex (e.g. Blackwell `nvjet_*` GEMM) → fix classifier before making *any* decision |
-| **E. Fully Fused Edge Policy** | `GEMM = 81.7%`, `Attn = 4.1%`, `Conv = 1.1%` (`Core = 86.8%`), `Norm/RoPE + Elem = 11.7%` (all 1-pass fused), `Copy = 1.1%`, `Other = 0.4%`, `Wall - GPU = 0.08 ms` (CUDA Graph), achieved GEMM BW ~70% practical peak | **YES (All 5 Gates Pass)** | `MaxWasteGain = 1.015×`, `RealisticGainUB < 1.03×` → **lossless saturated!** Moving to fused NVFP4 (`W4A4`) broke the BW wall for **2.37× `vsLossless`** |
+| **E. Fully Fused Edge Policy** | `GEMM = 81.7%`, `Attn = 4.1%`, `Conv = 1.1%` (`Core = 86.8%`), `Norm/RoPE + Elem = 11.7%` (all 1-pass fused), `Copy = 1.1%`, `Other = 0.4%`, `Wall - GPU = 0.08 ms` (CUDA Graph), achieved GEMM BW ~70% practical peak | **YES (All 5 Gates Pass)** | `MaxWasteGain = 1.015×`, `RealisticGainUB < 1.03×` → **lossless saturated!** Ready for `lossy-quantization-optimization` (fused NVFP4 broke the BW wall for **2.37× `vsLossless`**) |
