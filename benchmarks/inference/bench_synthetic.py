@@ -33,6 +33,7 @@ from statistics import median
 import sys
 import time
 from types import ModuleType, SimpleNamespace
+from typing import NamedTuple
 
 ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT / "src") not in sys.path:
@@ -54,6 +55,17 @@ MODEL_CHOICES = (
 COSMOS_FULL_MODELS = ("cosmos_robocasa", "cosmos_libero")
 PSI0_MODELS = ("psi0", "psi0_sonic")
 PROTOCOL_CHOICES = ("original", "lossless", "lossy")
+LOSSLESS_LADDER_CHOICES = ("off", "progressive", "graph-first")
+
+
+class LosslessTier(NamedTuple):
+    """Single step in a cumulative lossless optimization ladder."""
+
+    variant_id: str
+    tier_label: str
+    switches: tuple[str, ...]
+    is_anchor: bool = False
+
 
 PROFILE_CATEGORIES = (
     "gemm_bf16",
@@ -417,6 +429,188 @@ def _install_lerobot_stubs_if_missing():
     )
 
 
+def _cumulative_tiers(
+    step_defs: tuple[tuple[str, str, tuple[str, ...]], ...],
+    *,
+    full_switches: tuple[str, ...],
+) -> tuple[LosslessTier, ...]:
+    """Expand incremental switch groups into cumulative LosslessTier records."""
+    tiers: list[LosslessTier] = []
+    accumulated: list[str] = []
+    seen: set[str] = set()
+    for variant_id, tier_label, additions in step_defs:
+        for sw in additions:
+            if sw not in seen:
+                seen.add(sw)
+                accumulated.append(sw)
+        tiers.append(
+            LosslessTier(
+                variant_id=variant_id,
+                tier_label=tier_label,
+                switches=tuple(accumulated),
+                is_anchor=False,
+            )
+        )
+    tiers.append(
+        LosslessTier(
+            variant_id="lossless-bf16",
+            tier_label="bf16 (lossless)",
+            switches=full_switches,
+            is_anchor=True,
+        )
+    )
+    return tuple(tiers)
+
+
+def build_lossless_ladder(
+    model_name: str,
+    *,
+    mode: str = "off",
+    full_switches: tuple[str, ...],
+) -> tuple[LosslessTier, ...]:
+    """Build cumulative lossless optimization tiers ending at full `lossless-bf16`.
+
+    Modes:
+    - `off`: single full `lossless-bf16` anchor (default, backwards-compatible).
+    - `progressive`: engineering progression placing `cuda_graph` last.
+    - `graph-first`: attribution-first ordering placing `cuda_graph` (plus any
+      required capture prerequisite such as `condition_cache` / `flow_loop`)
+      first so subsequent tiers isolate pure GPU compute/memory savings.
+    """
+    if mode not in LOSSLESS_LADDER_CHOICES:
+        raise ValueError(
+            f"Unsupported lossless_ladder {mode!r}; expected one of {LOSSLESS_LADDER_CHOICES}"
+        )
+    if mode == "off" or model_name == "dynamicvla":
+        return (
+            LosslessTier(
+                variant_id="lossless-bf16",
+                tier_label="bf16 (lossless)",
+                switches=full_switches,
+                is_anchor=True,
+            ),
+        )
+
+    if model_name in PSI0_MODELS:
+        steps = (
+            (
+                ("lossless-L1", "L1: +condition_cache", ("condition_cache",)),
+                ("lossless-L2", "L2: +projection_fusion", ("projection_fusion",)),
+                ("lossless-L3", "L3: +rope", ("rope",)),
+                (
+                    "lossless-L4",
+                    "L4: +modulation+residual",
+                    ("modulation", "gated_residual"),
+                ),
+            )
+            if mode == "progressive"
+            else (
+                (
+                    "lossless-B1",
+                    "B1: cache+cuda_graph",
+                    ("condition_cache", "cuda_graph"),
+                ),
+                ("lossless-B2", "B2: +projection_fusion", ("projection_fusion",)),
+                ("lossless-B3", "B3: +rope", ("rope",)),
+            )
+        )
+        return _cumulative_tiers(steps, full_switches=full_switches)
+
+    if model_name == "pi05":
+        steps = (
+            (
+                (
+                    "lossless-L1",
+                    "L1: +flow_loop+mask_cache",
+                    ("flow_loop", "mask_cache"),
+                ),
+                ("lossless-L2", "L2: +rope+norm", ("rope", "norm")),
+                (
+                    "lossless-L3",
+                    "L3: +residual+gelu_mul",
+                    ("gated_residual", "gelu_mul"),
+                ),
+            )
+            if mode == "progressive"
+            else (
+                (
+                    "lossless-B1",
+                    "B1: loop+mask+cuda_graph",
+                    ("flow_loop", "mask_cache", "cuda_graph"),
+                ),
+                ("lossless-B2", "B2: +rope+norm", ("rope", "norm")),
+            )
+        )
+        return _cumulative_tiers(steps, full_switches=full_switches)
+
+    if model_name in COSMOS_FULL_MODELS:
+        steps = (
+            (
+                (
+                    "lossless-L1",
+                    "L1: +prefix+adaln_batch",
+                    ("vae_exact_prefix", "adaln_batch"),
+                ),
+                (
+                    "lossless-L2",
+                    "L2: +vae_layout",
+                    ("vae_channels_last", "vae_spatial_padding"),
+                ),
+                (
+                    "lossless-L3",
+                    "L3: +triton_fusions",
+                    (
+                        "vae_norm_fusion",
+                        "vae_silu_fusion",
+                        "qk_norm_rope",
+                        "modulation",
+                        "gated_residual",
+                    ),
+                ),
+                ("lossless-L4", "L4: +vae_cuda_graph", ("vae_cuda_graph",)),
+            )
+            if mode == "progressive"
+            else (
+                (
+                    "lossless-B1",
+                    "B1: prefix+cuda_graph",
+                    ("vae_exact_prefix", "vae_cuda_graph", "cuda_graph"),
+                ),
+                (
+                    "lossless-B2",
+                    "B2: +adaln+vae_layout",
+                    ("adaln_batch", "vae_channels_last", "vae_spatial_padding"),
+                ),
+                (
+                    "lossless-B3",
+                    "B3: +norm+rope",
+                    ("vae_norm_fusion", "vae_silu_fusion", "qk_norm_rope"),
+                ),
+            )
+        )
+        return _cumulative_tiers(steps, full_switches=full_switches)
+
+    # Cosmos DiT-only models
+    steps = (
+        (
+            ("lossless-L1", "L1: +adaln_batch", ("adaln_batch",)),
+            ("lossless-L2", "L2: +qk_norm_rope", ("qk_norm_rope",)),
+            (
+                "lossless-L3",
+                "L3: +modulation+residual",
+                ("modulation", "gated_residual"),
+            ),
+        )
+        if mode == "progressive"
+        else (
+            ("lossless-B1", "B1: cuda_graph", ("cuda_graph",)),
+            ("lossless-B2", "B2: +adaln_batch", ("adaln_batch",)),
+            ("lossless-B3", "B3: +qk_norm_rope", ("qk_norm_rope",)),
+        )
+    )
+    return _cumulative_tiers(steps, full_switches=full_switches)
+
+
 def build_variant_plan(
     model_name: str,
     *,
@@ -425,6 +619,7 @@ def build_variant_plan(
     tactics: tuple[int, ...],
     tiers: tuple[int, ...],
     precisions: tuple[str, ...] | None = None,
+    lossless_ladder: str = "off",
 ) -> list[dict]:
     """Build ordered (protocol, id, tier_label, OptimizationConfig | None) plan."""
     is_pi05 = model_name == "pi05"
@@ -449,18 +644,22 @@ def build_variant_plan(
                 }
             )
         if "lossless" in protocols:
-            plan.append(
-                {
-                    "protocol": "lossless",
-                    "id": "lossless-bf16",
-                    "tier_label": "bf16 (lossless)",
-                    "config": OptimizationConfig(
-                        switches=("cuda_graph",),
-                        precision="bf16",
-                        scopes=("text", "expert"),
-                    ),
-                }
-            )
+            for tier in build_lossless_ladder(
+                model_name, mode=lossless_ladder, full_switches=("cuda_graph",)
+            ):
+                plan.append(
+                    {
+                        "protocol": "lossless",
+                        "id": tier.variant_id,
+                        "tier_label": tier.tier_label,
+                        "is_lossless_anchor": tier.is_anchor,
+                        "config": OptimizationConfig(
+                            switches=tier.switches,
+                            precision="bf16",
+                            scopes=("text", "expert"),
+                        ),
+                    }
+                )
         if "lossy" in protocols:
             dyn_tiers: list[tuple[str, str, tuple[str, ...]]] = []
             for prec in ("int8", "int4", "fp8", "fp4"):
@@ -578,16 +777,22 @@ def build_variant_plan(
             }
         )
     if "lossless" in protocols:
-        plan.append(
-            {
-                "protocol": "lossless",
-                "id": "lossless-bf16",
-                "tier_label": "bf16 (lossless)",
-                "config": OptimizationConfig(
-                    switches=lossless_sw, precision="bf16", scopes=default_scopes
-                ),
-            }
-        )
+        for tier in build_lossless_ladder(
+            model_name, mode=lossless_ladder, full_switches=lossless_sw
+        ):
+            plan.append(
+                {
+                    "protocol": "lossless",
+                    "id": tier.variant_id,
+                    "tier_label": tier.tier_label,
+                    "is_lossless_anchor": tier.is_anchor,
+                    "config": OptimizationConfig(
+                        switches=tier.switches,
+                        precision="bf16",
+                        scopes=default_scopes,
+                    ),
+                }
+            )
     if "lossy" in protocols:
         if is_pi05:
             pi05_tiers: list[tuple[str, str, tuple[str, ...]]] = []
@@ -1277,6 +1482,16 @@ def build_parser():
         default=list(PROTOCOL_CHOICES),
         help="Protocols to run: original (0 opt), lossless (BF16 fusion+graph), lossy (quant tiers)",
     )
+    p.add_argument(
+        "--lossless-ladder",
+        choices=LOSSLESS_LADDER_CHOICES,
+        default="off",
+        help=(
+            "Expand lossless protocol into cumulative tiers ending at lossless-bf16: "
+            "off (single full anchor), progressive (cuda_graph last), or "
+            "graph-first (cuda_graph first to isolate pure GPU savings)"
+        ),
+    )
     p.add_argument("--bits", type=int, choices=(4, 8), nargs="+", default=[8, 4])
     p.add_argument(
         "--precisions",
@@ -1355,6 +1570,7 @@ def main(argv=None):
         tactics=tuple(args.tactics),
         tiers=tuple(args.tiers),
         precisions=precisions,
+        lossless_ladder=args.lossless_ladder,
     )
 
     has_stages = bool(model_meta.get("has_stage_events", False))
@@ -1385,7 +1601,7 @@ def main(argv=None):
                     profile_rows.append(_collect_profile(call, out_dir, vid))
         if item["protocol"] == "original":
             orig_wall, orig_gpu = stats["wall_median_ms"], stats["gpu_median_ms"]
-        elif item["protocol"] == "lossless":
+        elif item["protocol"] == "lossless" and item.get("is_lossless_anchor", True):
             lossless_wall, lossless_gpu = (
                 stats["wall_median_ms"],
                 stats["gpu_median_ms"],
@@ -1425,6 +1641,7 @@ def main(argv=None):
     summary = {
         "weights": "random_init_timing_only",
         "model": args.model,
+        "lossless_ladder": args.lossless_ladder,
         **model_meta,
         "gpu": torch.cuda.get_device_name(0),
         "compute_capability": f"{props.major}.{props.minor}",
