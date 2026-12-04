@@ -1,113 +1,107 @@
 ---
 name: lossy-quantization-optimization
 description: >-
-  Project-agnostic lossy inference optimization playbook covering low-precision
-  quantization (Ampere/Ada INT8/INT4 and Blackwell/Thor FP8/MXFP8/NVFP4 W4A4)
-  plus attention, pruning, and step-reduction levers for LLM (prefill & decode),
-  Diffusion/Flow/DiT (image & video), VLM, and VLA models. Use after lossless
-  BF16 optimization is saturated to design unified 4-rule quantized fusions,
-  handle non-aligned dimensions and Blackwell TMA/PTX/2D-tiled kernels, choose
-  hardware-aware quantization scopes via Roofline/Amdahl analysis, and validate
-  honest vsLossless speedups alongside numerical and task quality.
+  Project-agnostic lossy inference systems optimization playbook covering
+  low-precision quantization (Ampere/Ada INT8/INT4 and Blackwell/Thor
+  FP8/MXFP8/NVFP4 W4A4), quality preservation (outlier profiling, SmoothQuant/
+  AWQ/Hadamard rotation, sensitivity-guided mixed precision, PTQ-to-QAT/LoRA
+  redlines), and orthogonal lossy levers (KV-cache quantization, visual token
+  pruning, Diffusion step reduction & feature caching) for LLM, Diffusion/Flow/
+  DiT, VLM, and VLA models. Use after lossless BF16 optimization is saturated
+  to balance Speed + Quality across 4D Pareto constraints (Latency/P99, Quality,
+  Peak Memory, Power/Thermal) with honest vsLossless speedups.
 ---
 
-# Lossy Inference & Quantization Optimization Playbook
+# Lossy Inference & Quantization Systems Playbook
 
-A portable, model-agnostic methodology for breaking past the BF16/FP16 hardware roofline on **LLMs (prefill & decode), Diffusion/Flow/DiT models, VLMs, and VLAs** across both **Ampere/Ada (`INT8`/`INT4`)** and **Blackwell/Thor (`FP8`/`MXFP8`/`NVFP4 W4A4`)** GPUs — without leaking activation-packing overhead, hidden copies, or unverified accuracy regressions.
+A portable, model-agnostic methodology for breaking past the BF16/FP16 hardware roofline on **LLMs (prefill & decode), Diffusion/Flow/DiT models, VLMs, and VLAs** across **Ampere/Ada (`INT8`/`INT4`)** and **Blackwell/Thor (`FP8`/`MXFP8`/`NVFP4 W4A4`)** — engineering **both speed and quality preservation** inside a 4D Pareto envelope (`Latency/P99`, `Quality`, `Peak Memory`, `Power/Thermal`).
 
-> **Mandatory prerequisite**: Always establish and saturate a **`lossless`** BF16/FP16 anchor first (see `lossless-inference-optimization`). Every lossy benchmark MUST report **both** `vsOrig = original / candidate` and **`vsLossless = lossless / candidate`** so lossless CUDA Graph / fusion wins are never misattributed to quantization.
+> **Mandatory prerequisite**: Always establish and saturate a **`lossless`** BF16/FP16 anchor first (see `lossless-inference-optimization`). Every lossy benchmark MUST report **both** `vsOrig = original / candidate` and **`vsLossless = lossless / candidate`** so lossless CUDA Graph / fusion wins are never misattributed to lossy optimization.
 
 ## Core Workflow (5 Phases)
 
 ```text
-Phase 1: Feasibility & Amdahl / Roofline Diagnosis (On Lossless Anchor)
-   │  Check GEMM_share, Attention_share, SM count, memory BW, and active M regime.
+Phase 1: Feasibility, Amdahl Ceiling & 4D Pareto Target
+   │  Check GEMM/Attn/Conv shares, active M, and target (Latency/P99, Quality, Mem, Thermal).
    ▼
-Phase 2: Unified 4-Rule Low-Precision Fusion (One Contract Across INT & FP)
-   │  Producer PreQuant + Fan-Out Reuse + Epilogue/Zero-Copy Padding + CUDA-Graph Safe.
+Phase 2: Quality Preservation Ladder (Stop Naive 4-Bit Collapse)
+   │  Outlier profiling -> SmoothQuant/AWQ/Hadamard -> Sensitivity mixed-precision -> PTQ/LoRA redline.
    ▼
-Phase 3: Cross-Architecture Kernel Engineering
-   │  INT8/INT4 (Ampere/Ada) vs FP8/MXFP8/NVFP4 (Blackwell TMA swizzle, PTX, 2D tiling).
+Phase 3: Unified 4-Rule Low-Precision Fusion & Cross-Arch Kernels
+   │  Producer PreQuant + Fan-Out + Epilogue/Zero-Copy Padding + CUDA-Graph Safe (INT & FP).
    ▼
-Phase 4: Hardware-Aware Scope Tuning & Beyond-Linear Levers
-   │  Tiered scopes for datacenter vs edge; FP8/sparse Attn or step reduction if non-GEMM bound.
+Phase 4: Hardware-Aware Scope Tuning & Orthogonal Lossy Levers
+   │  Datacenter vs Edge scopes; stack KV quant / token pruning / Diffusion step & feature cache.
    ▼
-Phase 5: Strict Verification & Honest Quality Boundary
-      Unfused-same-precision GPU parity -> deviation logging -> trained/task quality gate.
+Phase 5: Strict Verification, Thermal Steady-State & Honest Pareto Ledger
+      Unfused-same-precision GPU parity -> L2-flush check -> trained quality & thermal steady-state.
 ```
 
 ---
 
-## Phase 1 — Feasibility & Amdahl Ceiling Check
+## Phase 1 — Feasibility, Amdahl Ceiling & 4D Pareto Target
 
-Before writing a single quantization kernel, read the `lossless` operator-category profile:
-
-1. **Compute the Amdahl ceiling for linear quantization**:
-   - `GEMM_share = gemm_bf16_ms / total_ms`.
-   - Even an infinitely fast GEMM cannot exceed `1 / (1 - GEMM_share)`.
-   - If `GEMM_share >= 65%` (e.g., LLM decode/prefill, VLM/VLA, MLP-heavy DiT): linear low-precision quantization is the primary lever.
-   - If `GEMM_share <= 40%` (e.g., long-sequence video DiT dominated by FlashAttention, or Conv-heavy vision backbone): linear quantization alone has a low end-to-end ceiling — report the true GEMM speedup separately and target **Attention / Conv / Denoising Steps** (see Phase 4).
-2. **Identify the hardware regime** (`M` = active token/row count):
-   - **LLM decode / small-batch policies (`M = 1–64`)**: Deeply memory-bandwidth-bound. Reducing weight bytes (2× for 8-bit, 4× for 4-bit) drives latency, *provided* CTA wave occupancy and activation-packing overhead don't eat the win.
-   - **LLM prefill / image & video DiT (`M = 128–4096+`)**: Compute-bound or mixed. Single-pass block-scaled quantization (`MXFP8` / `NVFP4`) beats 2-pass per-tensor quantization by eliminating global `amax` reductions and HBM round-trips.
+Read the saturated `lossless` operator-category profile and define your **4D Pareto budget** before modifying precision:
+- **Latency (`median` & `P99`)**, **Quality redline** (e.g. PPL / FID-CLIP / action success rate), **Peak Memory**, and **Power/Thermal steady-state** (on edge devices).
+- **Amdahl ceiling for linear quantization**: `GEMM_share = gemm_bf16_ms / total_ms`; even infinite GEMM speed caps end-to-end gain at `1 / (1 - GEMM_share)`.
+  - `GEMM_share >= 65%` → linear quantization is the primary lever.
+  - `GEMM_share <= 40%` (Attention/Conv/step-dominant) → report GEMM speedup separately and lead with **orthogonal lossy levers** (Phase 4).
+- **Hardware regime (`M` = active tokens/rows)**:
+  - Small `M` (`1–64`, LLM decode / small heads): strictly memory-BW bound; watch CTA wave occupancy on high-SM GPUs.
+  - Large `M` (`128–4096+`, LLM prefill / image & video DiT): compute/mixed bound; single-pass block-scaled `MXFP8`/`NVFP4` beats 2-pass per-tensor quantization.
 
 ---
 
-## Phase 2 — Unified 4-Rule Low-Precision Fusion
+## Phase 2 — Quality Preservation Ladder (Precision Engineering)
 
-Keep Ampere/Ada (`INT8`/`INT4`) and Blackwell/Thor (`FP8 E4M3`/`MXFP8`/`NVFP4 W4A4`) behind **one consistent Python & PreQuant interface** while keeping binary formats, scales, and backend IDs strictly explicit (never call INT4 "FP4" or vice versa):
+Never jump straight to naive uniform W4A4 and declare "4-bit doesn't work". Follow this 4-step escalation ladder:
 
-- **Rule 1 — GEMM-In (Producer Fusion)**:
-  - Every `RMSNorm`, `LayerNorm`, `Residual+Norm`, `LayerNorm+AdaLN`, `Residual+LayerNorm+AdaLN`, SDPA `[B, H, S, D]` transpose/slice output, `GELU`/`Gated-GELU`, and `SwiGLU` directly feeding a quantized Linear MUST fuse into Quant/Pack with zero BF16 round-trip and zero `.contiguous()` copy on regularly strided views (`stride(-1) == 1`).
-- **Rule 2 — Fan-Out (Sibling Reuse)**:
-  - When multiple quantized Linears share the same input (`Q/K/V`, `Gate/Up`, parallel heads), either pack activations once (`PackedActivations` / `ActivationCache`) or concatenate same-precision sibling weights at load time *before* quantization.
-- **Rule 3 — GEMM-Out (Epilogue & Alignment Padding)**:
-  - Fuse scale dequantization + bias (plus biasless specialization) in the GEMM epilogue.
-  - Transparently zero-pad non-aligned `K`/`N` dimensions (e.g., `4304 -> 4320` for 32-aligned NVFP4/MXFP8) at weight-pack time and inside masked Triton PreQuant lanes (`valid = idx < K`), slicing output back to `out_features` with **0 extra padding kernels**.
-- **Rule 4 — Cross-Step Reuse & CUDA-Graph Safety**:
-  - Keep all quantized PreQuant and GEMM paths 100% CUDA-Graph-capture-safe (zero `.item()`, zero dynamic Python shape branching, zero hidden host syncs).
+1. **Outlier & Dynamic-Range Profiling**: Measure per-layer activation/weight kurtosis and channel-wise `max/std` on a small calibration set (`32–128` samples). Flag classic outlier layers early (LLM `down_proj`, DiT first/last blocks & time/patch embeddings, VLM/VLA action heads).
+2. **Zero/Low-Overhead Equivalence Transforms**:
+   - **SmoothQuant / AWQ**: Migrate activation outlier scale into weights offline (folded into preceding RMSNorm/LayerNorm or adjacent linear with **0 extra runtime kernels**).
+   - **Hadamard / QuaRot Rotation**: Apply orthogonal Walsh-Hadamard rotation to spread activation outliers across channels (critical for `W4A4` INT4/NVFP4 stability).
+3. **Sensitivity-Guided Mixed Precision**:
+   - Rank layers by calibration SQNR / output L2 / task-loss sensitivity.
+   - Keep the **top 5–10% most sensitive layers** (typically first/last layers, embeddings, action heads) in `BF16` or `FP8` while quantizing the remaining 90–95% to `4-bit` — usually recovering ~95% of lost quality for `< 5%` latency cost.
+4. **Calibration → Recovery Redline**:
+   - Compare dynamic per-row/block scaling vs static calibrated scales; if PTQ + smoothing + mixed precision still breaches the quality redline, escalate explicitly to lightweight **QAT / LoRA recovery** rather than shipping broken accuracy.
 
----
-
-## Phase 3 — Cross-Architecture Kernel Engineering
-
-1. **Ampere / Ada (`SM80–89`, INT8 / INT4 W4A4)**:
-   - Single-pass per-row dynamic activation quantization + per-output-channel weight scales (`INT32` acc → `BF16`, `K % 128 == 0`, `N % 8 == 0`).
-   - Use fused producer kernels and check `Split-K` / CTA occupancy on high-SM GPUs when `M` is small.
-2. **Blackwell / Thor (`SM100/110`, FP8 / MXFP8 / NVFP4 W4A4)**:
-   - **Per-tensor `FP8` (`cutlass_e4m3`)**: Good for small/medium `M`, but 2-pass global `amax` + HBM round-trip saturates bandwidth at large `M` (`>= 128–1024`).
-   - **Single-pass `MXFP8` (block-32 `ue8m0`) & `NVFP4` (block-16 `e2m1` + `ue4m3`)**: Zero cross-row global reduction, TMA 128×4 swizzled scale factors, and superior dynamic range.
-   - **Hardware 1-cycle PTX**: Use `cvt.rn.satfinite.e2m1x2.f32` via `tl.inline_asm_elementwise` instead of software E2M1 threshold cascades.
-   - **Zero register spill on wide MLPs (`K = 4096–16384`)**: Use 2D-tiled grids `(rows, cdiv(pad_k, TILE_K))` with `TILE_K = 256/512` and inline ALU activations (never 128 KB LUT gathers).
-   - **Zero hidden copies/fills**: Flatten strided views with `.view(rows, k)` (never `.reshape()`), pass `stride(0)` into Triton kernels, and eliminate per-Linear `torch.zeros((1,))` `FillFunctor` launches.
-
-See [Cross-Architecture Quantization Guide](./references/cross-arch-quantization.md) for exact interfaces, TMA 128×4 swizzle formulas, PTX snippets, alignment padding, and `sm_110a` toolchain notes.
+See [Quality Preservation & Orthogonal Lossy Levers](./references/quality-and-orthogonal-levers.md).
 
 ---
 
-## Phase 4 — Hardware-Aware Scope Tuning & Beyond-Linear Levers
+## Phase 3 — Unified 4-Rule Low-Precision Fusion & Cross-Arch Kernels
 
-Never assume one quantization scope or format wins on every GPU or architecture:
+Keep Ampere/Ada (`INT8`/`INT4`) and Blackwell/Thor (`FP8 E4M3`/`MXFP8`/`NVFP4 W4A4`) behind **one consistent Python & PreQuant interface** while keeping numeric formats, scales, and backend IDs strictly explicit (never call INT4 "FP4"):
+
+- **Rule 1 (GEMM-In / Producer Fusion)**: Fuse `RMSNorm`, `LayerNorm`, `Residual+Norm`, `LayerNorm+AdaLN`, `Residual+Norm+AdaLN`, SDPA `[B, H, S, D]` transpose/slice, `GELU`/`Gated-GELU`, and `SwiGLU` directly into Quant/Pack with zero BF16 round-trip and zero `.contiguous()`/`.reshape()` copy on strided views (`.view(rows, k)` + `stride(0)`).
+- **Rule 2 (Fan-Out / Sibling Reuse)**: Pack shared activations once (`PackedActivations`) or concatenate same-precision sibling weights (`Q/K/V`, `Gate/Up`) before quantization.
+- **Rule 3 (GEMM-Out / Epilogue & Zero-Copy Alignment Padding)**: Fuse scale dequant + bias in GEMM epilogue; transparently zero-pad non-aligned `K`/`N` (e.g. `4304 -> 4320` for 32-aligned NVFP4/MXFP8) at pack time and in masked Triton lanes (`valid = idx < K`), slicing output back with **0 extra padding kernels**.
+- **Rule 4 (CUDA-Graph Safety)**: Zero `.item()`, zero host syncs, zero per-Linear `FillFunctor` `torch.zeros((1,))` storms inside capture.
+- **Blackwell/Thor Kernel Essentials**: TMA 128×4 swizzled scales, native 1-cycle hardware PTX `cvt.rn.satfinite.e2m1x2.f32`, 2D-tiled `TILE_K = 256/512` (zero register spilling on wide MLPs `K = 4096–16384`), single-pass `MXFP8` at large `M`, and `TRITON_PTXAS_BLACKWELL_PATH` for `sm_110a`.
+
+See [Cross-Architecture Quantization Guide](./references/cross-arch-quantization.md).
+
+---
+
+## Phase 4 — Hardware-Aware Scope Tuning & Orthogonal Lossy Levers
 
 | Workload / Hardware Regime | Typical Bottleneck | Recommended Lossy Strategy |
 | --- | --- | --- |
-| Small `M` (`1–64`, LLM decode / small heads) on high-SM datacenter GPU (e.g. 142-SM) | Low CTA occupancy vs cuBLASLt Split-K; dynamic quant overhead offsets GEMM gain | Benchmark tiered scopes (`backbone` vs `backbone+head` vs `all`); consider weight-only W4A16/W8A16 for `M=1` decode if W8A8/W4A4 occupancy lags; keep tiny-`M` heads in BF16 if they regress |
-| Small/medium `M` (`1–308`) on compact edge Blackwell (e.g. 20-SM, ~273 GB/s) | Strictly memory-BW bound; 20 SMs saturate easily | Quantize **all** linear stages; single-pass **NVFP4 (`W4A4`)** typically yields **2×+ `vsLossless`** |
-| Large `M` (`>= 128`, LLM prefill / image & video DiT `M = 1024–4096`) on Blackwell | Per-tensor FP8 2-pass `amax` + HBM traffic eats GEMM gain | Prefer single-pass **MXFP8** or **NVFP4** with 2D-tiled `TILE_K = 256/512` |
-| Attention-dominant (`Attention >= 40%`, long-context LLM / video DiT) | Linear quantization hits Amdahl wall | Apply **FP8 / INT8 Attention** (e.g. SageAttention / FP8 FlashAttention), KV-cache quantization (FP8/INT4 KV), sparse/windowed attention, or token pruning/merging |
-| Multi-step Diffusion / Flow (`N >= 8–50` steps) or Conv-dominant VAE | Per-step cost scales linearly with `N`, or Conv3D dominates | Combine quantization with **step distillation** (consistency/rectified flow), cross-step feature caching (e.g. TeaCache/TaylorSeer), or quantized Conv / distilled VAE |
+| Small `M` (`1–64`, LLM decode / small heads) on high-SM datacenter GPU (e.g. 142-SM) | Low CTA occupancy vs cuBLASLt Split-K | Benchmark tiered scopes; consider weight-only W4A16/W8A16 for `M=1` decode; keep tiny-`M` heads in BF16 if they regress |
+| Small/medium `M` (`1–308`) on compact edge Blackwell (e.g. 20-SM, ~273 GB/s) | Strictly memory-BW bound; 20 SMs saturate easily | Quantize **all** non-sensitive linear stages; single-pass **NVFP4 (`W4A4`)** delivers **2×+ `vsLossless`** |
+| Large `M` (`>= 128`, LLM prefill / image & video DiT) on Blackwell | Per-tensor FP8 2-pass `amax` + HBM round-trip | Prefer single-pass **MXFP8** or **NVFP4** with 2D-tiled `TILE_K = 256/512` |
+| Attention-dominant (`Attention >= 40%`, long-context LLM / video DiT) | Linear quantization hits Amdahl wall | Stack **FP8/INT8 Attention** (SageAttention / FP8 FlashAttn) + **KV-cache quantization** (FP8/INT4 KV) or sparse/eviction attention |
+| Multi-step Diffusion / Flow (`N >= 8–50`) or VLM visual-token heavy | Linear cost scales with `N` steps or visual token count | Stack **step reduction** (rectified flow/consistency distillation) + **cross-step feature caching** (TeaCache/TaylorSeer) + **CFG pruning** / **visual token pruning** *orthogonally* with quantization |
 
-See [Roofline & Quantization Benchmark Protocol](./references/roofline-and-quant-benchmark.md) for quantized profiler buckets (`Other < 1%`), wave-occupancy math, and datacenter-vs-edge diagnostics.
+See [Roofline & Quantization Benchmark Protocol](./references/roofline-and-quant-benchmark.md).
 
 ---
 
-## Phase 5 — Strict Verification & Honest Quality Boundary
+## Phase 5 — Strict Verification, Thermal Steady-State & Honest Pareto Ledger
 
-Verify in exact order before claiming any lossy speedup:
-
-1. **Operator GPU parity**: Compare every fused quantized kernel against its **unfused same-precision reference** (`torch.equal` for exact packers; tight `atol`/`rtol` for fused producers; test non-aligned dims like `4304`, `M=1`, multi-row, strided views, and NaN/Inf).
-2. **Real backend & coverage proof**: Verify `quant_pack`, `gemm_fp4` / `gemm_fp8` / `gemm_int` actually execute in profiler output (no silent BF16 fallback, no fake quant, no enqueue-only timing), and confirm residual `BF16 GEMM` matches the declared scope.
-3. **Deviation & quality separation**:
-   - Explicitly separate `random_init_timing_only` latency benchmarks from **trained-checkpoint numerical error** (cosine similarity / max-abs / perplexity / FID-CLIP / action L1) and **end-to-end task quality**.
-   - High-deviation candidates (e.g., naive W4A4 without calibration/smoothing) may still be timed for latency ceiling analysis, but MUST log exact deviation, scope coverage, and task metrics — never compute task-conditional speedup if task success drops to zero.
-   - Retain slower or degraded candidates in experiment ledgers with root-cause diagnosis.
+1. **Operator GPU parity**: Compare every fused quantized kernel against its **unfused same-precision reference** (`torch.equal` on exact packers; tight `atol`/`rtol` on fused producers; test non-aligned dims like `4304`, `M=1`, multi-row, strided views, NaN/Inf; flush L2 on isolated kernel microbenchmarks).
+2. **Real backend proof**: Verify `quant_pack` and `gemm_fp4`/`gemm_fp8`/`gemm_int` in profiler output with `Other < 1%` (no silent BF16 fallback, no fake quant, no enqueue-only timing).
+3. **4D Pareto & Thermal Steady-State honesty**:
+   - Separate `random_init_timing_only` latency from trained-checkpoint numerical error and end-to-end task quality; never compute success-conditioned speedup when task success is zero.
+   - Report `median` + `P99` + `Peak Memory` + (on edge) **3–5 min thermal steady-state** latency; preserve slower or accuracy-failed candidates in the experiment ledger with root-cause diagnosis.

@@ -10,26 +10,29 @@ A model is **formally lossless-saturated** on a target GPU **if and only if ALL 
 
 | Gate | What It Proves | Quantitative Pass Condition | If Failed → Do This First |
 | --- | --- | --- | --- |
-| **1. Host & Dispatch** | Zero Python/CPU launch or sync bubbles | `wall_ms - gpu_ms < max(0.2 ms, 1% of gpu_ms)` AND steady-state runs inside **CUDA Graph** | Remove `.item()` / H2D syncs; capture per-stage or end-to-end CUDA Graphs |
+| **1. Host, I/O & Tail** | Zero CPU/I/O bottleneck, launch gaps, or P99 spikes | Host/I/O waterfall accounted for; `wall_ms - gpu_ms < max(0.2 ms, 1% of gpu_ms)`; steady-state inside **CUDA Graph**; P99 free of allocator/GC stalls | Overlap H2D/preprocess on async streams; remove `.item()` / allocator churn; capture bucketed CUDA Graphs |
 | **2. Waste & Composition** | No hidden copies, layout thrashing, or multi-pass elementwise chains | `Other < 1%`, `Copy/Mem < 2%`, remaining `Norm/RoPE + Elem` are **1-pass fused**, `Core (GEMM+Conv+Attn) >= 80–85%` | Fix profiler buckets first (`Other < 1%`), then eliminate `Copy/Mem` & fuse multi-pass chains |
 | **3. Structural Redundancy** | Zero mathematically unnecessary compute | Exact causal/prefix pruning, constant caching, loop-invariant hoisting, dead-branch removal, sibling weight packing all verified | Audit forward graph — high GPU utilization on redundant frames/steps is a **false saturation**! |
-| **4. Roofline & Backend** | Core ops already hit native Tensor Cores near hardware peak | GEMM hits cuBLASLt/CUTLASS Tensor Cores (~60–80% sustained BW or TFLOPS); Conv is end-to-end `channels_last` cuDNN TC; Attn is Flash/cuDNN SDPA (native GQA) | Fix layout (`NDHWC`/`NHWC`), enable Flash/cuDNN SDPA (`enable_gqa=True`), merge tiny sibling GEMMs |
+| **4. Calibrated Roofline & Counters** | Core ops hit native Tensor Cores near *measured* hardware peak with clean kernel counters | GEMM/Conv/Attn hit native Tensor Cores (~60–80% of *measured* sustained BW or TFLOPS); `ptxas`/`ncu` show no severe register spill or stall waste | Calibrate practical BW/TFLOPS first; fix layout (`NDHWC`), enable Flash/cuDNN SDPA (`enable_gqa=True`), check `ptxas`/`ncu` |
 | **5. Amdahl Stop Rule** | Remaining optimizable fraction cannot move end-to-end latency | `MaxWasteGain = T / (T - T_waste) < 1.03×` AND `RealisticGainUB < 1.05×` | **STOP lossless work** → hand off to `lossy-quantization-optimization` or algorithmic changes |
 
 ---
 
 ## Detailed Gate-by-Gate Audit Protocol
 
-### Gate 1 — Host / Dispatch / Sync Overhead Eliminated
+### Gate 1 — Host, I/O, Dispatch & Tail-Latency Gate
 
-Measure `wall_median_ms` (synchronized host wall clock) and `gpu_median_ms` (`torch.cuda.Event`) over `>= 10` post-warmup iterations:
+Measure the full **Wall-Clock Waterfall** (CPU pre/post + H2D/D2H + GPU compute) plus `wall_median_ms`, `wall_p99_ms`, and `gpu_median_ms` over `>= 10` post-warmup iterations:
 
 ```text
 host_gap_ms  = wall_median_ms - gpu_median_ms
 host_gap_pct = host_gap_ms / gpu_median_ms
 ```
 
-- **Pass**: `host_gap_ms < 0.2 ms` (or `host_gap_pct < 1%`), **and** steady-state compute stages execute inside captured CUDA Graphs.
+- **Pass**:
+  - CPU preprocessing and H2D/D2H transfers are either negligible (`< 5%` of request wall time) or overlapped with GPU compute on async streams;
+  - `host_gap_ms < 0.2 ms` (or `host_gap_pct < 1%`), **and** steady-state GPU stages execute inside captured CUDA Graphs (bucketed for dynamic shapes);
+  - `P99` shows no allocator (`cudaMalloc`), Python GC, or sync spikes (typically `P99 / median < 1.10–1.15×` in steady state).
 - **Hidden trap**: Even when `wall_ms ≈ gpu_ms`, eager execution can still leave **microsecond idle bubbles between kernels inside GPU time** (making `gpu_ms` artificially inflated on small-batch or multi-step denoising loops). Always confirm CUDA Graph replay vs eager delta has been captured.
 
 ---
@@ -69,10 +72,16 @@ If **any** box above is unchecked, the model is **NOT** lossless-saturated regar
 
 ---
 
-### Gate 4 — Hardware Roofline & Backend Ceiling Check
+### Gate 4 — Calibrated Roofline, Backend & Hardware-Counter Check
 
-Once all remaining GPU time is irreducible `GEMM_BF16 + Conv + Attention`, confirm each core operator is near the hardware speed-of-light for 16-bit precision:
+Once all remaining GPU time is irreducible `GEMM_BF16 + Conv + Attention`, confirm each core operator is near the **measured** hardware speed-of-light for 16-bit precision:
 
+0. **Calibrate practical hardware ceilings first (NEVER use marketing datasheet peaks!)**:
+   - On the exact target GPU and locked clock/power mode, run a 10-line microbenchmark:
+     - **Practical Sustained BW (`Practical_BW`)**: large contiguous vector copy / triad (`>= 256 MB` to exceed L2 cache).
+     - **Practical Sustained BF16 TFLOPS (`Practical_TFLOPS`)**: large square `BF16` GEMM (`4096×4096×4096`).
+     - Compute `Practical_Ridge = Practical_TFLOPS / Practical_BW_TB_s`.
+   - When benchmarking isolated hand-written kernels, **flush L2 cache** before each timed launch so small tensors don't report fake L2-resident bandwidth.
 1. **GEMM (`BF16`)**:
    - Inspect `top_kernels`: confirm native cuBLASLt / CUTLASS Tensor Core kernels (`nvjet_*`, `hmma`, `s16816`, with Split-K on small-`M` high-SM GPUs) — zero fallback or slow strided kernels.
    - Compute rough **arithmetic intensity** (`AI`) for dominant linear layers (`[M, K] × [K, N]` in BF16):
@@ -80,18 +89,19 @@ Once all remaining GPU time is irreducible `GEMM_BF16 + Conv + Attention`, confi
      FLOPs = 2 * M * N * K
      Bytes = 2 * (M*K + K*N + M*N)
      AI    = FLOPs / Bytes   (FLOPs/byte)
-     Ridge = Peak_BF16_TFLOPS / Peak_Memory_TB_s
      ```
-   - **If `AI < Ridge` (memory-BW bound — typical for small-`M` edge policies)**:
+   - **If `AI < Practical_Ridge` (memory-BW bound — LLM decode / small-`M` policies)**:
      - Compute `Achieved_BW = sum(Bytes) / GEMM_time`.
-     - If `Achieved_BW` is already **~60–80%+ of sustained practical device bandwidth** (measured via a simple vector copy/triad microbenchmark, not marketing peak), BF16 GEMMs are physically bounded by reading 2 bytes per weight. No lossless software trick can break that wall!
-   - **If `AI >= Ridge` (compute bound — large `M` prefill/video DiT)**:
+     - Reaching **~60–80%+ of `Practical_BW`** proves BF16 GEMMs are physically bounded by reading 2 bytes per weight. No lossless software trick can break that wall!
+   - **If `AI >= Practical_Ridge` (compute bound — LLM prefill / large-`M` video DiT)**:
      - Compute `Achieved_TFLOPS = sum(FLOPs) / GEMM_time`.
-     - If `Achieved_TFLOPS` is **~60–80%+ of sustained practical BF16 Tensor Core TFLOPS**, BF16 GEMMs are compute-saturated.
+     - Reaching **~60–80%+ of `Practical_TFLOPS`** proves BF16 GEMMs are compute-saturated.
 2. **Conv (`2D / 3D`)**:
    - Confirm end-to-end `channels_last` / `channels_last_3d` (`NHWC`/`NDHWC`), cuDNN Tensor Core `xmma` / `cutlass3x` kernels, and `torch.backends.cudnn.benchmark` evaluated on fixed production shapes.
 3. **Attention**:
    - Confirm FlashAttention / cuDNN SDPA / Memory-Efficient SDPA (with native `enable_gqa=True`). Zero eager `Q @ K^T -> softmax -> @ V` materialization in HBM.
+4. **Hardware-Counter Spot-Check on Top Hot Kernels (`ptxas` / `ncu`)**:
+   - For any hot custom Triton/CUDA kernel contributing `> 5%` of GPU time, inspect `ptxas --verbose` (confirm zero/minimal local-memory register spills) and Nsight Compute (`ncu`) key counters (DRAM throughput %, achieved occupancy, top stall reasons such as `long_scoreboard` or `barrier`).
 
 ---
 

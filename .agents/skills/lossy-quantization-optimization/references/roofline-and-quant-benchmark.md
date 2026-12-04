@@ -6,7 +6,7 @@ Use this protocol to measure honest `vsLossless` speedups, classify quantized GP
 
 ## 1. Three-Protocol Anchoring (`original` / `lossless` / `lossy`)
 
-Every quantization benchmark MUST run all three anchors on the same GPU, clock mode, and input shape (`warmup >= 3`, `repeats >= 10`, median `torch.cuda.Event` GPU time + synchronized wall clock):
+Every quantization benchmark MUST run all three anchors on the same GPU, clock mode, and input shape (`warmup >= 3`, `repeats >= 10`, reporting **median + P95/P99** `torch.cuda.Event` GPU time, synchronized wall clock, and **peak GPU memory**):
 
 1. **`original`**: Unmodified BF16/FP16 model.
 2. **`lossless`**: Saturated lossless BF16/FP16 model (same shared fusions, layout, caches, CUDA Graph — zero precision reduction).
@@ -61,11 +61,13 @@ Why the exact same quantized model shows sharply different `vsLossless` gains on
 
 ## 4. Lossy Verification & Quality Honesty Checklist
 
-- [ ] **Operator GPU parity**: Compare every fused quantized kernel against its unfused same-precision reference (`torch.equal` on exact packers; explicit `atol/rtol` on fused producers; test non-aligned dims like `4304`, `M=1`, multi-row, strided views, NaN/Inf).
+- [ ] **Operator GPU parity & L2-flush microbenchmarks**: Compare every fused quantized kernel against its unfused same-precision reference (`torch.equal` on exact packers; explicit `atol/rtol` on fused producers; test non-aligned dims like `4304`, `M=1`, multi-row, strided views, NaN/Inf). When microbenchmarking isolated kernels, **flush L2 cache** before each timed launch so small tensors do not report inflated L2-resident bandwidth.
+- [ ] **Hardware-counter spot-check**: Run `ptxas --verbose` (zero/minimal register spill) and `ncu` on hot PreQuant / GEMM kernels contributing `> 5%` of total time.
 - [ ] **Model rollback**: Context-manager exit restores the exact original BF16 modules cleanly.
-- [ ] **Real execution evidence**: Record actual backend IDs, dtypes, alignment padding, and quantized profiler buckets — never present fake quant or enqueue-only calls as real speedup.
-- [ ] **Timing vs Accuracy boundary**:
+- [ ] **Real execution evidence**: Record actual backend IDs, dtypes, alignment padding, and quantized profiler buckets (`Other < 1%`) — never present fake quant or enqueue-only calls as real speedup.
+- [ ] **4D Pareto & Thermal Steady-State boundary**:
   - Tag synthetic timing runs explicitly as `random_init_timing_only`.
   - Evaluate trained checkpoints separately for numerical error (output deviation / PPL / FID / action L1) and downstream task success.
+  - On edge devices, run a 3–5 min sustained load check alongside locked-clock burst benchmarks to verify thermal steady-state latency and power.
   - If an aggressive 4-bit configuration yields zero task success, report the latency and failure honestly and do **not** compute success-conditioned speedup.
-- [ ] **Preserve failed/slower candidates**: Keep slower scopes (e.g., tiny-`M` heads on high-SM GPUs, 2-pass FP8 on large-`M` DiT) in the experiment ledger with root-cause diagnosis.
+- [ ] **Preserve failed/slower candidates**: Keep slower or accuracy-failed scopes (e.g., tiny-`M` heads on high-SM GPUs, 2-pass FP8 on large-`M` DiT, unsmoothed W4A4) in the experiment ledger with root-cause diagnosis.
