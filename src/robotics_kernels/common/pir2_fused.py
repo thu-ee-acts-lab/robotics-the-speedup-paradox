@@ -125,7 +125,7 @@ def _qkv_qknorm_rope_bhsd_kernel(
     HALF: tl.constexpr,
 ):
     token = tl.program_id(0)
-    head_idx = tl.program_id(1)
+    h = tl.program_id(1)
     b = token // SEQ
     s = token % SEQ
     col = tl.arange(0, HD)
@@ -135,44 +135,36 @@ def _qkv_qknorm_rope_bhsd_kernel(
     k_width = HKV * HD
     row_base = token * S_TOTAL
 
-    if head_idx < HQ:
-        h = head_idx
-        src = QKV + row_base + h * HD
-        x = tl.load(src + col).to(tl.float32)
-        rstd = libdevice.rsqrt(tl.sum(x * x, axis=0) / HD + EPS)
-        w = tl.load(QW + col).to(tl.float32)
-        xn = ((x * rstd).to(tl.bfloat16).to(tl.float32) * w).to(tl.bfloat16)
-        xp_raw = tl.load(src + partner).to(tl.float32)
-        wp = tl.load(QW + partner).to(tl.float32)
-        xp = ((xp_raw * rstd).to(tl.bfloat16).to(tl.float32) * wp).to(tl.bfloat16)
-        cos = tl.load(COS + (b * SEQ + s) * HD + col).to(tl.float32)
-        sin = tl.load(SIN + (b * SEQ + s) * HD + col).to(tl.float32)
-        a = (xn.to(tl.float32) * cos).to(tl.bfloat16).to(tl.float32)
-        b_rot = (sign * xp.to(tl.float32) * sin).to(tl.bfloat16).to(tl.float32)
-        tl.store(
-            Q_OUT + ((b * HQ + h) * SEQ + s) * HD + col, (a + b_rot).to(tl.bfloat16)
-        )
-    elif head_idx < HQ + HKV:
-        h = head_idx - HQ
-        src = QKV + row_base + q_width + h * HD
-        x = tl.load(src + col).to(tl.float32)
-        rstd = libdevice.rsqrt(tl.sum(x * x, axis=0) / HD + EPS)
-        w = tl.load(KW + col).to(tl.float32)
-        xn = ((x * rstd).to(tl.bfloat16).to(tl.float32) * w).to(tl.bfloat16)
-        xp_raw = tl.load(src + partner).to(tl.float32)
-        wp = tl.load(KW + partner).to(tl.float32)
-        xp = ((xp_raw * rstd).to(tl.bfloat16).to(tl.float32) * wp).to(tl.bfloat16)
-        cos = tl.load(COS + (b * SEQ + s) * HD + col).to(tl.float32)
-        sin = tl.load(SIN + (b * SEQ + s) * HD + col).to(tl.float32)
-        a = (xn.to(tl.float32) * cos).to(tl.bfloat16).to(tl.float32)
-        b_rot = (sign * xp.to(tl.float32) * sin).to(tl.bfloat16).to(tl.float32)
-        tl.store(
-            K_OUT + ((b * HKV + h) * SEQ + s) * HD + col, (a + b_rot).to(tl.bfloat16)
-        )
-    else:
-        h = head_idx - HQ - HKV
-        src = QKV + row_base + q_width + k_width + h * HD
-        tl.store(V_OUT + ((b * HKV + h) * SEQ + s) * HD + col, tl.load(src + col))
+    cos = tl.load(COS + (b * SEQ + s) * HD + col).to(tl.float32)
+    sin = tl.load(SIN + (b * SEQ + s) * HD + col).to(tl.float32)
+
+    src_q = QKV + row_base + h * HD
+    x = tl.load(src_q + col).to(tl.float32)
+    rstd = libdevice.rsqrt(tl.sum(x * x, axis=0) / HD + EPS)
+    w = tl.load(QW + col).to(tl.float32)
+    xn = ((x * rstd).to(tl.bfloat16).to(tl.float32) * w).to(tl.bfloat16)
+    xp_raw = tl.load(src_q + partner).to(tl.float32)
+    wp = tl.load(QW + partner).to(tl.float32)
+    xp = ((xp_raw * rstd).to(tl.bfloat16).to(tl.float32) * wp).to(tl.bfloat16)
+    a = (xn.to(tl.float32) * cos).to(tl.bfloat16).to(tl.float32)
+    b_rot = (sign * xp.to(tl.float32) * sin).to(tl.bfloat16).to(tl.float32)
+    tl.store(Q_OUT + ((b * HQ + h) * SEQ + s) * HD + col, (a + b_rot).to(tl.bfloat16))
+
+    if h < HKV:
+        src_k = QKV + row_base + q_width + h * HD
+        kx = tl.load(src_k + col).to(tl.float32)
+        krstd = libdevice.rsqrt(tl.sum(kx * kx, axis=0) / HD + EPS)
+        kw = tl.load(KW + col).to(tl.float32)
+        kxn = ((kx * krstd).to(tl.bfloat16).to(tl.float32) * kw).to(tl.bfloat16)
+        kxp_raw = tl.load(src_k + partner).to(tl.float32)
+        kwp = tl.load(KW + partner).to(tl.float32)
+        kxp = ((kxp_raw * krstd).to(tl.bfloat16).to(tl.float32) * kwp).to(tl.bfloat16)
+        ka = (kxn.to(tl.float32) * cos).to(tl.bfloat16).to(tl.float32)
+        kb = (sign * kxp.to(tl.float32) * sin).to(tl.bfloat16).to(tl.float32)
+        kv_off = ((b * HKV + h) * SEQ + s) * HD + col
+        tl.store(K_OUT + kv_off, (ka + kb).to(tl.bfloat16))
+        src_v = QKV + row_base + q_width + k_width + h * HD
+        tl.store(V_OUT + kv_off, tl.load(src_v + col))
 
 
 def fused_qkv_qknorm_rope_bhsd(
@@ -196,7 +188,7 @@ def fused_qkv_qknorm_rope_bhsd(
     v_out = torch.empty(
         (bsz, num_kv_heads, seq_len, head_dim), dtype=qkv.dtype, device=qkv.device
     )
-    _qkv_qknorm_rope_bhsd_kernel[(bsz * seq_len, num_q_heads + 2 * num_kv_heads)](
+    _qkv_qknorm_rope_bhsd_kernel[(bsz * seq_len, num_q_heads)](
         qkv.contiguous(),
         q_weight,
         k_weight,
@@ -212,7 +204,7 @@ def fused_qkv_qknorm_rope_bhsd(
         head_dim,
         eps,
         head_dim // 2,
-        num_warps=4,
+        num_warps=1,
     )
     return q_out, k_out, v_out
 
@@ -229,31 +221,47 @@ def _vision_qkv_rope_bhsd_kernel(
     H: tl.constexpr,
     HD: tl.constexpr,
     HALF: tl.constexpr,
+    H_PAD: tl.constexpr,
+    HALF_PAD: tl.constexpr,
 ):
     token = tl.program_id(0)
-    head_part = tl.program_id(1)
     img = token // IMG_SEQ
     pos = token % IMG_SEQ
-    part = head_part // H
-    h = head_part % H
-    col = tl.arange(0, HD)
+    h = tl.arange(0, H_PAD)[:, None]
+    col = tl.arange(0, HALF_PAD)[None, :]
+    h_mask = h < H
+    c_mask = col < HALF
+    mask = h_mask & c_mask
     dim_all = H * HD
-    src = QKV + token * (3 * dim_all) + part * dim_all + h * HD
-    out_off = ((img * H + h) * IMG_SEQ + pos) * HD + col
-    if part == 2:
-        tl.store(V_OUT + out_off, tl.load(src + col))
-    else:
-        partner = tl.where(col < HALF, col + HALF, col - HALF)
-        sign = tl.where(col < HALF, -1.0, 1.0)
-        x = tl.load(src + col).to(tl.float32)
-        xp = tl.load(src + partner).to(tl.float32)
-        cos = tl.load(COS + token * HD + col).to(tl.float32)
-        sin = tl.load(SIN + token * HD + col).to(tl.float32)
-        y = x * cos + (sign * xp) * sin
-        if part == 0:
-            tl.store(Q_OUT + out_off, y.to(tl.bfloat16))
-        else:
-            tl.store(K_OUT + out_off, y.to(tl.bfloat16))
+
+    c0 = tl.load(COS + token * HD + col, mask=c_mask, other=0.0).to(tl.float32)
+    c1 = tl.load(COS + token * HD + HALF + col, mask=c_mask, other=0.0).to(tl.float32)
+    s0 = tl.load(SIN + token * HD + col, mask=c_mask, other=0.0).to(tl.float32)
+    s1 = tl.load(SIN + token * HD + HALF + col, mask=c_mask, other=0.0).to(tl.float32)
+
+    q_base = QKV + token * (3 * dim_all) + h * HD
+    out_base = ((img * H + h) * IMG_SEQ + pos) * HD
+
+    q0 = tl.load(q_base + col, mask=mask, other=0.0).to(tl.float32)
+    q1 = tl.load(q_base + HALF + col, mask=mask, other=0.0).to(tl.float32)
+    tl.store(Q_OUT + out_base + col, (q0 * c0 - q1 * s0).to(tl.bfloat16), mask=mask)
+    tl.store(
+        Q_OUT + out_base + HALF + col, (q1 * c1 + q0 * s1).to(tl.bfloat16), mask=mask
+    )
+
+    k_base = q_base + dim_all
+    k0 = tl.load(k_base + col, mask=mask, other=0.0).to(tl.float32)
+    k1 = tl.load(k_base + HALF + col, mask=mask, other=0.0).to(tl.float32)
+    tl.store(K_OUT + out_base + col, (k0 * c0 - k1 * s0).to(tl.bfloat16), mask=mask)
+    tl.store(
+        K_OUT + out_base + HALF + col, (k1 * c1 + k0 * s1).to(tl.bfloat16), mask=mask
+    )
+
+    v_base = q_base + 2 * dim_all
+    v0 = tl.load(v_base + col, mask=mask, other=0.0)
+    v1 = tl.load(v_base + HALF + col, mask=mask, other=0.0)
+    tl.store(V_OUT + out_base + col, v0, mask=mask)
+    tl.store(V_OUT + out_base + HALF + col, v1, mask=mask)
 
 
 def fused_vision_qkv_rope_bhsd(
@@ -271,7 +279,10 @@ def fused_vision_qkv_rope_bhsd(
     )
     k_out = torch.empty_like(q_out)
     v_out = torch.empty_like(q_out)
-    _vision_qkv_rope_bhsd_kernel[(total_tokens, 3 * num_heads)](
+    half = head_dim // 2
+    h_pad = triton.next_power_of_2(num_heads)
+    half_pad = triton.next_power_of_2(half)
+    _vision_qkv_rope_bhsd_kernel[(total_tokens,)](
         qkv.contiguous(),
         cos.contiguous(),
         sin.contiguous(),
@@ -281,8 +292,10 @@ def fused_vision_qkv_rope_bhsd(
         img_seq,
         num_heads,
         head_dim,
-        head_dim // 2,
-        num_warps=2,
+        half,
+        h_pad,
+        half_pad,
+        num_warps=4,
     )
     return q_out, k_out, v_out
 

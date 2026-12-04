@@ -95,6 +95,24 @@ def _call_linear(linear, x):
     return linear(x)
 
 
+def _with_leading_shape(packed, shape: tuple[int, ...]):
+    if hasattr(packed, "with_leading_shape"):
+        return packed.with_leading_shape(shape)
+    from dataclasses import replace
+
+    return replace(packed, shape=tuple(shape))
+
+
+def _prepare_raw_activation(x: torch.Tensor, quant_spec):
+    if isinstance(quant_spec, str):
+        from robotics_kernels.blackwell.prequant import prepare_fp_activation
+
+        return prepare_fp_activation(x, quant_spec)
+    from robotics_kernels.ampere_ada.integer import prepare_activation
+
+    return prepare_activation(x, quant_spec)
+
+
 def _apply_rope_ref(q, k, cos, sin):
     half = q.shape[-1] // 2
     q_rot = torch.cat((-q[..., half:], q[..., :half]), dim=-1)
@@ -165,12 +183,35 @@ def optimize_pir2(model, config: OptimizationConfig):
     for i, blk in enumerate(model.visual.blocks):
         vis_linears.append(
             (
-                _maybe_q(blk.attn.qkv, quant_vision, "vision", f"vis.{i}.qkv"),
-                _maybe_q(blk.attn.proj, quant_vision, "vision", f"vis.{i}.proj"),
-                _maybe_q(blk.mlp.linear_fc1, quant_vision, "vision", f"vis.{i}.fc1"),
-                _maybe_q(blk.mlp.linear_fc2, quant_vision, "vision", f"vis.{i}.fc2"),
+                _maybe_q(blk.attn.qkv, quant_vision, "attn_qkv", f"vis.{i}.qkv"),
+                _maybe_q(blk.attn.proj, quant_vision, "attn_o", f"vis.{i}.proj"),
+                _maybe_q(
+                    blk.mlp.linear_fc1, quant_vision, "mlp_gate_up", f"vis.{i}.fc1"
+                ),
+                _maybe_q(blk.mlp.linear_fc2, quant_vision, "mlp_down", f"vis.{i}.fc2"),
             )
         )
+
+    vis_merger_linears = (
+        _maybe_q(
+            model.visual.merger.linear_fc1,
+            quant_vision,
+            "mlp_gate_up",
+            "vis.merger.fc1",
+        ),
+        _maybe_q(
+            model.visual.merger.linear_fc2, quant_vision, "mlp_down", "vis.merger.fc2"
+        ),
+    )
+    ds_merger_linears = [
+        (
+            _maybe_q(
+                m.linear_fc1, quant_vision, "mlp_gate_up", f"vis.ds_merger.{k}.fc1"
+            ),
+            _maybe_q(m.linear_fc2, quant_vision, "mlp_down", f"vis.ds_merger.{k}.fc2"),
+        )
+        for k, m in enumerate(model.visual.deepstack_merger_list)
+    ]
 
     text_linears = []
     for j, layer in enumerate(model.language_model.layers):
@@ -180,27 +221,27 @@ def optimize_pir2(model, config: OptimizationConfig):
             qkv_mod = _maybe_q(
                 _pack_linear_module((attn.q_proj, attn.k_proj, attn.v_proj)),
                 quant_text,
-                "text",
+                "attn_qkv",
                 f"lang.{j}.qkv",
             )
             gu_mod = _maybe_q(
                 _pack_linear_module((mlp.gate_proj, mlp.up_proj)),
                 quant_text,
-                "text",
+                "mlp_gate_up",
                 f"lang.{j}.gate_up",
             )
         else:
             qkv_mod = (
-                _maybe_q(attn.q_proj, quant_text, "text", f"lang.{j}.q"),
-                _maybe_q(attn.k_proj, quant_text, "text", f"lang.{j}.k"),
-                _maybe_q(attn.v_proj, quant_text, "text", f"lang.{j}.v"),
+                _maybe_q(attn.q_proj, quant_text, "attn_qkv", f"lang.{j}.q"),
+                _maybe_q(attn.k_proj, quant_text, "attn_qkv", f"lang.{j}.k"),
+                _maybe_q(attn.v_proj, quant_text, "attn_qkv", f"lang.{j}.v"),
             )
             gu_mod = (
-                _maybe_q(mlp.gate_proj, quant_text, "text", f"lang.{j}.gate"),
-                _maybe_q(mlp.up_proj, quant_text, "text", f"lang.{j}.up"),
+                _maybe_q(mlp.gate_proj, quant_text, "mlp_gate_up", f"lang.{j}.gate"),
+                _maybe_q(mlp.up_proj, quant_text, "mlp_gate_up", f"lang.{j}.up"),
             )
-        o_mod = _maybe_q(attn.o_proj, quant_text, "text", f"lang.{j}.o")
-        down_mod = _maybe_q(mlp.down_proj, quant_text, "text", f"lang.{j}.down")
+        o_mod = _maybe_q(attn.o_proj, quant_text, "attn_o", f"lang.{j}.o")
+        down_mod = _maybe_q(mlp.down_proj, quant_text, "mlp_down", f"lang.{j}.down")
         text_linears.append((qkv_mod, o_mod, gu_mod, down_mod))
 
     vlsa_linears = []
@@ -209,40 +250,40 @@ def optimize_pir2(model, config: OptimizationConfig):
             _maybe_q(
                 _pack_linear_module((blk.to_q, blk.to_k, blk.to_v)),
                 quant_dit,
-                "dit",
+                "dit_qkv",
                 f"vlsa.{i}.qkv",
             )
             if use_proj
             else (
-                _maybe_q(blk.to_q, quant_dit, "dit", f"vlsa.{i}.q"),
-                _maybe_q(blk.to_k, quant_dit, "dit", f"vlsa.{i}.k"),
-                _maybe_q(blk.to_v, quant_dit, "dit", f"vlsa.{i}.v"),
+                _maybe_q(blk.to_q, quant_dit, "dit_qkv", f"vlsa.{i}.q"),
+                _maybe_q(blk.to_k, quant_dit, "dit_qkv", f"vlsa.{i}.k"),
+                _maybe_q(blk.to_v, quant_dit, "dit_qkv", f"vlsa.{i}.v"),
             )
         )
         vlsa_linears.append(
             (
                 qkv_mod,
-                _maybe_q(blk.to_out, quant_dit, "dit", f"vlsa.{i}.out"),
-                _maybe_q(blk.ff_in, quant_dit, "dit", f"vlsa.{i}.ff_in"),
-                _maybe_q(blk.ff_out, quant_dit, "dit", f"vlsa.{i}.ff_out"),
+                _maybe_q(blk.to_out, quant_dit, "dit_o", f"vlsa.{i}.out"),
+                _maybe_q(blk.ff_in, quant_dit, "dit_fc1", f"vlsa.{i}.ff_in"),
+                _maybe_q(blk.ff_out, quant_dit, "dit_fc2", f"vlsa.{i}.ff_out"),
             )
         )
 
     dit_linears = []
     for idx, blk in enumerate(model.dit.transformer_blocks):
         if blk.is_cross:
-            q_mod = _maybe_q(blk.to_q, quant_dit, "dit", f"dit.{idx}.q")
+            q_mod = _maybe_q(blk.to_q, quant_dit, "dit_qkv", f"dit.{idx}.q")
             kv_mod = (
                 _maybe_q(
                     _pack_linear_module((blk.to_k, blk.to_v)),
                     quant_dit,
-                    "dit",
+                    "dit_qkv",
                     f"dit.{idx}.kv",
                 )
                 if use_proj
                 else (
-                    _maybe_q(blk.to_k, quant_dit, "dit", f"dit.{idx}.k"),
-                    _maybe_q(blk.to_v, quant_dit, "dit", f"dit.{idx}.v"),
+                    _maybe_q(blk.to_k, quant_dit, "dit_qkv", f"dit.{idx}.k"),
+                    _maybe_q(blk.to_v, quant_dit, "dit_qkv", f"dit.{idx}.v"),
                 )
             )
             qkv_pair = (q_mod, kv_mod)
@@ -251,24 +292,28 @@ def optimize_pir2(model, config: OptimizationConfig):
                 _maybe_q(
                     _pack_linear_module((blk.to_q, blk.to_k, blk.to_v)),
                     quant_dit,
-                    "dit",
+                    "dit_qkv",
                     f"dit.{idx}.qkv",
                 )
                 if use_proj
                 else (
-                    _maybe_q(blk.to_q, quant_dit, "dit", f"dit.{idx}.q"),
-                    _maybe_q(blk.to_k, quant_dit, "dit", f"dit.{idx}.k"),
-                    _maybe_q(blk.to_v, quant_dit, "dit", f"dit.{idx}.v"),
+                    _maybe_q(blk.to_q, quant_dit, "dit_qkv", f"dit.{idx}.q"),
+                    _maybe_q(blk.to_k, quant_dit, "dit_qkv", f"dit.{idx}.k"),
+                    _maybe_q(blk.to_v, quant_dit, "dit_qkv", f"dit.{idx}.v"),
                 )
             )
         dit_linears.append(
             (
                 qkv_pair,
-                _maybe_q(blk.to_out, quant_dit, "dit", f"dit.{idx}.out"),
-                _maybe_q(blk.ff_in, quant_dit, "dit", f"dit.{idx}.ff_in"),
-                _maybe_q(blk.ff_out, quant_dit, "dit", f"dit.{idx}.ff_out"),
+                _maybe_q(blk.to_out, quant_dit, "dit_o", f"dit.{idx}.out"),
+                _maybe_q(blk.ff_in, quant_dit, "dit_fc1", f"dit.{idx}.ff_in"),
+                _maybe_q(blk.ff_out, quant_dit, "dit_fc2", f"dit.{idx}.ff_out"),
+                _maybe_q(blk.norm1_linear, quant_dit, "dit_fc1", f"dit.{idx}.adaln"),
             )
         )
+    dit_proj_out_1 = _maybe_q(
+        model.dit.proj_out_1, quant_dit, "dit_fc1", "dit.proj_out_1"
+    )
 
     # 2. Caches (all scoped to context lifetime)
     meta_cache: OrderedDict = OrderedDict()
@@ -287,9 +332,13 @@ def optimize_pir2(model, config: OptimizationConfig):
         "tactic": config.tactic if config.precision in ("int8", "int4") else None,
         "triton_active": triton_kernels is not None,
         "quantized_counts": {
-            "vision": len(vis_linears) * 4 if quant_vision else 0,
+            "vision": (len(vis_linears) * 4 + (1 + len(ds_merger_linears)) * 2)
+            if quant_vision
+            else 0,
             "text": len(text_linears) * 4 if quant_text else 0,
-            "dit": (len(vlsa_linears) * 4 + len(dit_linears) * 4) if quant_dit else 0,
+            "dit": (len(vlsa_linears) * 4 + len(dit_linears) * 5 + 1)
+            if quant_dit
+            else 0,
         },
         "derived_hits": 0,
         "derived_misses": 0,
@@ -407,6 +456,28 @@ def optimize_pir2(model, config: OptimizationConfig):
                 meta_cache.popitem(last=False)
         return key, meta
 
+    def _run_merger(merger, fc1_m, fc2_m, x, do_ln_q, do_act_q):
+        if merger.use_postshuffle_norm:
+            x_view = x.view(-1, merger.hidden_size)
+            if do_ln_q:
+                h = _call_linear(
+                    fc1_m,
+                    pq.prepare_layernorm_quant(
+                        x_view,
+                        merger.norm.weight,
+                        merger.norm.bias,
+                        quant_spec,
+                        eps=merger.norm.eps,
+                    ),
+                )
+            else:
+                h = fc1_m(merger.norm(x_view))
+        else:
+            h = fc1_m(merger.norm(x).view(-1, merger.hidden_size))
+        if do_act_q and hasattr(fc2_m, "forward_gelu"):
+            return fc2_m.forward_gelu(h, approximate="none")
+        return fc2_m(F.gelu(h))
+
     def _run_vision_body(pixel_values, meta):
         vis = model.visual
         cfg = model.cfg
@@ -419,13 +490,25 @@ def optimize_pir2(model, config: OptimizationConfig):
         deepstack = []
         n_vb = len(vis.blocks)
         use_tk = triton_kernels is not None
+        do_vis_q = quant_vision and pq is not None and is_cuda_bf16
+        do_ln_q = do_vis_q and use_rmsnorm_q
+        do_act_q = do_vis_q and use_act_q
 
-        h_norm = vis.blocks[0].norm1(x)
+        if do_ln_q:
+            h_norm = pq.prepare_layernorm_quant(
+                x,
+                vis.blocks[0].norm1.weight,
+                vis.blocks[0].norm1.bias,
+                quant_spec,
+                eps=vis.blocks[0].norm1.eps,
+            )
+        else:
+            h_norm = vis.blocks[0].norm1(x)
         for i, (blk, (qkv_m, proj_m, fc1_m, fc2_m)) in enumerate(
             zip(vis.blocks, vis_linears)
         ):
             attn = blk.attn
-            qkv = qkv_m(h_norm)
+            qkv = _call_linear(qkv_m, h_norm)
             if use_tk and use_rope:
                 q, k, v = triton_kernels.fused_vision_qkv_rope_bhsd(
                     qkv, v_cos, v_sin, attn.num_heads, attn.head_dim, num_cams
@@ -456,23 +539,78 @@ def optimize_pir2(model, config: OptimizationConfig):
                     num_cams, seq // num_cams, attn.num_heads, attn.head_dim
                 ).transpose(1, 2)
             ao = F.scaled_dot_product_attention(q, k, v, is_causal=False)
-            attn_proj = proj_m(ao.transpose(1, 2).reshape(seq, -1))
-            if use_tk and use_proj:
+            if do_vis_q:
+                attn_proj = proj_m.forward_packed(
+                    _with_leading_shape(pq.prepare_bhsd_quant(ao, quant_spec), (seq,))
+                )
+            else:
+                attn_proj = proj_m(ao.transpose(1, 2).reshape(seq, -1))
+            if do_ln_q:
+                x = x + attn_proj
+                h2 = pq.prepare_layernorm_quant(
+                    x,
+                    blk.norm2.weight,
+                    blk.norm2.bias,
+                    quant_spec,
+                    eps=blk.norm2.eps,
+                )
+                fc1_out = _call_linear(fc1_m, h2)
+                if do_act_q and hasattr(fc2_m, "forward_gelu"):
+                    mlp_out = fc2_m.forward_gelu(fc1_out, approximate="tanh")
+                elif use_tk:
+                    mlp_out = fc2_m(triton_kernels.fused_gelu_tanh(fc1_out))
+                else:
+                    mlp_out = fc2_m(F.gelu(fc1_out, approximate="tanh"))
+            elif use_tk and use_proj:
                 x, h2 = triton_kernels.fused_residual_layernorm(
                     attn_proj, x, blk.norm2.eps, blk.norm2.weight, blk.norm2.bias
                 )
-                mlp_out = fc2_m(triton_kernels.fused_gelu_tanh(fc1_m(h2)))
+                fc1_out = fc1_m(h2)
+                if do_act_q and hasattr(fc2_m, "forward_gelu"):
+                    mlp_out = fc2_m.forward_gelu(fc1_out, approximate="tanh")
+                else:
+                    mlp_out = fc2_m(triton_kernels.fused_gelu_tanh(fc1_out))
             else:
                 x = x + attn_proj
                 mlp_out = fc2_m(F.gelu(fc1_m(blk.norm2(x)), approximate="tanh"))
             if i in ds_set:
                 x = x + mlp_out
-                deepstack.append(vis.deepstack_merger_list[ds_map[i]](x))
+                ds_idx = ds_map[i]
+                ds_fc1, ds_fc2 = ds_merger_linears[ds_idx]
+                deepstack.append(
+                    _run_merger(
+                        vis.deepstack_merger_list[ds_idx],
+                        ds_fc1,
+                        ds_fc2,
+                        x,
+                        do_ln_q,
+                        do_act_q,
+                    )
+                )
                 if i + 1 < n_vb:
-                    h_norm = vis.blocks[i + 1].norm1(x)
+                    nb = vis.blocks[i + 1]
+                    if do_ln_q:
+                        h_norm = pq.prepare_layernorm_quant(
+                            x,
+                            nb.norm1.weight,
+                            nb.norm1.bias,
+                            quant_spec,
+                            eps=nb.norm1.eps,
+                        )
+                    else:
+                        h_norm = nb.norm1(x)
             elif i + 1 < n_vb:
                 nb = vis.blocks[i + 1]
-                if use_tk and use_proj:
+                if do_ln_q:
+                    x = x + mlp_out
+                    h_norm = pq.prepare_layernorm_quant(
+                        x,
+                        nb.norm1.weight,
+                        nb.norm1.bias,
+                        quant_spec,
+                        eps=nb.norm1.eps,
+                    )
+                elif use_tk and use_proj:
                     x, h_norm = triton_kernels.fused_residual_layernorm(
                         mlp_out, x, nb.norm1.eps, nb.norm1.weight, nb.norm1.bias
                     )
@@ -481,7 +619,10 @@ def optimize_pir2(model, config: OptimizationConfig):
                     h_norm = nb.norm1(x)
             else:
                 x = x + mlp_out
-        return vis.merger(x), tuple(deepstack)
+        m_fc1, m_fc2 = vis_merger_linears
+        return _run_merger(vis.merger, m_fc1, m_fc2, x, do_ln_q, do_act_q), tuple(
+            deepstack
+        )
 
     def _run_lang_body(image_embeds, deepstack, meta):
         lang = model.language_model
@@ -558,7 +699,12 @@ def optimize_pir2(model, config: OptimizationConfig):
                     is_causal=True,
                     enable_gqa=(attn.num_heads != attn.num_kv_heads),
                 )
-                attn_proj = o_m(ao.transpose(1, 2).reshape(bsz, seq, -1))
+                if quant_text and pq is not None and is_cuda_bf16:
+                    attn_proj = o_m.forward_packed(
+                        pq.prepare_bhsd_quant(ao, quant_spec)
+                    )
+                else:
+                    attn_proj = o_m(ao.transpose(1, 2).reshape(bsz, seq, -1))
             else:
                 q_m, k_m, v_m = qkv_m
                 q = attn.q_norm(
@@ -580,7 +726,12 @@ def optimize_pir2(model, config: OptimizationConfig):
                     is_causal=True,
                     enable_gqa=(attn.num_heads != attn.num_kv_heads),
                 )
-                attn_proj = o_m(ao.transpose(1, 2).reshape(bsz, seq, -1))
+                if quant_text and pq is not None and is_cuda_bf16:
+                    attn_proj = o_m.forward_packed(
+                        pq.prepare_bhsd_quant(ao, quant_spec)
+                    )
+                else:
+                    attn_proj = o_m(ao.transpose(1, 2).reshape(bsz, seq, -1))
 
             if do_rms_q and use_proj:
                 h, mlp_in = pq.prepare_residual_rmsnorm_quant(
@@ -668,16 +819,28 @@ def optimize_pir2(model, config: OptimizationConfig):
 
     def _run_derived_vl(vl_raw, image_mask):
         use_tk = triton_kernels is not None
+        do_dit_q = quant_dit and pq is not None and is_cuda_bf16
+        do_ln_q = do_dit_q and use_rmsnorm_q
+        do_act_q = do_dit_q and use_act_q
         x = model.vlln(vl_raw)
         bsz, seq, dim = x.shape
         blocks = model.vl_self_attention
         if len(blocks) > 0:
-            h_norm = blocks[0].norm1(x)
+            if do_ln_q and blocks[0].norm1.weight is not None:
+                h_norm = pq.prepare_layernorm_quant(
+                    x,
+                    blocks[0].norm1.weight,
+                    blocks[0].norm1.bias,
+                    quant_spec,
+                    eps=blocks[0].norm1.eps,
+                )
+            else:
+                h_norm = blocks[0].norm1(x)
             for i, (blk, (qkv_m, out_m, ff_in_m, ff_out_m)) in enumerate(
                 zip(blocks, vlsa_linears)
             ):
                 if use_proj:
-                    qkv = qkv_m(h_norm)
+                    qkv = _call_linear(qkv_m, h_norm)
                     if use_tk:
                         q, k, v = triton_kernels.fused_qkv_split_bhsd_any(
                             qkv, blk.heads, blk.head_dim
@@ -706,18 +869,52 @@ def optimize_pir2(model, config: OptimizationConfig):
                         .transpose(1, 2)
                     )
                 y = F.scaled_dot_product_attention(q, k, v, is_causal=False)
-                attn_out = out_m(y.transpose(1, 2).reshape(bsz, seq, dim))
-                if use_tk and use_proj:
+                if do_dit_q:
+                    attn_out = out_m.forward_packed(
+                        pq.prepare_bhsd_quant(y, quant_spec)
+                    )
+                else:
+                    attn_out = out_m(y.transpose(1, 2).reshape(bsz, seq, dim))
+                if do_ln_q and blk.norm3.weight is not None:
+                    x = x + attn_out
+                    h3 = pq.prepare_layernorm_quant(
+                        x,
+                        blk.norm3.weight,
+                        blk.norm3.bias,
+                        quant_spec,
+                        eps=blk.norm3.eps,
+                    )
+                    ff_in_out = _call_linear(ff_in_m, h3)
+                    if do_act_q and hasattr(ff_out_m, "forward_gelu"):
+                        ff_out = ff_out_m.forward_gelu(ff_in_out, approximate="tanh")
+                    elif use_tk:
+                        ff_out = ff_out_m(triton_kernels.fused_gelu_tanh(ff_in_out))
+                    else:
+                        ff_out = ff_out_m(F.gelu(ff_in_out, approximate="tanh"))
+                elif use_tk and use_proj:
                     x, h3 = triton_kernels.fused_residual_layernorm(
                         attn_out, x, blk.norm3.eps, blk.norm3.weight, blk.norm3.bias
                     )
-                    ff_out = ff_out_m(triton_kernels.fused_gelu_tanh(ff_in_m(h3)))
+                    ff_in_out = ff_in_m(h3)
+                    if do_act_q and hasattr(ff_out_m, "forward_gelu"):
+                        ff_out = ff_out_m.forward_gelu(ff_in_out, approximate="tanh")
+                    else:
+                        ff_out = ff_out_m(triton_kernels.fused_gelu_tanh(ff_in_out))
                 else:
                     x = x + attn_out
                     ff_out = ff_out_m(F.gelu(ff_in_m(blk.norm3(x)), approximate="tanh"))
                 if i + 1 < len(blocks):
                     nb = blocks[i + 1]
-                    if use_tk and use_proj:
+                    if do_ln_q and nb.norm1.weight is not None:
+                        x = x + ff_out
+                        h_norm = pq.prepare_layernorm_quant(
+                            x,
+                            nb.norm1.weight,
+                            nb.norm1.bias,
+                            quant_spec,
+                            eps=nb.norm1.eps,
+                        )
+                    elif use_tk and use_proj:
                         x, h_norm = triton_kernels.fused_residual_layernorm(
                             ff_out, x, nb.norm1.eps, nb.norm1.weight, nb.norm1.bias
                         )
@@ -741,15 +938,16 @@ def optimize_pir2(model, config: OptimizationConfig):
             .expand(bsz, heads_dit, 1, seq)
             .contiguous()
         )
+        vl_kv_in = _prepare_raw_activation(vl_proc, quant_spec) if do_dit_q else vl_proc
         ks, vs = [], []
-        for idx, (blk, (qkv_pair, _out, _fin, _fout)) in enumerate(
+        for idx, (blk, (qkv_pair, _out, _fin, _fout, _adaln)) in enumerate(
             zip(model.dit.transformer_blocks, dit_linears)
         ):
             if not blk.is_cross:
                 continue
             _q_m, kv_m = qkv_pair
             if use_proj:
-                kv = kv_m(vl_proc)
+                kv = _call_linear(kv_m, vl_kv_in)
                 if use_tk:
                     k, v = triton_kernels.fused_kv_split_bhsd_any(
                         kv, blk.heads, blk.head_dim
@@ -762,8 +960,16 @@ def optimize_pir2(model, config: OptimizationConfig):
                     )
             else:
                 k_m, v_m = kv_m
-                k = k_m(vl_proc).view(bsz, seq, blk.heads, blk.head_dim).transpose(1, 2)
-                v = v_m(vl_proc).view(bsz, seq, blk.heads, blk.head_dim).transpose(1, 2)
+                k = (
+                    _call_linear(k_m, vl_kv_in)
+                    .view(bsz, seq, blk.heads, blk.head_dim)
+                    .transpose(1, 2)
+                )
+                v = (
+                    _call_linear(v_m, vl_kv_in)
+                    .view(bsz, seq, blk.heads, blk.head_dim)
+                    .transpose(1, 2)
+                )
             ks.append(k)
             vs.append(v)
         return vl_proc, im_mask, nm_mask, tuple(ks), tuple(vs)
@@ -817,14 +1023,20 @@ def optimize_pir2(model, config: OptimizationConfig):
 
         dit = model.dit
         activated = F.silu(dit.timestep_encoder(dit_t))
+        do_dit_q = quant_dit and pq is not None and is_cuda_bf16
+        do_ln_q = do_dit_q and use_rmsnorm_q and isinstance(quant_spec, str)
+        do_act_q = do_dit_q and use_act_q
+        act_in = (
+            _prepare_raw_activation(activated, quant_spec) if do_dit_q else activated
+        )
         x = sa_embs.contiguous()
         t_total = x.shape[1]
         dim = x.shape[2]
         cross_pos = 0
-        for idx, (blk, (qkv_pair, out_m, ff_in_m, ff_out_m)) in enumerate(
+        for idx, (blk, (qkv_pair, out_m, ff_in_m, ff_out_m, adaln_m)) in enumerate(
             zip(dit.transformer_blocks, dit_linears)
         ):
-            scale, shift = blk.norm1_linear(activated).chunk(2, dim=-1)
+            scale, shift = _call_linear(adaln_m, act_in).chunk(2, dim=-1)
             if do_mod_q and use_proj and scale.shape[1] == 1:
                 if isinstance(quant_spec, str):
                     from robotics_kernels.blackwell.prequant import (
@@ -888,18 +1100,37 @@ def optimize_pir2(model, config: OptimizationConfig):
                         .transpose(1, 2)
                     )
                 y = F.scaled_dot_product_attention(q, k, v, is_causal=False)
-            attn_out = out_m(y.transpose(1, 2).reshape(bsz, t_total, dim))
-            if use_tk and use_proj:
+            if do_dit_q:
+                attn_out = out_m.forward_packed(pq.prepare_bhsd_quant(y, quant_spec))
+            else:
+                attn_out = out_m(y.transpose(1, 2).reshape(bsz, t_total, dim))
+            if do_ln_q:
+                x = x + attn_out
+                h3 = pq.prepare_layernorm_quant(
+                    x, None, None, quant_spec, eps=blk.norm3.eps
+                )
+                ff_in_out = _call_linear(ff_in_m, h3)
+                if do_act_q and hasattr(ff_out_m, "forward_gelu"):
+                    ff_out = ff_out_m.forward_gelu(ff_in_out, approximate="tanh")
+                elif use_tk:
+                    ff_out = ff_out_m(triton_kernels.fused_gelu_tanh(ff_in_out))
+                else:
+                    ff_out = ff_out_m(F.gelu(ff_in_out, approximate="tanh"))
+            elif use_tk and use_proj:
                 x, h3 = triton_kernels.fused_residual_layernorm(
                     attn_out, x, blk.norm3.eps
                 )
-                ff_out = ff_out_m(triton_kernels.fused_gelu_tanh(ff_in_m(h3)))
+                ff_in_out = ff_in_m(h3)
+                if do_act_q and hasattr(ff_out_m, "forward_gelu"):
+                    ff_out = ff_out_m.forward_gelu(ff_in_out, approximate="tanh")
+                else:
+                    ff_out = ff_out_m(triton_kernels.fused_gelu_tanh(ff_in_out))
             else:
                 x = x + attn_out
                 ff_out = ff_out_m(F.gelu(ff_in_m(blk.norm3(x)), approximate="tanh"))
             x = x + ff_out
 
-        shift_out, scale_out = dit.proj_out_1(activated).chunk(2, dim=-1)
+        shift_out, scale_out = _call_linear(dit_proj_out_1, act_in).chunk(2, dim=-1)
         if use_tk and use_mod:
             x = triton_kernels.fused_layernorm_modulation(
                 x, scale_out, shift_out, dit.norm_out.eps

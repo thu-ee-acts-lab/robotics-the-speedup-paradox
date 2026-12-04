@@ -65,17 +65,41 @@ PYTHONPATH=src python benchmarks/inference/bench_synthetic.py \
 PYTHONPATH=src python benchmarks/inference/bench_synthetic.py \
   --model pir2_dit_hit --protocols original lossless lossy --precisions fp8 fp4 \
   --warmup 3 --repeats 10 --profile --output-dir runs/hw-bench/thor-pir2-dit-hit
+
+# 单遍 MXFP8 消融（需先完成 --backend core 构建）
+ROBOTICS_FP8_PREFILL_MXFP8_ROLES=all PYTHONPATH=src python benchmarks/inference/bench_synthetic.py \
+  --model pir2 --protocols lossy --precisions fp8 \
+  --warmup 3 --repeats 10 --profile --output-dir runs/hw-bench/thor-pir2-mxfp8
 ```
 
 ---
 
-## 四、RTX 6000 Ada 实测摘要（空闲 GPU 0，2026-12-04）
+## 四、双卡实测摘要（空闲 GPU 0，2026-12-04，同提交口径）
+
+### 4.1 RTX 6000 Ada（`SM8.9`, 142 SMs, `INT8 / INT4 t2`）
 
 - **`pir2`（1-VLM + 1-DiT）**：
-  - `original-bf16`：**`56.37 ms`**（Vision `17.49` + Lang `18.34` + DiT `20.54`）
-  - `lossless-bf16`：**`18.98 ms`**（**`2.970×` `vsOrig`**；Vision `7.58` + Lang `5.60` + DiT `5.57`；Core `85.5%`，`Other = 0.02 ms`）
-  - `lossy-int4-vlm`：**`13.11 ms`**（**`4.300×` `vsOrig` / `1.448×` `vsLL`**；Vision `5.04` + Lang `2.54` + DiT `5.40`）
-  - `lossy-int4-all`：**`13.09 ms`**（**`4.307×` `vsOrig` / `1.450×` `vsLL`**）
+  - `original-bf16`：**`54.47 ms`**（Vision `16.66` + Lang `17.45` + DiT `20.07`）
+  - `lossless-bf16`：**`18.39 ms`**（**`2.964×` `vsOrig`**；Vision `7.01` + Lang `5.55` + DiT `5.57`；Core `88.4%`，`Other = 0.02 ms`）
+  - `lossy-int8-vlm`：`14.47 ms`（`3.766× / 1.271× vsLL`）｜`lossy-int8-all`：`15.44 ms`（`3.534× / 1.192× vsLL`）
+  - `lossy-int4-vlm`：`12.29 ms`（`4.444× / 1.499× vsLL`）｜**`lossy-int4-all`：`11.38 ms`（`4.798× vsOrig / 1.619× vsLL`，87.9 Hz，残余 BF16 仅 `0.11 ms`）**
 - **`pir2_dit_hit`（缓存 VLM 下的单步流式 DiT 控制拍）**：
-  - `original-bf16`：`21.25 ms` → `lossless-bf16`：**`5.44 ms`（`3.908×`）** → `lossy-int8-dit`：`6.76 ms`（`0.805×` `vsLL`，142-SM Ada 上 `M=41` 小矩阵 INT8 量化开销大于 GEMM 收益）→ `lossy-int4-dit`：**`5.24 ms`（`4.056×` `vsOrig` / `1.038×` `vsLL`**）。
-- **结论**：在 142-SM RTX 6000 Ada 上，πR² 的最佳实践是 **VLM 用 INT4（`1.45× vsLL`）+ 流式 DiT 保持无损 BF16 或 INT4**；在 20-SM 带宽受限的 **Jetson AGX Thor** 上，DiT（`M=41`）与 VLM 均有望从 `FP8 / NVFP4` 权重压缩获得显著 `vsLossless` 收益，待 Thor 实机运行上述命令后补入 [`docs/cross-device-inference-benchmarks.md`](./cross-device-inference-benchmarks.md)。
+  - `original-bf16`：`14.07 ms` → `lossless-bf16`：**`5.69 ms`（`2.481×`）** → `lossy-int8-dit`：`6.61 ms`（`0.861× vsLL`，142-SM Ada 上 `M=41` 小矩阵 INT8 量化开销大于 GEMM 收益）→ **`lossy-int4-dit`：`5.03 ms`（`2.811× vsOrig / 1.133× vsLL`，199 Hz）**。
+
+### 4.2 Jetson AGX Thor（`SM11.0`, 20 SMs, `MAXN 1575 MHz`, `FP8 / MXFP8 / NVFP4`, torch 2.10+cu130）
+
+- **无损 BF16 数值校验**：`cos = 0.9999974`、`max_abs = 0.015625`（与原版 BF16 严格一致）。
+- **`pir2`（1-VLM + 1-DiT）**：
+  - `original-bf16`：**`37.69 ms`**（Vision `11.50` + Lang `11.96` + DiT `14.16`）
+  - `lossless-bf16`：**`26.80 ms`**（**`1.407×` `vsOrig`**；Vision `7.78` + Lang `8.47` + DiT `10.41`；Core `87.9%`，`Other = 0.03 ms`）
+  - `lossy-fp8-all`（e4m3）：`19.86 ms`（`1.899× / 1.350× vsLL`）→ **`+mxfp8`：`19.17 ms`（`1.966× vsOrig / 1.398× vsLL`，残余 BF16 `0.18 ms`）**
+  - **`lossy-fp4-all`（NVFP4 W4A4）**：**`14.27 ms`（`2.643× vsOrig / 1.879× vsLL`，70.1 Hz；Vision `5.58` + Lang `3.86` + DiT `4.73`，`Other = 0.02 ms`）**
+- **`pir2_dit_hit`（缓存 VLM 下的单步流式 DiT 控制拍）**：
+  - `original-bf16`：`14.32 ms` → `lossless-bf16`：**`10.37 ms`（`1.381×`，Core `93.0%`，`Other = 0.01 ms`）**
+  - `lossy-fp8-dit`：e4m3 `7.34 ms`（`1.952× / 1.414× vsLL`）｜`+mxfp8` `7.24 ms`（`1.978× / 1.432× vsLL`）
+  - **`lossy-fp4-dit`（NVFP4 W4A4）**：**`4.76 ms`（`3.014× vsOrig / 2.183× vsLL`，210 Hz；DiT GEMM 由 `9.15 → 3.14 ms`，Quant 仅 `0.34 ms`，在边缘端反超 142-SM Ada 的 `5.03 ms`）**。
+
+### 4.3 结论与验证边界
+
+- **跨设备结论**：142-SM Ada 上 `lossless` CUDA Graph 与算子融合收益极大（`2.96×`），`INT4` 进一步压至 `11.38 ms / 5.03 ms`；20-SM 带宽受限的 Jetson AGX Thor 上，权重 2×/4× 压缩与单遍硬件量化（`MXFP8 / NVFP4`）直接转化为 `1.40×–2.18×` 的 `vsLossless` 增量，使完整拍达 `70.1 Hz`、DiT 缓存命中拍达 `210 Hz`。完整跨模型汇总见 [`docs/cross-device-inference-benchmarks.md`](./cross-device-inference-benchmarks.md)。
+- **验证边界**：以上均为 `weights=random_init_timing_only` 合成基准时延与算子归因；有损量化（`INT8/INT4/FP8/MXFP8/NVFP4`）的真实权重动作误差与 LIBERO 闭环成功率须在真实检查点环境下另行验收。
