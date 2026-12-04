@@ -27,7 +27,21 @@ SWAP_AB_ENV = "ROBOTICS_FP8_SWAP_AB"
 PREFILL_SCALE_REFRESH_INTERVAL_ENV = "ROBOTICS_FP8_PREFILL_SCALE_REFRESH_INTERVAL"
 PREFILL_MXFP8_ROLES_ENV = "ROBOTICS_FP8_PREFILL_MXFP8_ROLES"
 PREFILL_MXFP8_ENABLED_ENV = "ROBOTICS_FP8_PREFILL_MXFP8_ENABLED"
-SUPPORTED_PREFILL_MXFP8_ROLES = {"attn_qkv", "attn_o"}
+SUPPORTED_PREFILL_MXFP8_ROLES = {
+    "attn_qkv",
+    "attn_o",
+    "mlp_gate_up",
+    "mlp_down",
+    "dit_qkv",
+    "dit_o",
+    "dit_fc1",
+    "dit_fc2",
+    "vision_qkv",
+    "vision_o",
+    "vision_fc1",
+    "vision_fc2",
+    "linear",
+}
 PERIODIC_PREFILL_SCALE_ROLES = {
     "attn_q",
     "attn_k",
@@ -522,9 +536,17 @@ class Fp8CutlassLinear(nn.Module):
             self.register_buffer("bias", bias.detach().to(torch.bfloat16).contiguous())
         self.in_features = int(in_features)
         self.out_features = int(out_features)
+        self.padded_in_features = int(packed_weight.shape[1])
+        self.padded_out_features = int(packed_weight.shape[0])
+        self.precision = "fp8"
         self.fp8_role = role
         self.fp8_target_name = target_name
         self.fp8_backend = "cutlass_e4m3"
+        self.backend = (
+            "cutlass_sm100_fp8_e4m3_mxfp8_bf16"
+            if self.mxfp8_weight.numel() > 0
+            else "cutlass_sm100_fp8_e4m3_bf16"
+        )
         self._mxfp8_prefill_calls = 0
         self.activation_quant_cache: Fp8ActivationQuantCache | None = None
         self._prefill_scale_state = Fp8PrefillScaleState(
@@ -554,15 +576,35 @@ class Fp8CutlassLinear(nn.Module):
         }
 
     @classmethod
-    def from_linear(cls, linear: nn.Linear, role: str, target_name: str):
+    def from_linear(
+        cls, linear: nn.Linear, role: str = "linear", target_name: str = ""
+    ):
         if not linear.weight.is_cuda:
             raise RuntimeError("Fp8CutlassLinear requires CUDA weights")
         require_fp8_backend(linear.weight.device)
         weight = linear.weight.detach().to(torch.bfloat16).contiguous()
+        out_features, in_features = weight.shape
+        want_mxfp8 = role in resolve_fp8_prefill_mxfp8_roles()
+        align = 32 if want_mxfp8 else 16
+        padded_out = ((out_features + align - 1) // align) * align
+        padded_in = ((in_features + align - 1) // align) * align
+        if padded_out != out_features or padded_in != in_features:
+            padded_w = torch.zeros(
+                (padded_out, padded_in), dtype=weight.dtype, device=weight.device
+            )
+            padded_w[:out_features, :in_features] = weight
+            weight = padded_w
+        bias = linear.bias
+        if bias is not None and padded_out != out_features:
+            padded_b = torch.zeros(
+                (padded_out,), dtype=torch.bfloat16, device=weight.device
+            )
+            padded_b[:out_features] = bias.detach().to(torch.bfloat16)
+            bias = padded_b
         packed = _ops_namespace().pack_linear_weight(weight, role, target_name)
         mxfp8_weight = None
         mxfp8_weight_scale = None
-        if role in resolve_fp8_prefill_mxfp8_roles():
+        if want_mxfp8:
             from robotics_kernels.blackwell.mxfp8_linear import mxfp8_ops
 
             mxfp8_weight, mxfp8_weight_scale = mxfp8_ops().pack(weight)
@@ -570,9 +612,9 @@ class Fp8CutlassLinear(nn.Module):
             packed_weight=packed[0],
             weight_scale=packed[1],
             metadata=packed[2],
-            bias=linear.bias,
-            in_features=linear.in_features,
-            out_features=linear.out_features,
+            bias=bias,
+            in_features=in_features,
+            out_features=out_features,
             role=role,
             target_name=target_name,
             mxfp8_weight=mxfp8_weight,
@@ -583,13 +625,28 @@ class Fp8CutlassLinear(nn.Module):
     def weight(self):
         return self._weight_descriptor
 
+    def _pad_input(self, input_tensor: torch.Tensor) -> torch.Tensor:
+        if self.padded_in_features == self.in_features:
+            return input_tensor
+        return torch.nn.functional.pad(
+            input_tensor, (0, self.padded_in_features - self.in_features)
+        )
+
+    def _slice_output(
+        self, output: torch.Tensor, leading_shape: tuple[int, ...] | torch.Size
+    ) -> torch.Tensor:
+        out = output.reshape((*leading_shape, self.padded_out_features))
+        if self.padded_out_features != self.out_features:
+            return out[..., : self.out_features].contiguous()
+        return out
+
     def pack_input(self, input_tensor: torch.Tensor):
         if input_tensor.shape[-1] != self.in_features:
             raise ValueError(
                 f"expected input last dim {self.in_features}, "
                 f"got {input_tensor.shape[-1]}"
             )
-        return self._prefill_scale_state.quantize(input_tensor)
+        return self._prefill_scale_state.quantize(self._pad_input(input_tensor))
 
     def _should_use_mxfp8(self, input_tensor: torch.Tensor) -> bool:
         rows = input_tensor.numel() // self.in_features
@@ -604,7 +661,11 @@ class Fp8CutlassLinear(nn.Module):
 
         self._mxfp8_prefill_calls += 1
         leading_shape = input_tensor.shape[:-1]
-        matrix = input_tensor.reshape(-1, self.in_features).contiguous()
+        matrix = (
+            self._pad_input(input_tensor)
+            .reshape(-1, self.padded_in_features)
+            .contiguous()
+        )
         packed, scales = mxfp8_ops().pack(matrix)
         tactic = 102
         output = mxfp8_ops().linear(
@@ -615,15 +676,42 @@ class Fp8CutlassLinear(nn.Module):
             self.bias,
             tactic,
         )
-        return output.reshape((*leading_shape, self.out_features))
+        return self._slice_output(output, leading_shape)
 
     def forward_packed(
         self,
-        packed_input: torch.Tensor,
-        input_scale: torch.Tensor,
-        leading_shape: tuple[int, ...] | torch.Size,
+        packed_input: Any,
+        input_scale: torch.Tensor | None = None,
+        leading_shape: tuple[int, ...] | torch.Size | None = None,
     ) -> torch.Tensor:
-        rows = packed_input.numel() // self.in_features
+        if (
+            input_scale is None
+            and hasattr(packed_input, "data")
+            and hasattr(packed_input, "scales")
+        ):
+            fmt = getattr(packed_input, "format_version", "")
+            leading_shape = packed_input.shape
+            input_scale = packed_input.scales
+            packed_data = packed_input.data
+            if fmt == "cutlass-mxfp8-blk32-v1" and self.mxfp8_weight.numel() > 0:
+                from robotics_kernels.blackwell.mxfp8_linear import mxfp8_ops
+
+                self._mxfp8_prefill_calls += 1
+                output = mxfp8_ops().linear(
+                    packed_data,
+                    input_scale,
+                    self.mxfp8_weight,
+                    self.mxfp8_weight_scale,
+                    self.bias,
+                    102,
+                )
+                return self._slice_output(output, leading_shape)
+            packed_input = packed_data
+        if input_scale is None or leading_shape is None:
+            raise ValueError(
+                "forward_packed requires a PackedFpActivation or (data, scale, leading_shape)"
+            )
+        rows = packed_input.numel() // self.padded_in_features
         wide_prefill_roles = {
             "attn_qkv",
             "attn_o",
@@ -653,7 +741,20 @@ class Fp8CutlassLinear(nn.Module):
                 self.weight_scale,
                 self.bias,
             )
-        return output.reshape((*leading_shape, self.out_features))
+        return self._slice_output(output, leading_shape)
+
+    def forward_gelu(
+        self,
+        input_tensor: torch.Tensor,
+        up: torch.Tensor | None = None,
+        *,
+        approximate: str = "tanh",
+    ) -> torch.Tensor:
+        """Fuse GELU (or gated GELU * up) + dynamic FP8 packing + GEMM."""
+        from robotics_kernels.blackwell.prequant import prepare_fp_activation
+
+        packed = prepare_fp_activation(input_tensor, "fp8", up=up, gelu=approximate)
+        return self.forward_packed(packed)
 
     def forward_producer(self, input_tensor: torch.Tensor) -> torch.Tensor:
         """Convert BF16 A to E4M3 inside the CUTLASS mainloop producer."""
@@ -744,7 +845,11 @@ class Fp8CutlassLinear(nn.Module):
         )
         return result[0], result[1]
 
-    def forward(self, input_tensor: torch.Tensor) -> torch.Tensor:
+    def forward(self, input_tensor: Any) -> torch.Tensor:
+        if getattr(input_tensor, "_robotics_packed_input", False):
+            return self.forward_packed(input_tensor.for_precision("fp8"))
+        if hasattr(input_tensor, "data") and hasattr(input_tensor, "scales"):
+            return self.forward_packed(input_tensor)
         if input_tensor.shape[-1] != self.in_features:
             raise ValueError(
                 f"expected input last dim {self.in_features}, "
@@ -757,19 +862,31 @@ class Fp8CutlassLinear(nn.Module):
         if self._should_use_mxfp8(input_tensor):
             return self.forward_mxfp8(input_tensor)
         if self.activation_quant_cache is not None:
-            packed, scale = self.activation_quant_cache.get(input_tensor)
+            packed, scale = self.activation_quant_cache.get(
+                self._pad_input(input_tensor)
+            )
             return self.forward_packed(packed, scale, input_tensor.shape[:-1])
-        if self._should_use_producer(input_tensor):
-            return self.forward_producer(input_tensor)
+        if self.padded_in_features == self.in_features and self._should_use_producer(
+            input_tensor
+        ):
+            return self._slice_output(
+                self.forward_producer(input_tensor), input_tensor.shape[:-1]
+            )
+        padded_input = self._pad_input(input_tensor)
         if not (
             self._prefill_wide_enabled
-            or self._prefill_scale_state.enabled_for(input_tensor, self.in_features)
+            or self._prefill_scale_state.enabled_for(
+                padded_input, self.padded_in_features
+            )
         ):
-            return _ops_namespace().linear_forward(
-                input_tensor,
-                self.packed_weight,
-                self.weight_scale,
-                self.bias,
+            return self._slice_output(
+                _ops_namespace().linear_forward(
+                    padded_input,
+                    self.packed_weight,
+                    self.weight_scale,
+                    self.bias,
+                ),
+                input_tensor.shape[:-1],
             )
         packed, scale = self.pack_input(input_tensor)
         return self.forward_packed(

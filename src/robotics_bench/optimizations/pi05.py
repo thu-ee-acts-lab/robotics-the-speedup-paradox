@@ -70,13 +70,29 @@ def optimize_pi05(model, config):
                 )
             )
         if "rmsnorm_quant" in config.enabled:
-            if not config.precision.startswith("int"):
-                raise ValueError("rmsnorm_quant requires INT4 or INT8")
-            from robotics_kernels.ampere_ada.integer import (
-                IntegerLinear,
-                IntegerProjectionSlice,
-            )
+            if config.precision == "bf16":
+                raise ValueError("rmsnorm_quant requires INT4/INT8/FP4/FP8")
+            from robotics_kernels.common.projections import ProjectionSlice
             from .fusion_template import NormQuantBoundary, _bind_rmsnorm_quant
+
+            is_fp = config.precision in ("fp8", "fp4")
+            if is_fp:
+                from robotics_kernels.blackwell.fp4_linear import Fp4CutlassLinear
+                from robotics_kernels.blackwell.fp8_linear import Fp8CutlassLinear
+
+                fp_cls = (
+                    Fp8CutlassLinear if config.precision == "fp8" else Fp4CutlassLinear
+                )
+            else:
+                from robotics_kernels.ampere_ada.integer import (
+                    IntegerLinear,
+                    IntegerProjectionSlice,
+                )
+
+            def _unwrap_consumer(m):
+                if isinstance(m, ProjectionSlice):
+                    return m._group().linear
+                return m
 
             for name, mod in list(model.named_modules()):
                 if not isinstance(mod, gemma.GemmaDecoderLayer):
@@ -105,8 +121,15 @@ def optimize_pi05(model, config):
                         has_modulation=getattr(mod, norm_attr).dense is not None,
                         returns_tuple=True,
                     )
-                    live = boundary.live_consumers()
-                    if live and all(
+                    live = tuple(_unwrap_consumer(m) for m in boundary.live_consumers())
+                    if is_fp:
+                        if live and all(isinstance(m, fp_cls) for m in live):
+                            _bind_rmsnorm_quant(boundary, config.precision, p)
+                            report["coverage"][f"{name}.{norm_attr}.quant"] = {
+                                "precision": config.precision,
+                                "backend": "fused_rmsnorm_quant",
+                            }
+                    elif live and all(
                         isinstance(m, (IntegerLinear, IntegerProjectionSlice))
                         for m in live
                     ):
@@ -174,7 +197,10 @@ def optimize_pi05(model, config):
                             module.down_proj, "forward_gelu"
                         ):
                             gate, up = module.gate_proj(x), module.up_proj(x)
-                            if "integer_group_views" not in config.enabled:
+                            if (
+                                "integer_group_views" not in config.enabled
+                                and config.precision not in ("fp8", "fp4")
+                            ):
                                 gate, up = gate.contiguous(), up.contiguous()
                             return module.down_proj.forward_gelu(gate, up)
                         return module.down_proj(

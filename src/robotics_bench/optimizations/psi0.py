@@ -47,11 +47,14 @@ def _pack_linears(linears):
     return merged.eval()
 
 
-def _modulate(x, norm, scale, shift, *, enabled: bool, quant_bits: int | None = None):
-    if quant_bits is not None and x.is_cuda:
-        from robotics_kernels.ampere_ada.modulation import prepare_norm_modulation
+def _modulate(x, norm, scale, shift, *, enabled: bool, quant_spec=None):
+    if quant_spec is not None and x.is_cuda:
+        if isinstance(quant_spec, str):
+            from robotics_kernels.blackwell.prequant import prepare_norm_modulation
+        else:
+            from robotics_kernels.ampere_ada.modulation import prepare_norm_modulation
 
-        return prepare_norm_modulation(x, scale, shift, quant_bits, eps=norm.eps)
+        return prepare_norm_modulation(x, scale, shift, quant_spec, eps=norm.eps)
     y = norm(x)
     if not enabled or not y.is_cuda:
         return y * (1 + scale) + shift
@@ -78,38 +81,72 @@ def _residual_modulate(
     *,
     res_enabled: bool,
     mod_enabled: bool,
-    quant_bits: int | None = None,
+    quant_spec=None,
 ):
-    if quant_bits is not None and x.is_cuda:
-        from robotics_kernels.ampere_ada.modulation import (
-            prepare_residual_norm_modulation,
-        )
+    if quant_spec is not None and x.is_cuda:
+        if isinstance(quant_spec, str):
+            from robotics_kernels.blackwell.prequant import (
+                prepare_residual_norm_modulation,
+            )
+        else:
+            from robotics_kernels.ampere_ada.modulation import (
+                prepare_residual_norm_modulation,
+            )
 
         return prepare_residual_norm_modulation(
-            x, y.contiguous(), gate, scale, shift, quant_bits, eps=norm.eps
+            x, y.contiguous(), gate, scale, shift, quant_spec, eps=norm.eps
         )
     res = _residual(x, y, gate, enabled=res_enabled)
-    return res, _modulate(res, norm, scale, shift, enabled=mod_enabled, quant_bits=None)
+    return res, _modulate(res, norm, scale, shift, enabled=mod_enabled, quant_spec=None)
 
 
 def _quantize_linear(
-    module, *, bits: int, tactic: int, pack_reuse: bool, biasless: bool
+    module,
+    *,
+    precision: str,
+    tactic: int,
+    pack_reuse: bool,
+    biasless: bool,
+    role: str = "linear",
+    target_name: str = "",
 ):
-    from robotics_kernels.ampere_ada.integer import IntegerLinear
+    if precision in ("int8", "int4"):
+        from robotics_kernels.ampere_ada.integer import IntegerLinear
 
-    return IntegerLinear.from_linear(
-        module,
-        bits=bits,
-        tactic=tactic,
-        pack_reuse=pack_reuse,
-        biasless_epilogue=biasless and module.bias is None,
-    )
+        return IntegerLinear.from_linear(
+            module,
+            bits=8 if precision == "int8" else 4,
+            tactic=tactic,
+            pack_reuse=pack_reuse,
+            biasless_epilogue=biasless and module.bias is None,
+        )
+    if precision == "fp8":
+        from robotics_kernels.blackwell.fp8_linear import Fp8CutlassLinear
+
+        return Fp8CutlassLinear.from_linear(module, role=role, target_name=target_name)
+    if precision == "fp4":
+        from robotics_kernels.blackwell.fp4_linear import Fp4CutlassLinear
+
+        return Fp4CutlassLinear.from_linear(module, role=role, target_name=target_name)
+    raise ValueError(f"Unsupported Psi0 quantization precision: {precision!r}")
+
+
+def _prequant_module(precision: str):
+    if precision in ("fp8", "fp4"):
+        from robotics_kernels.blackwell import prequant as pq
+
+        return pq
+    from robotics_kernels.ampere_ada import prequant as pq
+
+    return pq
 
 
 def _apply_linear_or_packed(linear, x):
     if hasattr(x, "data") and hasattr(x, "scales"):
         return linear.forward_packed(x)
     if getattr(x, "_robotics_packed_input", False):
+        if hasattr(x, "for_precision"):
+            return linear.forward_packed(x.for_precision(linear.precision))
         return linear.forward_packed(x.for_bits(linear.bits))
     return linear(x)
 
@@ -139,19 +176,25 @@ def optimize_psi0(model, config):
     pack_reuse = "integer_pack_reuse" in enabled
     biasless = "integer_biasless" in enabled
 
-    quant_bits = {"int8": 8, "int4": 4}.get(config.precision)
-    scopes = set(config.scopes) if quant_bits is not None else set()
-    quant_vision = "vision" in scopes and quant_bits is not None
-    quant_text = "text" in scopes and quant_bits is not None
-    quant_dit_act = "dit" in scopes and quant_bits is not None
-    quant_dit_obs = ("dit" in scopes or "dit_obs" in scopes) and quant_bits is not None
+    quant_spec: int | str | None = {
+        "int8": 8,
+        "int4": 4,
+        "fp8": "fp8",
+        "fp4": "fp4",
+    }.get(config.precision)
+    scopes = set(config.scopes) if quant_spec is not None else set()
+    quant_vision = "vision" in scopes and quant_spec is not None
+    quant_text = "text" in scopes and quant_spec is not None
+    quant_dit_act = "dit" in scopes and quant_spec is not None
+    quant_dit_obs = ("dit" in scopes or "dit_obs" in scopes) and quant_spec is not None
+    pq = _prequant_module(config.precision) if quant_spec is not None else None
 
     patches = Patches()
     report = {
         "switches": list(config.enabled),
         "precision": config.precision,
         "scopes": list(scopes),
-        "tactic": config.tactic if quant_bits is not None else None,
+        "tactic": config.tactic if config.precision in ("int8", "int4") else None,
         "quantized_counts": {"vision": 0, "text": 0, "dit_obs": 0, "dit_act": 0},
         "packed_projections": {"text_qkv": 0, "text_gate_up": 0, "dit_qkv": 0},
         "cuda_graphs": {"vision": 0, "language": 0, "action": 0},
@@ -191,48 +234,68 @@ def optimize_psi0(model, config):
                     patches.set(attn, "merged_obs_qkv", obs_qkv)
                 report["packed_projections"]["dit_qkv"] += 1
 
-        # 2. Rule 3: Integer quantization by scope (including all 4 Vision PatchMergers!)
-        if quant_bits is not None:
+        # 2. Rule 3: Low-precision quantization by scope (including all 4 Vision PatchMergers!)
+        if quant_spec is not None:
             q_kw = dict(
-                bits=quant_bits,
+                precision=config.precision,
                 tactic=config.tactic,
                 pack_reuse=pack_reuse,
                 biasless=biasless,
             )
             if quant_vision:
-                for block in model.vlm.visual.blocks:
-                    for parent, attr in (
-                        (block.attn, "qkv"),
-                        (block.attn, "proj"),
-                        (block.mlp, "linear_fc1"),
-                        (block.mlp, "linear_fc2"),
+                for b_idx, block in enumerate(model.vlm.visual.blocks):
+                    for parent, attr, role in (
+                        (block.attn, "qkv", "attn_qkv"),
+                        (block.attn, "proj", "attn_o"),
+                        (block.mlp, "linear_fc1", "mlp_gate_up"),
+                        (block.mlp, "linear_fc2", "mlp_down"),
                     ):
                         patches.set(
                             parent,
                             attr,
-                            _quantize_linear(getattr(parent, attr), **q_kw),
+                            _quantize_linear(
+                                getattr(parent, attr),
+                                role=role,
+                                target_name=f"vlm.visual.blocks.{b_idx}.{attr}",
+                                **q_kw,
+                            ),
                         )
                         report["quantized_counts"]["vision"] += 1
-                for merger in (
-                    model.vlm.visual.merger,
-                    *model.vlm.visual.deepstack_merger_list,
+                for m_idx, merger in enumerate(
+                    (
+                        model.vlm.visual.merger,
+                        *model.vlm.visual.deepstack_merger_list,
+                    )
                 ):
-                    for attr in ("linear_fc1", "linear_fc2"):
+                    for attr, role in (
+                        ("linear_fc1", "mlp_gate_up"),
+                        ("linear_fc2", "mlp_down"),
+                    ):
                         patches.set(
                             merger,
                             attr,
-                            _quantize_linear(getattr(merger, attr), **q_kw),
+                            _quantize_linear(
+                                getattr(merger, attr),
+                                role=role,
+                                target_name=f"vlm.visual.merger.{m_idx}.{attr}",
+                                **q_kw,
+                            ),
                         )
                         report["quantized_counts"]["vision"] += 1
 
             if quant_text:
-                for layer in model.vlm.language_model.layers:
+                for l_idx, layer in enumerate(model.vlm.language_model.layers):
                     attn = layer.self_attn
                     if use_proj:
                         patches.set(
                             attn,
                             "merged_qkv",
-                            _quantize_linear(attn.merged_qkv, **q_kw),
+                            _quantize_linear(
+                                attn.merged_qkv,
+                                role="attn_qkv",
+                                target_name=f"vlm.lang.{l_idx}.qkv",
+                                **q_kw,
+                            ),
                         )
                         report["quantized_counts"]["text"] += 3
                     else:
@@ -240,10 +303,24 @@ def optimize_psi0(model, config):
                             patches.set(
                                 attn,
                                 attr,
-                                _quantize_linear(getattr(attn, attr), **q_kw),
+                                _quantize_linear(
+                                    getattr(attn, attr),
+                                    role="attn_qkv",
+                                    target_name=f"vlm.lang.{l_idx}.{attr}",
+                                    **q_kw,
+                                ),
                             )
                             report["quantized_counts"]["text"] += 1
-                    patches.set(attn, "o_proj", _quantize_linear(attn.o_proj, **q_kw))
+                    patches.set(
+                        attn,
+                        "o_proj",
+                        _quantize_linear(
+                            attn.o_proj,
+                            role="attn_o",
+                            target_name=f"vlm.lang.{l_idx}.o_proj",
+                            **q_kw,
+                        ),
+                    )
                     report["quantized_counts"]["text"] += 1
 
                     mlp = layer.mlp
@@ -251,7 +328,12 @@ def optimize_psi0(model, config):
                         patches.set(
                             mlp,
                             "merged_gate_up",
-                            _quantize_linear(mlp.merged_gate_up, **q_kw),
+                            _quantize_linear(
+                                mlp.merged_gate_up,
+                                role="mlp_gate_up",
+                                target_name=f"vlm.lang.{l_idx}.gate_up",
+                                **q_kw,
+                            ),
                         )
                         report["quantized_counts"]["text"] += 2
                     else:
@@ -259,23 +341,40 @@ def optimize_psi0(model, config):
                             patches.set(
                                 mlp,
                                 attr,
-                                _quantize_linear(getattr(mlp, attr), **q_kw),
+                                _quantize_linear(
+                                    getattr(mlp, attr),
+                                    role="mlp_gate_up",
+                                    target_name=f"vlm.lang.{l_idx}.{attr}",
+                                    **q_kw,
+                                ),
                             )
                             report["quantized_counts"]["text"] += 1
                     patches.set(
-                        mlp, "down_proj", _quantize_linear(mlp.down_proj, **q_kw)
+                        mlp,
+                        "down_proj",
+                        _quantize_linear(
+                            mlp.down_proj,
+                            role="mlp_down",
+                            target_name=f"vlm.lang.{l_idx}.down_proj",
+                            **q_kw,
+                        ),
                     )
                     report["quantized_counts"]["text"] += 1
 
             if quant_dit_act or quant_dit_obs:
-                for block in model.action_header.transformer_blocks:
+                for b_idx, block in enumerate(model.action_header.transformer_blocks):
                     attn = block.attn
                     if quant_dit_act:
                         if use_proj:
                             patches.set(
                                 attn,
                                 "merged_act_qkv",
-                                _quantize_linear(attn.merged_act_qkv, **q_kw),
+                                _quantize_linear(
+                                    attn.merged_act_qkv,
+                                    role="dit_qkv",
+                                    target_name=f"dit.{b_idx}.act_qkv",
+                                    **q_kw,
+                                ),
                             )
                             report["quantized_counts"]["dit_act"] += 3
                         else:
@@ -283,18 +382,35 @@ def optimize_psi0(model, config):
                                 patches.set(
                                     attn,
                                     attr,
-                                    _quantize_linear(getattr(attn, attr), **q_kw),
+                                    _quantize_linear(
+                                        getattr(attn, attr),
+                                        role="dit_qkv",
+                                        target_name=f"dit.{b_idx}.{attr}",
+                                        **q_kw,
+                                    ),
                                 )
                                 report["quantized_counts"]["dit_act"] += 1
                         patches.set(
-                            attn, "to_out", _quantize_linear(attn.to_out, **q_kw)
+                            attn,
+                            "to_out",
+                            _quantize_linear(
+                                attn.to_out,
+                                role="dit_o",
+                                target_name=f"dit.{b_idx}.to_out",
+                                **q_kw,
+                            ),
                         )
                         report["quantized_counts"]["dit_act"] += 1
-                        for attr in ("fc1", "fc2"):
+                        for attr, role in (("fc1", "dit_fc1"), ("fc2", "dit_fc2")):
                             patches.set(
                                 block.ff_act,
                                 attr,
-                                _quantize_linear(getattr(block.ff_act, attr), **q_kw),
+                                _quantize_linear(
+                                    getattr(block.ff_act, attr),
+                                    role=role,
+                                    target_name=f"dit.{b_idx}.ff_act.{attr}",
+                                    **q_kw,
+                                ),
                             )
                             report["quantized_counts"]["dit_act"] += 1
 
@@ -304,14 +420,24 @@ def optimize_psi0(model, config):
                                 patches.set(
                                     attn,
                                     "merged_obs_kv",
-                                    _quantize_linear(attn.merged_obs_kv, **q_kw),
+                                    _quantize_linear(
+                                        attn.merged_obs_kv,
+                                        role="dit_qkv",
+                                        target_name=f"dit.{b_idx}.obs_kv",
+                                        **q_kw,
+                                    ),
                                 )
                                 report["quantized_counts"]["dit_obs"] += 2
                             else:
                                 patches.set(
                                     attn,
                                     "merged_obs_qkv",
-                                    _quantize_linear(attn.merged_obs_qkv, **q_kw),
+                                    _quantize_linear(
+                                        attn.merged_obs_qkv,
+                                        role="dit_qkv",
+                                        target_name=f"dit.{b_idx}.obs_qkv",
+                                        **q_kw,
+                                    ),
                                 )
                                 report["quantized_counts"]["dit_obs"] += 3
                         else:
@@ -319,23 +445,36 @@ def optimize_psi0(model, config):
                                 patches.set(
                                     attn,
                                     attr,
-                                    _quantize_linear(getattr(attn, attr), **q_kw),
+                                    _quantize_linear(
+                                        getattr(attn, attr),
+                                        role="dit_qkv",
+                                        target_name=f"dit.{b_idx}.{attr}",
+                                        **q_kw,
+                                    ),
                                 )
                                 report["quantized_counts"]["dit_obs"] += 1
                         if attn.to_add_out is not None:
                             patches.set(
                                 attn,
                                 "to_add_out",
-                                _quantize_linear(attn.to_add_out, **q_kw),
+                                _quantize_linear(
+                                    attn.to_add_out,
+                                    role="dit_o",
+                                    target_name=f"dit.{b_idx}.to_add_out",
+                                    **q_kw,
+                                ),
                             )
                             report["quantized_counts"]["dit_obs"] += 1
                         if block.ff_obs is not None:
-                            for attr in ("fc1", "fc2"):
+                            for attr, role in (("fc1", "dit_fc1"), ("fc2", "dit_fc2")):
                                 patches.set(
                                     block.ff_obs,
                                     attr,
                                     _quantize_linear(
-                                        getattr(block.ff_obs, attr), **q_kw
+                                        getattr(block.ff_obs, attr),
+                                        role=role,
+                                        target_name=f"dit.{b_idx}.ff_obs.{attr}",
+                                        **q_kw,
                                     ),
                                 )
                                 report["quantized_counts"]["dit_obs"] += 1
@@ -369,12 +508,8 @@ def optimize_psi0(model, config):
                             v = v.transpose(0, 1).unsqueeze(0)
                         y = F.scaled_dot_product_attention(q, k, v, is_causal=False)
                         if quant_vision and y.is_cuda:
-                            from robotics_kernels.ampere_ada.prequant import (
-                                prepare_bhsd_quant,
-                            )
-
                             return attn.proj.forward_packed(
-                                prepare_bhsd_quant(y, quant_bits, squeeze_batch=True)
+                                pq.prepare_bhsd_quant(y, quant_spec, squeeze_batch=True)
                             )
                         y = (
                             y.squeeze(0)
@@ -397,25 +532,22 @@ def optimize_psi0(model, config):
                     patches.bind(block.mlp, "forward", _vis_mlp_fwd)
 
                 if quant_vision and use_rmsnorm_q:
-                    from robotics_kernels.ampere_ada.prequant import (
-                        prepare_layernorm_quant,
-                    )
 
                     def _vis_block_fwd(blk, x, position_embeddings):
                         if x.is_cuda:
-                            n1 = prepare_layernorm_quant(
+                            n1 = pq.prepare_layernorm_quant(
                                 x,
                                 blk.norm1.weight,
                                 blk.norm1.bias,
-                                quant_bits,
+                                quant_spec,
                                 eps=blk.norm1.eps,
                             )
                             x = x + blk.attn(n1, position_embeddings)
-                            n2 = prepare_layernorm_quant(
+                            n2 = pq.prepare_layernorm_quant(
                                 x,
                                 blk.norm2.weight,
                                 blk.norm2.bias,
-                                quant_bits,
+                                quant_spec,
                                 eps=blk.norm2.eps,
                             )
                             return x + blk.mlp(n2)
@@ -425,8 +557,6 @@ def optimize_psi0(model, config):
                     patches.bind(block, "forward", _vis_block_fwd)
 
             if quant_vision and (use_rmsnorm_q or use_act_q):
-                from robotics_kernels.ampere_ada.prequant import prepare_layernorm_quant
-
                 for merger in (
                     model.vlm.visual.merger,
                     *model.vlm.visual.deepstack_merger_list,
@@ -438,11 +568,11 @@ def optimize_psi0(model, config):
                             if use_rmsnorm_q and x_view.is_cuda:
                                 h = _apply_linear_or_packed(
                                     m.linear_fc1,
-                                    prepare_layernorm_quant(
+                                    pq.prepare_layernorm_quant(
                                         x_view,
                                         m.norm.weight,
                                         m.norm.bias,
-                                        quant_bits,
+                                        quant_spec,
                                         eps=m.norm.eps,
                                     ),
                                 )
@@ -519,12 +649,8 @@ def optimize_psi0(model, config):
                     else:
                         y = F.scaled_dot_product_attention(q, k, v, is_causal=True)
                     if quant_text and y.is_cuda:
-                        from robotics_kernels.ampere_ada.prequant import (
-                            prepare_bhsd_quant,
-                        )
-
                         return attn.o_proj.forward_packed(
-                            prepare_bhsd_quant(y, quant_bits)
+                            pq.prepare_bhsd_quant(y, quant_spec)
                         )
                     y = (
                         y.transpose(1, 2)
@@ -539,13 +665,15 @@ def optimize_psi0(model, config):
                     if hasattr(mlp, "merged_gate_up"):
                         gu = _apply_linear_or_packed(mlp.merged_gate_up, x)
                         if quant_text and use_act_q and gu.is_cuda:
-                            from robotics_kernels.ampere_ada.prequant import (
-                                prepare_silu_mul_quant,
-                            )
-
+                            if quant_spec == "fp4" and hasattr(
+                                mlp.down_proj, "forward_swiglu"
+                            ):
+                                return mlp.down_proj.forward_swiglu(
+                                    gu, gu.shape[-1] // 2
+                                )
                             gate, up = gu.chunk(2, dim=-1)
                             return mlp.down_proj.forward_packed(
-                                prepare_silu_mul_quant(gate, up, quant_bits)
+                                pq.prepare_silu_mul_quant(gate, up, quant_spec)
                             )
                         if gu.is_cuda and not quant_text:
                             from robotics_kernels.common.psi_fused import fused_swiglu
@@ -556,38 +684,32 @@ def optimize_psi0(model, config):
                         gate = _apply_linear_or_packed(mlp.gate_proj, x)
                         up = _apply_linear_or_packed(mlp.up_proj, x)
                         if quant_text and use_act_q and gate.is_cuda:
-                            from robotics_kernels.ampere_ada.prequant import (
-                                prepare_silu_mul_quant,
-                            )
-
                             return mlp.down_proj.forward_packed(
-                                prepare_silu_mul_quant(gate, up, quant_bits)
+                                pq.prepare_silu_mul_quant(gate, up, quant_spec)
                             )
                     return mlp.down_proj(F.silu(gate) * up)
 
                 patches.bind(layer.mlp, "forward", _text_mlp_fwd)
 
                 if quant_text and use_rmsnorm_q:
-                    from robotics_kernels.ampere_ada.prequant import (
-                        prepare_residual_rmsnorm_quant,
-                        prepare_rmsnorm_quant,
-                    )
 
                     def _text_layer_quant_fwd(lyr, hidden_states, position_embeddings):
                         if hidden_states.is_cuda:
-                            normed_attn = prepare_rmsnorm_quant(
+                            normed_attn = pq.prepare_rmsnorm_quant(
                                 hidden_states,
                                 lyr.input_layernorm.weight,
-                                quant_bits,
+                                quant_spec,
                                 eps=lyr.input_layernorm.eps,
                             )
                             attn_out = lyr.self_attn(normed_attn, position_embeddings)
-                            hidden_states, normed_mlp = prepare_residual_rmsnorm_quant(
-                                hidden_states,
-                                attn_out,
-                                lyr.post_attention_layernorm.weight,
-                                quant_bits,
-                                eps=lyr.post_attention_layernorm.eps,
+                            hidden_states, normed_mlp = (
+                                pq.prepare_residual_rmsnorm_quant(
+                                    hidden_states,
+                                    attn_out,
+                                    lyr.post_attention_layernorm.weight,
+                                    quant_spec,
+                                    eps=lyr.post_attention_layernorm.eps,
+                                )
                             )
                             return hidden_states + lyr.mlp(normed_mlp)
                         hidden_states = hidden_states + lyr.self_attn(
@@ -627,8 +749,8 @@ def optimize_psi0(model, config):
 
         # 5. Action DiT Head fusions: zero-copy fused_joint_qkv_bhsd (zero torch.cat!),
         #    prepare_residual_norm_modulation (4 ops -> 1 kernel!), time_table_cache
-        act_mod_bits = quant_bits if (quant_dit_act and use_mod_q) else None
-        obs_mod_bits = quant_bits if (quant_dit_obs and use_mod_q) else None
+        act_mod_spec = quant_spec if (quant_dit_act and use_mod_q) else None
+        obs_mod_spec = quant_spec if (quant_dit_obs and use_mod_q) else None
         if (
             use_proj
             or use_time_cache
@@ -702,15 +824,11 @@ def optimize_psi0(model, config):
                             q_all, k_all, v_all, is_causal=False
                         )
                         if out.is_cuda and (quant_dit_act or quant_dit_obs):
-                            from robotics_kernels.ampere_ada.prequant import (
-                                prepare_bhsd_quant,
-                            )
-
                             if trim_obs_q:
                                 if quant_dit_act:
                                     return (
                                         attn.to_out.forward_packed(
-                                            prepare_bhsd_quant(out, quant_bits)
+                                            pq.prepare_bhsd_quant(out, quant_spec)
                                         ),
                                         None,
                                     )
@@ -724,8 +842,8 @@ def optimize_psi0(model, config):
                                 )
                             if quant_dit_act:
                                 act_out = attn.to_out.forward_packed(
-                                    prepare_bhsd_quant(
-                                        out, quant_bits, t_start=0, t_len=t_act
+                                    pq.prepare_bhsd_quant(
+                                        out, quant_spec, t_start=0, t_len=t_act
                                     )
                                 )
                             else:
@@ -736,8 +854,8 @@ def optimize_psi0(model, config):
                                 )
                             if quant_dit_obs:
                                 obs_out = attn.to_add_out.forward_packed(
-                                    prepare_bhsd_quant(
-                                        out, quant_bits, t_start=t_act, t_len=t_obs
+                                    pq.prepare_bhsd_quant(
+                                        out, quant_spec, t_start=t_act, t_len=t_obs
                                     )
                                 )
                             else:
@@ -885,7 +1003,7 @@ def optimize_psi0(model, config):
                         ag0[1],
                         ag0[0],
                         enabled=use_mod,
-                        quant_bits=act_mod_bits,
+                        quant_spec=act_mod_spec,
                     )
                     no = _modulate(
                         o,
@@ -893,7 +1011,7 @@ def optimize_psi0(model, config):
                         og0[0] if blocks[0].context_pre_only else og0[1],
                         og0[1] if blocks[0].context_pre_only else og0[0],
                         enabled=use_mod,
-                        quant_bits=obs_mod_bits,
+                        quant_spec=obs_mod_spec,
                     )
                     for idx, (blk, (ag, og)) in enumerate(zip(blocks, gates)):
                         ax, ox = blk.attn(na, no)
@@ -907,7 +1025,7 @@ def optimize_psi0(model, config):
                             ag[3],
                             res_enabled=use_res,
                             mod_enabled=use_mod,
-                            quant_bits=act_mod_bits,
+                            quant_spec=act_mod_spec,
                         )
                         ff_a = blk.ff_act(na2)
                         if idx + 1 < n_blocks:
@@ -921,7 +1039,7 @@ def optimize_psi0(model, config):
                                 ag_next[0],
                                 res_enabled=use_res,
                                 mod_enabled=use_mod,
-                                quant_bits=act_mod_bits,
+                                quant_spec=act_mod_spec,
                             )
                         else:
                             x = _residual(x, ff_a, ag[5], enabled=use_res)
@@ -936,7 +1054,7 @@ def optimize_psi0(model, config):
                                 og[3],
                                 res_enabled=use_res,
                                 mod_enabled=use_mod,
-                                quant_bits=obs_mod_bits,
+                                quant_spec=obs_mod_spec,
                             )
                             ff_o = blk.ff_obs(no2)
                             if idx + 1 < n_blocks:
@@ -951,7 +1069,7 @@ def optimize_psi0(model, config):
                                     og_next[1] if nxt.context_pre_only else og_next[0],
                                     res_enabled=use_res,
                                     mod_enabled=use_mod,
-                                    quant_bits=obs_mod_bits,
+                                    quant_spec=obs_mod_spec,
                                 )
                             else:
                                 o = _residual(o, ff_o, og[5], enabled=use_res)

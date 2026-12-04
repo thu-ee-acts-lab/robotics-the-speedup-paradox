@@ -461,17 +461,26 @@ class Fp4CutlassLinear(nn.Module):
             torch.empty(0, dtype=torch.bfloat16, device=packed_weight.device),
             persistent=False,
         )
+        self.register_buffer(
+            "_weight_descriptor",
+            torch.empty(0, dtype=torch.bfloat16, device=packed_weight.device),
+            persistent=False,
+        )
         if bias is not None:
             self.register_buffer("bias", bias.detach().clone())
         else:
             self.bias = None
         self.in_features = int(in_features)
         self.out_features = int(out_features)
+        self.padded_out_features = int(metadata[0].item())
+        self.padded_in_features = int(metadata[1].item())
+        self.precision = "fp4"
         self.fp4_role = role
         self.fp4_target_name = target_name
         self.fp4_backend = "cutlass"
         self.fp4_impl = impl
         self.fp4_activation_mode = activation_mode
+        self.backend = f"cutlass_sm100_nvfp4_{activation_mode}_bf16"
         self.w4a16_persistent_prefill = bool(w4a16_persistent_prefill)
         self.w4a16_persistent_min_rows = int(w4a16_persistent_min_rows)
         self.w4a16_double_buffer = bool(w4a16_double_buffer)
@@ -484,7 +493,9 @@ class Fp4CutlassLinear(nn.Module):
         self._fused_greedy_passthrough = False
 
     @classmethod
-    def from_linear(cls, linear: nn.Linear, role: str, target_name: str):
+    def from_linear(
+        cls, linear: nn.Linear, role: str = "linear", target_name: str = ""
+    ):
         if not linear.weight.is_cuda:
             raise RuntimeError("Fp4CutlassLinear requires CUDA weights")
         require_fp4_backend(linear.weight.device)
@@ -492,19 +503,29 @@ class Fp4CutlassLinear(nn.Module):
         activation_mode = os.environ.get(ACTIVATION_MODE_ENV, "fp4").strip().lower()
         if activation_mode not in {"fp4", "fp8", "bf16"}:
             raise ValueError(f"{ACTIVATION_MODE_ENV} must be 'fp4', 'fp8', or 'bf16'")
+        weight = linear.weight.detach().to(torch.bfloat16).contiguous()
+        out_features, in_features = weight.shape
+        padded_out = ((out_features + 31) // 32) * 32
+        padded_in = ((in_features + 31) // 32) * 32
+        if padded_out != out_features or padded_in != in_features:
+            padded_w = torch.zeros(
+                (padded_out, padded_in), dtype=weight.dtype, device=weight.device
+            )
+            padded_w[:out_features, :in_features] = weight
+            weight = padded_w
         if activation_mode == "fp8":
             from robotics_kernels.blackwell.fp4_mx_linear import mx_ops
 
             impl = "mx_w4a8"
             packed = mx_ops().pack_mxfp4_weight(
-                linear.weight.detach().to(torch.bfloat16).contiguous(),
+                weight,
                 role,
                 target_name,
             )
         else:
             pack_op, _ = IMPL_OPS[impl]
             packed = getattr(_ops_namespace(), pack_op)(
-                linear.weight.detach().contiguous(),
+                weight,
                 role,
                 target_name,
             )
@@ -556,14 +577,24 @@ class Fp4CutlassLinear(nn.Module):
             )
             if w4a16_persistent_min_rows < 1:
                 raise ValueError(f"{W4A16_PERSISTENT_MIN_ROWS_ENV} must be positive")
-        bias = linear.bias.detach().clone() if linear.bias is not None else None
+        bias = (
+            linear.bias.detach().to(torch.bfloat16).clone()
+            if linear.bias is not None
+            else None
+        )
+        if bias is not None and padded_out != out_features:
+            padded_b = torch.zeros(
+                (padded_out,), dtype=torch.bfloat16, device=weight.device
+            )
+            padded_b[:out_features] = bias
+            bias = padded_b
         return cls(
             packed_weight=packed_weight,
             weight_scale=weight_scale,
             metadata=metadata,
             bias=bias,
-            in_features=linear.in_features,
-            out_features=linear.out_features,
+            in_features=in_features,
+            out_features=out_features,
             role=role,
             target_name=target_name,
             impl=impl,
@@ -578,9 +609,7 @@ class Fp4CutlassLinear(nn.Module):
     def weight(self):
         if self.fallback_linear is not None:
             return self.fallback_linear.weight
-        raise AttributeError(
-            "Fp4CutlassLinear stores packed FP4 weights; dense `.weight` is unavailable"
-        )
+        return self._weight_descriptor
 
     def materialize_w4a16_persistent_weight(self) -> torch.Tensor:
         if self.fp4_activation_mode != "bf16":
@@ -600,21 +629,44 @@ class Fp4CutlassLinear(nn.Module):
             0, dtype=torch.bfloat16, device=self.packed_weight.device
         )
 
-    def forward(self, input_tensor: torch.Tensor) -> torch.Tensor:
+    def _pad_input(self, input_tensor: torch.Tensor) -> torch.Tensor:
+        if self.padded_in_features == self.in_features:
+            return input_tensor
+        return torch.nn.functional.pad(
+            input_tensor, (0, self.padded_in_features - self.in_features)
+        )
+
+    def _slice_output(
+        self, output: torch.Tensor, leading_shape: tuple[int, ...] | torch.Size
+    ) -> torch.Tensor:
+        out = output.reshape((*leading_shape, self.padded_out_features))
+        if self.padded_out_features != self.out_features:
+            return out[..., : self.out_features].contiguous()
+        return out
+
+    def forward(self, input_tensor: Any) -> torch.Tensor:
+        if getattr(input_tensor, "_robotics_packed_input", False):
+            return self.forward_packed(input_tensor.for_precision("fp4"))
+        if hasattr(input_tensor, "data") and hasattr(input_tensor, "scales"):
+            return self.forward_packed(input_tensor)
         if input_tensor.shape[-1] != self.in_features:
             raise ValueError(
                 f"expected input last dim {self.in_features}, got {input_tensor.shape[-1]}"
             )
+        leading_shape = input_tensor.shape[:-1]
         if self.fp4_activation_mode == "bf16":
             from robotics_kernels.blackwell.fp4_mixed_linear import mixed_ops
 
-            bf16_input = input_tensor.to(torch.bfloat16).contiguous()
-            rows = bf16_input.numel() // self.in_features
+            bf16_input = self._pad_input(input_tensor.to(torch.bfloat16)).contiguous()
+            rows = bf16_input.numel() // self.padded_in_features
             if self.w4a16_persistent_prefill and rows >= self.w4a16_persistent_min_rows:
-                return torch.nn.functional.linear(
-                    bf16_input,
-                    self.materialize_w4a16_persistent_weight(),
-                    self.bias,
+                return self._slice_output(
+                    torch.nn.functional.linear(
+                        bf16_input,
+                        self.materialize_w4a16_persistent_weight(),
+                        self.bias,
+                    ),
+                    leading_shape,
                 )
             manager = self._w4a16_double_buffer_manager
             if (
@@ -628,23 +680,29 @@ class Fp4CutlassLinear(nn.Module):
                         bf16_input, execution_weight, self.bias
                     )
                     manager.mark_consumed(self)
-                    return output
-            return mixed_ops().linear_w4a16(
-                bf16_input,
-                self.packed_weight,
-                self.mixed_weight_scale,
-                self.metadata,
-                self.bias,
+                    return self._slice_output(output, leading_shape)
+            return self._slice_output(
+                mixed_ops().linear_w4a16(
+                    bf16_input,
+                    self.packed_weight,
+                    self.mixed_weight_scale,
+                    self.metadata,
+                    self.bias,
+                ),
+                leading_shape,
             )
         if self.fp4_activation_mode == "fp8":
             from robotics_kernels.blackwell.fp4_mx_linear import mx_ops
 
-            return mx_ops().linear_w4a8(
-                input_tensor.to(torch.bfloat16).contiguous(),
-                self.packed_weight,
-                self.weight_scale,
-                self.metadata,
-                self.bias,
+            return self._slice_output(
+                mx_ops().linear_w4a8(
+                    self._pad_input(input_tensor.to(torch.bfloat16)).contiguous(),
+                    self.packed_weight,
+                    self.weight_scale,
+                    self.metadata,
+                    self.bias,
+                ),
+                leading_shape,
             )
         if self._fused_greedy_passthrough:
             return input_tensor[..., -1:, :]
@@ -653,23 +711,25 @@ class Fp4CutlassLinear(nn.Module):
         if prepared is not None and prepared[0] == Fp4ActivationPackCache._tensor_key(
             input_tensor
         ):
-            return self.forward_packed(
-                prepared[1], prepared[2], input_tensor.shape[:-1]
-            )
+            return self.forward_packed(prepared[1], prepared[2], leading_shape)
         if self.fp4_impl == "gemm_bf16" and self.activation_pack_cache is not None:
-            packed_input, input_scale = self.activation_pack_cache.get(input_tensor)
-            return self.forward_packed(
-                packed_input, input_scale, input_tensor.shape[:-1]
+            packed_input, input_scale = self.activation_pack_cache.get(
+                self._pad_input(input_tensor.to(torch.bfloat16)).contiguous()
             )
+            return self.forward_packed(packed_input, input_scale, leading_shape)
         _, forward_op = IMPL_OPS[self.fp4_impl]
-        return getattr(_ops_namespace(), forward_op)(
-            input_tensor,
-            self.packed_weight,
-            self.weight_scale,
-            self.metadata,
-            self.bias,
-            self.fp4_role,
-            self.fp4_target_name,
+        padded_input = self._pad_input(input_tensor.to(torch.bfloat16)).contiguous()
+        return self._slice_output(
+            getattr(_ops_namespace(), forward_op)(
+                padded_input,
+                self.packed_weight,
+                self.weight_scale,
+                self.metadata,
+                self.bias,
+                self.fp4_role,
+                self.fp4_target_name,
+            ),
+            leading_shape,
         )
 
     def prepare_packed_activation(
@@ -775,20 +835,34 @@ class Fp4CutlassLinear(nn.Module):
             raise ValueError(
                 f"expected input last dim {self.in_features}, got {input_tensor.shape[-1]}"
             )
-        packed = _ops_namespace().pack_activation_gemm_bf16(input_tensor)
+        packed = _ops_namespace().pack_activation_gemm_bf16(
+            self._pad_input(input_tensor.to(torch.bfloat16)).contiguous()
+        )
         return packed[0], packed[1]
 
     def forward_packed(
         self,
-        packed_input: torch.Tensor,
-        input_scale: torch.Tensor,
-        leading_shape: tuple[int, ...] | torch.Size,
+        packed_input: Any,
+        input_scale: torch.Tensor | None = None,
+        leading_shape: tuple[int, ...] | torch.Size | None = None,
     ) -> torch.Tensor:
         if self.fp4_activation_mode != "fp4":
             raise RuntimeError("packed-input forward is available only for W4A4")
         if self.fp4_impl != "gemm_bf16":
             raise RuntimeError(
                 "packed-input forward requires the gemm_bf16 implementation"
+            )
+        if (
+            input_scale is None
+            and hasattr(packed_input, "data")
+            and hasattr(packed_input, "scales")
+        ):
+            leading_shape = packed_input.shape
+            input_scale = packed_input.scales
+            packed_input = packed_input.data
+        if input_scale is None or leading_shape is None:
+            raise ValueError(
+                "forward_packed requires a PackedFpActivation or (data, scale, leading_shape)"
             )
         output = _ops_namespace().linear_forward_packed_gemm_bf16(
             packed_input,
@@ -800,7 +874,20 @@ class Fp4CutlassLinear(nn.Module):
             self.fp4_role,
             self.fp4_target_name,
         )
-        return output.reshape((*leading_shape, self.out_features))
+        return self._slice_output(output, leading_shape)
+
+    def forward_gelu(
+        self,
+        input_tensor: torch.Tensor,
+        up: torch.Tensor | None = None,
+        *,
+        approximate: str = "tanh",
+    ) -> torch.Tensor:
+        """Fuse GELU (or gated GELU * up) + NVFP4 block-16 packing + GEMM."""
+        from robotics_kernels.blackwell.prequant import prepare_fp_activation
+
+        packed = prepare_fp_activation(input_tensor, "fp4", up=up, gelu=approximate)
+        return self.forward_packed(packed)
 
     def forward_swiglu(
         self,
