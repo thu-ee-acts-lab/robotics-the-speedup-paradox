@@ -29,13 +29,22 @@ from transformers.modeling_outputs import BaseModelOutputWithPast
 from transformers.modeling_utils import PreTrainedModel
 from transformers.processing_utils import Unpack
 from transformers.utils import (
-    LossKwargs,
     ModelOutput,
     auto_docstring,
     can_return_tuple,
     is_torchdynamo_compiling,
     logging,
 )
+
+try:
+    from transformers.utils import LossKwargs
+except ImportError:
+    from typing import TypedDict
+
+    class LossKwargs(TypedDict, total=False):
+        pass
+
+
 from .modeling_gemma import GemmaModel
 from .modeling_siglip import SiglipVisionModel
 from transformers.models.paligemma.configuration_paligemma import PaliGemmaConfig
