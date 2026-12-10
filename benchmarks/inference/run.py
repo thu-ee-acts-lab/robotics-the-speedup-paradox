@@ -29,7 +29,7 @@ from robotics_bench.optimizations.config import (  # noqa: E402
     measurement_configurations,
 )
 from robotics_bench.optimizations.entry import add_arguments  # noqa: E402
-from robotics_bench.optimizations.progressive import cosmos_tier_variants  # noqa: E402
+from robotics_bench.optimizations.cosmos.progressive import cosmos_tier_variants  # noqa: E402
 from robotics_bench.profiling.breakdown import document, summarize  # noqa: E402
 
 

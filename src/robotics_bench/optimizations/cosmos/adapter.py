@@ -564,7 +564,7 @@ def _tier_sites(model, selector, tier):
     if tier is None:
         return None
     import torch
-    from ..progressive import cosmos_precision_map
+    from .progressive import cosmos_precision_map
 
     candidates = [
         (n, m)

@@ -1,7 +1,5 @@
-"""CPU argument definitions and optional policy factory integration."""
+"""CPU argument definitions for optimization configurations."""
 
-from contextlib import contextmanager, ExitStack
-from types import FunctionType
 from .config import (
     OptimizationConfig,
     PRECISIONS,
@@ -11,6 +9,14 @@ from .config import (
     TACTIC_IDS,
     expand_switches,
 )
+
+DEFAULT_SCOPES = {
+    "pi05": ("text",),
+    "cosmos": ("dit",),
+    "psi0": ("vision", "text", "dit"),
+    "pir2": ("vision", "text", "dit"),
+    "dynamicvla": ("text", "expert"),
+}
 
 
 def add_arguments(parser, *, include_runtime=True):
@@ -43,10 +49,11 @@ def add_arguments(parser, *, include_runtime=True):
 
 def configuration(args, model="pi05"):
     switches = expand_switches(args.enable, getattr(args, "preset", None))
+    default_scopes = DEFAULT_SCOPES.get(model, ("dit",))
     config = OptimizationConfig(
         switches=switches,
         precision=args.precision,
-        scopes=tuple(args.quant_scope or (("text",) if model == "pi05" else ("dit",))),
+        scopes=tuple(args.quant_scope or default_scopes),
         tactic=args.integer_tactic,
         quant_tier=getattr(args, "quant_tier", None),
     )
@@ -65,43 +72,3 @@ def from_dict(data):
         tactic=data["tactic"],
         quant_tier=data.get("quant_tier"),
     )
-
-
-@contextmanager
-def owned_pi05_factory(evaluator, config):
-    """Retain upstream environment/processor setup and own the executed policy.
-
-    Clone the factory function's globals rather than modifying the installed
-    LeRobot module or its registry. Changes to this evaluator are restored.
-    """
-    from robotics_bench.models.pi05.modeling_pi05 import PI05Policy
-    from .pi05 import optimize_pi05
-
-    original = evaluator.make_lerobot_policy
-    namespace = dict(original.__globals__)
-    original_class = namespace["get_policy_class"]
-    namespace["get_policy_class"] = lambda name: (
-        PI05Policy if name == "pi05" else original_class(name)
-    )
-    factory = FunctionType(
-        original.__code__,
-        namespace,
-        original.__name__,
-        original.__defaults__,
-        original.__closure__,
-    )
-    factory.__kwdefaults__ = original.__kwdefaults__
-    reports = []
-    with ExitStack() as stack:
-
-        def make(*args, **kwargs):
-            policy = factory(*args, **kwargs)
-            policy.eval()
-            reports.append(stack.enter_context(optimize_pi05(policy.model, config)))
-            return policy
-
-        evaluator.make_lerobot_policy = make
-        try:
-            yield reports
-        finally:
-            evaluator.make_lerobot_policy = original

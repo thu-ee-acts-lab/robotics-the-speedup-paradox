@@ -1,6 +1,7 @@
 """Shared activation packs expire after their declared sibling consumers."""
 
-from robotics_bench.optimizations.quantization import ActivationCache, pi05_scope
+from robotics_bench.optimizations.pi05 import pi05_scope
+from robotics_bench.optimizations.quantization import ActivationCache
 
 
 def test_pack_is_reused_only_within_one_projection_group():

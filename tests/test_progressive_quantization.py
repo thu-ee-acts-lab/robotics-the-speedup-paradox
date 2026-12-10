@@ -2,7 +2,7 @@
 
 import pytest
 
-from robotics_bench.optimizations import progressive as _progressive
+from robotics_bench.optimizations.cosmos import progressive as _progressive
 
 
 def api():

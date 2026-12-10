@@ -20,6 +20,7 @@ from __future__ import annotations
 from contextlib import contextmanager
 
 from .prefix import _ACTION_BOUNDARIES
+from ..helpers import capture_cuda_graph
 from ..patching import Patches
 
 
@@ -376,11 +377,11 @@ def optimize_vae_exact_prefix(model, *, use_cuda_graph: bool = False):
         if use_cuda_graph and active_chunk.is_cuda and prefix_hit:
             if graph_state is None or graph_state["sig"] != sig:
                 static_in = active_chunk.clone()
-                _run_active_body(static_in)
-                torch.cuda.synchronize(active_chunk.device)
-                graph = torch.cuda.CUDAGraph()
-                with torch.cuda.graph(graph):
-                    static_out = _run_active_body(static_in)
+                graph, static_out = capture_cuda_graph(
+                    lambda: _run_active_body(static_in),
+                    active_chunk.device,
+                    warmup=1,
+                )
                 graph_state = {
                     "sig": sig,
                     "graph": graph,

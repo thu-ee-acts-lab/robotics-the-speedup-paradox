@@ -7,10 +7,12 @@ from pathlib import Path
 def test_registered_constants_reuse_projection_but_other_inputs_do_not():
     path = (
         Path(__file__).parents[1]
-        / "src/robotics_bench/optimizations/constant_projection.py"
+        / "src/robotics_bench/optimizations/pi05/constant_projection.py"
     )
     assert path.exists(), "Condition projection cache is missing"
-    api = importlib.import_module("robotics_bench.optimizations.constant_projection")
+    api = importlib.import_module(
+        "robotics_bench.optimizations.pi05.constant_projection"
+    )
 
     class Value:
         def __init__(self, value):
