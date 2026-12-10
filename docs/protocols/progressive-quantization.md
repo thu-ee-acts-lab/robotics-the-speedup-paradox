@@ -50,8 +50,7 @@ python benchmarks/inference/run.py --case cosmos_libero \
   --gpu 0 --steps 5 --integer-tactic 1 --progressive-sweep \
   --enable modulation --enable gated_residual --enable cuda_graph \
   --output-dir runs/optimization/cosmos/tier-sweep-001 \
-  --profile --profile-skill /path/to/profiler-visualizer \
-  --render-python /path/to/render-env/bin/python
+  --profile
 ```
 
 `--progressive-tiers 0 1 3 7 10`可选择子集；单次 case 启动使用
@@ -65,12 +64,12 @@ Table5 采用 LIBERO 五步推理计时，附录静态 Cosmos 设置为一步。
 
 ```bash
 # 固定BF16 / 优化BF16 / INT8 / INT4
-python benchmarks/inference/evaluate_cosmos.py --gpu 0 \
+python benchmarks/inference/pilot/evaluate_cosmos.py --gpu 0 \
   --suite libero_object --task-id 0 --initial-states 0 1 --steps 5 \
   --output-dir runs/optimization/cosmos/pilot-fixed-001
 
 # 在相同初态上比较渐进档位
-python benchmarks/inference/evaluate_cosmos.py --gpu 0 \
+python benchmarks/inference/pilot/evaluate_cosmos.py --gpu 0 \
   --suite libero_object --task-id 0 --initial-states 0 1 --steps 5 \
   --tiers 0 1 3 7 10 --output-dir runs/optimization/cosmos/pilot-tiers-001
 ```
@@ -92,5 +91,4 @@ $$\widehat T_e=\sum_{r\in e} I_r+b_eT_{act}.$$
 声明预算与本档代表推理时延补齐；已跑满预算的失败回合不替换其已测耗时。
 完整定义见 [统一加速比口径](speedup-metrics.md)。
 
-保留原始采样、逐层精度、动作对照、profile 及任务统计；profile-visualizer 从实测 ledger 绘图，
-产物置于忽略的 `runs/`。零成功配置的成功条件加速比为 null。完整操作见 [hands-on 指南](../hands-on.md)。
+保留原始采样、逐层精度、动作对照、profile 及任务统计，产物置于忽略的 `runs/`。零成功配置的成功条件加速比为 null。完整操作见 [hands-on 指南](../hands-on.md)。

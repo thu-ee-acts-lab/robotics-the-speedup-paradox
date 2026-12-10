@@ -84,6 +84,6 @@ bash benchmarks/static/cosmos_robocasa/run.sh \
 
 已有 RTX 6000 Ada 单回合对照使用相同任务、layout/style=1/1、环境 seed0 和模型 seed195；预测 H=32、执行 n=16、采样5步。同步在277步成功，调用18次；n′=2异步在292步成功，调用19次。加载、覆盖和初态检查通过，异步首轮偏移为0，其后为2；视频分别含278帧和293帧。
 
-优化参数包括 `--model-runtime owned|native`、`--enable`、`--precision` 和 `--integer-tactic`，量化范围固定为 `--quant-scope dit`，默认关闭优化。先用 `capture_robocasa.py` 保存三相机观测，再在 [推理 benchmark](../../inference/README.md) 中选择 `--case cosmos_robocasa`，测量 BF16、INT8/INT4 或融合开关。任务收益则使用同配置的闭环结果。
+优化参数包括 `--model-runtime owned|native`、`--enable`、`--precision` 和 `--integer-tactic`，量化范围固定为 `--quant-scope dit`，默认关闭优化。先用 `benchmarks/inference/capture/capture_robocasa.py` 保存三相机观测，再在 [推理 benchmark](../../inference/README.md) 中选择 `--case cosmos_robocasa`，测量 BF16、INT8/INT4 或融合开关。任务收益则使用同配置的闭环结果。
 
 VAE前缀优化与LIBERO共享实现：RoboCasa原始41帧、latent 11帧、条件5帧，编码执行前17帧。它适用于动作输出，省略辅助clean-latent后缀；归一化/SiLU融合可独立开关。配方与计时见 [Cosmos量化指南](../../../docs/cosmos-quantization.md)。

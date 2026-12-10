@@ -72,7 +72,7 @@ The preflight should print a valid plan without creating the output directory. T
 
 ```bash
 export STATIC_PILOT="$ROBOTICS_RUN/cosmos-tiers"
-"$ROBOTICS_COSMOS_PYTHON" benchmarks/inference/evaluate_cosmos.py \
+"$ROBOTICS_COSMOS_PYTHON" benchmarks/inference/pilot/evaluate_cosmos.py \
   --gpu "$ROBOTICS_GPU" --suite libero_object --task-id 0 \
   --initial-states 0 1 --seed 195 --env-seed 0 \
   --steps 5 --action-steps 16 --action-time-ms 50 \
@@ -239,7 +239,7 @@ For the plain T5 configuration in Section 3.3, capture a real initial observatio
 ```bash
 source .local/cosmos-libero.env
 export STATIC_CAPTURE="$ROBOTICS_RUN/cosmos-inputs"
-"$ROBOTICS_COSMOS_PYTHON" benchmarks/inference/capture_libero.py \
+"$ROBOTICS_COSMOS_PYTHON" benchmarks/inference/capture/capture_libero.py \
   --case cosmos_libero --suite libero_object --task-id 0 \
   --initial-states 0 --env-seed 0 --gpu "$ROBOTICS_GPU" \
   --output-dir "$STATIC_CAPTURE"

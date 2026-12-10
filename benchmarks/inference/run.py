@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Measure owned policy inference, validate actions, and render measured history.
+"""Measure owned policy inference and validate actions.
 
 Timing starts from a prepared CPU observation and ends with a CPU action chunk.
 Model load, packing, compilation, graph capture and warmup are excluded and
@@ -26,7 +26,7 @@ from robotics_bench.optimizations.config import (  # noqa: E402
     measurement_configurations,
 )
 from robotics_bench.optimizations.entry import add_arguments  # noqa: E402
-from robotics_bench.profiling.history import build_history  # noqa:E402
+from robotics_bench.profiling.breakdown import document  # noqa: E402
 
 
 def parser():
@@ -79,8 +79,6 @@ def parser():
         action="store_true",
         help="Collect a separate diagnostic CUDA trace after clean timings",
     )
-    p.add_argument("--profile-skill", type=Path)
-    p.add_argument("--render-python", default=sys.executable)
     for name in (
         "checkpoint",
         "tokenizer",
@@ -468,51 +466,7 @@ def main(argv=None):
                         ),
                         flush=True,
                     )
-        protocol = {
-            "id": args.case,
-            "label": args.case + " fixed-input policy service",
-            "workload": {
-                "input_sha256": metadata["input_sha256"],
-                "task": args.task,
-                "seed": args.seed,
-                **model_info,
-                "boundary": "Prepared CPU observation to CPU action chunk; simulator/load/warmup excluded",
-                "warmup": args.warmup,
-            },
-            "environment": {
-                "gpu": metadata["gpu"],
-                "selector": args.gpu,
-                "torch": torch.__version__,
-                "cpu_threads": metadata["cpu_threads"],
-                "cudnn": metadata["cudnn"],
-            },
-            "metric": {
-                "name": "Complete policy service",
-                "unit": "ms",
-                "statistic": "median",
-            },
-        }
-        current = next(
-            (
-                r["id"]
-                for r in reversed(records)
-                if r["precision"] == "bf16" and r["exact"]
-            ),
-            "original",
-        )
-        history = build_history(
-            records,
-            protocol=protocol,
-            cohort=output.name,
-            source="measurements.json",
-            revision=git_head
-            + (" + working changes" if metadata["git_status"] else ""),
-            current=current,
-        )
-        (output / "ledger.json").write_text(json.dumps(history, indent=2) + "\n")
         if profiles:
-            from robotics_bench.profiling.breakdown import document
-
             breakdown = document(
                 profiles,
                 [r["id"] + "-trace.json" for r in records],
@@ -521,44 +475,6 @@ def main(argv=None):
             (output / "profile-breakdown.json").write_text(
                 json.dumps(breakdown, indent=2) + "\n"
             )
-        if args.profile_skill:
-            renderer = (
-                args.profile_skill.expanduser().resolve()
-                / "scripts/render_optimization_history.py"
-            )
-            subprocess.run(
-                [
-                    args.render_python,
-                    str(renderer),
-                    str(output / "ledger.json"),
-                    "--output-dir",
-                    str(output / "figures"),
-                    "--format",
-                    "both",
-                    "--update-index",
-                ],
-                check=True,
-            )
-        if args.profile_skill and profiles:
-            from robotics_bench.profiling.breakdown import pages
-
-            renderer = (
-                args.profile_skill.expanduser().resolve()
-                / "scripts/render_profile_breakdown.py"
-            )
-            for index, page in enumerate(pages(breakdown), 1):
-                page_path = output / f"profile-breakdown-p{index:02}.json"
-                page_path.write_text(json.dumps(page, indent=2) + "\n")
-                subprocess.run(
-                    [
-                        args.render_python,
-                        str(renderer),
-                        str(page_path),
-                        "--output-dir",
-                        str(output / "figures"),
-                    ],
-                    check=True,
-                )
         metadata["status"] = "completed"
     except BaseException as error:
         metadata["status"] = "failed"
