@@ -18,6 +18,7 @@ if str(ROOT / "src") not in sys.path:
     sys.path.insert(0, str(ROOT / "src"))
 
 from robotics_bench import summary as summaries  # noqa: E402
+from robotics_bench.engines.cosmos import resolve_cosmos_assets  # noqa: E402
 from robotics_bench.optimizations.entry import (  # noqa: E402
     add_arguments,
     configuration,
@@ -33,32 +34,24 @@ from robotics_bench.protocols.case_run import (  # noqa: E402
 from robotics_bench.protocols.paper_async import paper_async_contract  # noqa: E402
 from robotics_bench.protocols.static_runner import run_episode  # noqa: E402
 from robotics_bench.protocols.video_recorder import EpisodeVideoRecorder  # noqa: E402
-
-SUITE_STEP_LIMITS = {
-    "libero_spatial": 220,
-    "libero_object": 280,
-    "libero_goal": 300,
-    "libero_10": 520,
-}
-DEFAULT_MODEL_CONFIG = "cosmos_predict2_2b_480p_libero__inference_only"
-RESOURCE_FLAGS = (
-    "cosmos_source",
-    "checkpoint",
-    "dataset_stats",
-    "text_embeddings",
-    "vae_checkpoint",
-    "libero_config_dir",
-)
+from robotics_bench.simulators.libero import SUITE_STEP_LIMITS  # noqa: E402
 
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
-    for name in RESOURCE_FLAGS:
-        parser.add_argument(
-            "--" + name.replace("_", "-"),
-            type=Path,
-            required=True,
-        )
+    parser.add_argument("--cosmos-source", type=Path, required=True)
+    parser.add_argument(
+        "--checkpoint",
+        type=Path,
+        required=True,
+        help="Cosmos .pt checkpoint file or policy directory containing stats/embeddings",
+    )
+    parser.add_argument("--vae-checkpoint", type=Path, required=True)
+    parser.add_argument("--dataset-stats", type=Path)
+    parser.add_argument("--text-embeddings", type=Path)
+    parser.add_argument(
+        "--libero-config-dir", type=Path, default=Path.home() / ".libero"
+    )
     add_arguments(parser)
     parser.add_argument("--output-dir", type=Path, required=True)
     parser.add_argument("--gpu", help="Physical GPU index or UUID")
@@ -72,7 +65,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--max-steps", type=int)
     parser.add_argument("--schedule", choices=("sync", "paper_async"))
     parser.add_argument("--overlap-actions", type=int, default=0)
-    parser.add_argument("--model-config", default=DEFAULT_MODEL_CONFIG)
+    parser.add_argument("--model-config")
     parser.add_argument("--record-video", action="store_true")
     parser.add_argument("--video-fps", type=float, default=30.0)
     parser.add_argument("--paper-action-time-ms", type=float, default=50.0)
@@ -147,14 +140,27 @@ def build_plan(args: argparse.Namespace) -> dict:
         raise ValueError("max_steps must be >= 1")
 
     schedule = args.schedule or ("paper_async" if args.overlap_actions > 0 else "sync")
-    resources = {}
-    for name in RESOURCE_FLAGS:
-        path = getattr(args, name).expanduser().resolve()
+    cosmos_source = args.cosmos_source.expanduser().resolve()
+    vae_checkpoint = args.vae_checkpoint.expanduser().resolve()
+    libero_config_dir = args.libero_config_dir.expanduser().resolve()
+    for flag, path in (
+        ("--cosmos-source", cosmos_source),
+        ("--vae-checkpoint", vae_checkpoint),
+        ("--libero-config-dir", libero_config_dir),
+    ):
         if not path.exists():
-            raise FileNotFoundError(
-                f"Missing required path --{name.replace('_', '-')}: {path}"
-            )
-        resources[name] = str(path)
+            raise FileNotFoundError(f"Missing required path {flag}: {path}")
+    checkpoint, dataset_stats, text_embeddings = resolve_cosmos_assets(
+        args.checkpoint, args.dataset_stats, args.text_embeddings
+    )
+    resources = {
+        "cosmos_source": str(cosmos_source),
+        "checkpoint": str(checkpoint),
+        "dataset_stats": str(dataset_stats),
+        "text_embeddings": str(text_embeddings),
+        "vae_checkpoint": str(vae_checkpoint),
+        "libero_config_dir": str(libero_config_dir),
+    }
 
     options = {
         "suite": args.suite,

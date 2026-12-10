@@ -118,6 +118,39 @@ def test_cosmos_libero_rejects_existing_output_and_missing_paths(tmp_path):
         mod.build_plan(mod.build_parser().parse_args(argv))
 
 
+def test_cosmos_libero_resolves_policy_directory_automatically(tmp_path):
+    mod = _load(LIBERO_RUN, "cosmos_libero_run_dir")
+    (tmp_path / "cosmos").mkdir()
+    (tmp_path / "libero_cfg").mkdir()
+    (tmp_path / "vae.pt").write_bytes(b"vae")
+    policy_dir = tmp_path / "policy"
+    policy_dir.mkdir()
+    (policy_dir / "Cosmos-Policy-LIBERO.pt").write_bytes(b"ckpt")
+    (policy_dir / "libero_dataset_statistics.json").write_text("{}")
+    (policy_dir / "libero_t5_embeddings.pkl").write_bytes(b"emb")
+
+    args = mod.build_parser().parse_args(
+        [
+            "--cosmos-source",
+            str(tmp_path / "cosmos"),
+            "--checkpoint",
+            str(policy_dir),
+            "--vae-checkpoint",
+            str(tmp_path / "vae.pt"),
+            "--libero-config-dir",
+            str(tmp_path / "libero_cfg"),
+            "--output-dir",
+            str(tmp_path / "out"),
+            "--dry-run",
+        ]
+    )
+    plan = mod.build_plan(args)
+    assert plan["resources"]["checkpoint"].endswith("Cosmos-Policy-LIBERO.pt")
+    assert plan["resources"]["dataset_stats"].endswith("libero_dataset_statistics.json")
+    assert plan["resources"]["text_embeddings"].endswith("libero_t5_embeddings.pkl")
+    assert plan["options"]["model_config"] is None
+
+
 def test_cosmos_robocasa_dry_run_plan(tmp_path):
     mod = _load(ROBOCASA_RUN, "cosmos_robocasa_run_test")
     for name in ("cosmos", "robocasa"):

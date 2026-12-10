@@ -20,7 +20,10 @@ ROOT = Path(__file__).resolve().parents[3]
 if str(ROOT / "src") not in sys.path:
     sys.path.insert(0, str(ROOT / "src"))
 
-from robotics_bench.engines.cosmos import CosmosEngine  # noqa: E402
+from robotics_bench.engines.cosmos import (  # noqa: E402
+    CosmosEngine,
+    resolve_cosmos_assets,
+)
 from robotics_bench.optimizations.config import (  # noqa: E402
     TACTIC_IDS,
     OptimizationConfig,
@@ -31,28 +34,17 @@ from robotics_bench.profiling.task_report import (  # noqa: E402
     summarize,
 )
 from robotics_bench.protocols.static_runner import run_episode  # noqa: E402
-from robotics_bench.simulators.libero import LiberoSuite  # noqa: E402
-
-SUITE_STEP_LIMITS = {
-    "libero_spatial": 220,
-    "libero_object": 280,
-    "libero_goal": 300,
-    "libero_10": 520,
-}
-RESOURCE_FLAGS = (
-    "cosmos_source",
-    "checkpoint",
-    "dataset_stats",
-    "text_embeddings",
-    "vae_checkpoint",
-    "libero_config_dir",
-)
+from robotics_bench.simulators.libero import SUITE_STEP_LIMITS, LiberoSuite  # noqa: E402
 
 
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
-    for name in RESOURCE_FLAGS:
-        p.add_argument("--" + name.replace("_", "-"), type=Path, required=True)
+    p.add_argument("--cosmos-source", type=Path, required=True)
+    p.add_argument("--checkpoint", type=Path, required=True)
+    p.add_argument("--vae-checkpoint", type=Path, required=True)
+    p.add_argument("--dataset-stats", type=Path)
+    p.add_argument("--text-embeddings", type=Path)
+    p.add_argument("--libero-config-dir", type=Path, default=Path.home() / ".libero")
     p.add_argument("--gpu", type=int, required=True)
     p.add_argument("--output-dir", type=Path, required=True)
     p.add_argument("--suite", choices=SUITE_STEP_LIMITS, default="libero_object")
@@ -149,12 +141,23 @@ def main(argv: list[str] | None = None) -> int:
     if args.tiers is not None and len(set(args.tiers)) != len(args.tiers):
         raise ValueError("Duplicate tiers")
 
-    assets = {}
-    for name in RESOURCE_FLAGS:
-        path = getattr(args, name).expanduser().resolve()
+    cosmos_source = args.cosmos_source.expanduser().resolve()
+    vae_checkpoint = args.vae_checkpoint.expanduser().resolve()
+    libero_config_dir = args.libero_config_dir.expanduser().resolve()
+    for path in (cosmos_source, vae_checkpoint, libero_config_dir):
         if not path.exists():
             raise FileNotFoundError(path)
-        assets[name] = path
+    checkpoint, dataset_stats, text_embeddings = resolve_cosmos_assets(
+        args.checkpoint, args.dataset_stats, args.text_embeddings
+    )
+    assets = {
+        "cosmos_source": cosmos_source,
+        "checkpoint": checkpoint,
+        "dataset_stats": dataset_stats,
+        "text_embeddings": text_embeddings,
+        "vae_checkpoint": vae_checkpoint,
+        "libero_config_dir": libero_config_dir,
+    }
 
     os.environ.update(
         CUDA_VISIBLE_DEVICES=str(args.gpu),

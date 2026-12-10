@@ -17,6 +17,7 @@ if str(ROOT / "src") not in sys.path:
     sys.path.insert(0, str(ROOT / "src"))
 
 from robotics_bench import summary as summaries  # noqa: E402
+from robotics_bench.engines.cosmos import resolve_cosmos_assets  # noqa: E402
 from robotics_bench.optimizations.entry import (  # noqa: E402
     add_arguments,
     configuration,
@@ -28,25 +29,21 @@ from robotics_bench.protocols.static_runner import run_episode  # noqa: E402
 from robotics_bench.protocols.video_recorder import EpisodeVideoRecorder  # noqa: E402
 from robotics_bench.simulators.robocasa import TASK_MAX_STEPS  # noqa: E402
 
-RESOURCE_FLAGS = (
-    "cosmos_source",
-    "robocasa_source",
-    "checkpoint",
-    "dataset_stats",
-    "text_embeddings",
-    "vae_checkpoint",
-    "controller_config",
-)
-
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
-    for name in RESOURCE_FLAGS:
-        parser.add_argument(
-            "--" + name.replace("_", "-"),
-            type=Path,
-            required=True,
-        )
+    parser.add_argument("--cosmos-source", type=Path, required=True)
+    parser.add_argument("--robocasa-source", type=Path, required=True)
+    parser.add_argument(
+        "--checkpoint",
+        type=Path,
+        required=True,
+        help="Cosmos .pt checkpoint file or policy directory containing stats/embeddings",
+    )
+    parser.add_argument("--vae-checkpoint", type=Path, required=True)
+    parser.add_argument("--controller-config", type=Path, required=True)
+    parser.add_argument("--dataset-stats", type=Path)
+    parser.add_argument("--text-embeddings", type=Path)
     add_arguments(parser)
     parser.add_argument("--output-dir", type=Path, required=True)
     parser.add_argument("--gpu", help="Physical GPU index or UUID")
@@ -99,14 +96,30 @@ def build_plan(args: argparse.Namespace) -> dict:
     if max_steps < 1:
         raise ValueError("max_steps must be >= 1")
 
-    resources = {}
-    for name in RESOURCE_FLAGS:
-        path = getattr(args, name).expanduser().resolve()
+    cosmos_source = args.cosmos_source.expanduser().resolve()
+    robocasa_source = args.robocasa_source.expanduser().resolve()
+    vae_checkpoint = args.vae_checkpoint.expanduser().resolve()
+    controller_config = args.controller_config.expanduser().resolve()
+    for flag, path in (
+        ("--cosmos-source", cosmos_source),
+        ("--robocasa-source", robocasa_source),
+        ("--vae-checkpoint", vae_checkpoint),
+        ("--controller-config", controller_config),
+    ):
         if not path.exists():
-            raise FileNotFoundError(
-                f"Missing required path --{name.replace('_', '-')}: {path}"
-            )
-        resources[name] = str(path)
+            raise FileNotFoundError(f"Missing required path {flag}: {path}")
+    checkpoint, dataset_stats, text_embeddings = resolve_cosmos_assets(
+        args.checkpoint, args.dataset_stats, args.text_embeddings
+    )
+    resources = {
+        "cosmos_source": str(cosmos_source),
+        "robocasa_source": str(robocasa_source),
+        "checkpoint": str(checkpoint),
+        "dataset_stats": str(dataset_stats),
+        "text_embeddings": str(text_embeddings),
+        "vae_checkpoint": str(vae_checkpoint),
+        "controller_config": str(controller_config),
+    }
 
     reference = (
         args.reference_run.expanduser().resolve() if args.reference_run else None

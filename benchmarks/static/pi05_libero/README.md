@@ -11,12 +11,13 @@ bash benchmarks/static/pi05_libero/run.sh \
   --sim-source /path/to/vlash \
   --checkpoint /path/to/pi05_checkpoint \
   --tokenizer /path/to/paligemma_tokenizer \
-  --libero-config-dir /path/to/libero_config \
   --suite libero_object \
   --episodes 1 \
   --gpu 0 \
   --output-dir runs/static/pi05_libero/demo
 ```
+
+- `--libero-config-dir` 默认 `~/.libero`，可按需覆盖。
 
 - 仅查看运行计划：加 `--dry-run`（可省略 `--gpu`）。
 - 论文异步调度：加 `--overlap-actions 2`（自动切换为 `--schedule paper_async`）。

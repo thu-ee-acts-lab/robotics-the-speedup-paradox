@@ -10,16 +10,16 @@
 bash benchmarks/static/cosmos_robocasa/run.sh \
   --cosmos-source /path/to/cosmos-policy \
   --robocasa-source /path/to/robocasa \
-  --checkpoint /path/to/cosmos_robocasa.pt \
-  --dataset-stats /path/to/dataset_statistics.json \
-  --text-embeddings /path/to/text_embeddings.pkl \
-  --vae-checkpoint /path/to/wan_vae.pt \
+  --checkpoint /path/to/Cosmos-Policy-RoboCasa-Predict2-2B \
+  --vae-checkpoint /path/to/tokenizer.pth \
   --controller-config /path/to/controller_config.json \
   --task TurnOffMicrowave \
   --episodes 1 \
   --gpu 0 \
   --output-dir runs/static/cosmos_robocasa/demo
 ```
+
+- `--checkpoint` 可直接传模型目录（自动解析 `*.pt`、`*dataset_statistics.json`、`*t5_embeddings.pkl`），也可通过 `--dataset-stats` / `--text-embeddings` 单独覆盖。
 
 - 仅查看运行计划：加 `--dry-run`（可省略 `--gpu`）。
 - 论文异步调度：加 `--overlap-actions 8`（自动切换为 `--schedule paper_async`）。

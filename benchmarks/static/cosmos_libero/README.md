@@ -9,16 +9,15 @@
 ```bash
 bash benchmarks/static/cosmos_libero/run.sh \
   --cosmos-source /path/to/cosmos-policy \
-  --checkpoint /path/to/cosmos_libero.pt \
-  --dataset-stats /path/to/dataset_statistics.json \
-  --text-embeddings /path/to/text_embeddings.pkl \
-  --vae-checkpoint /path/to/wan_vae.pt \
-  --libero-config-dir /path/to/libero_config \
+  --checkpoint /path/to/Cosmos-Policy-LIBERO-Predict2-2B \
+  --vae-checkpoint /path/to/tokenizer.pth \
   --suite libero_object \
   --episodes 1 \
   --gpu 0 \
   --output-dir runs/static/cosmos_libero/demo
 ```
+
+- `--checkpoint` 可直接传模型目录（自动解析目录下的 `*.pt`、`*dataset_statistics.json`、`*t5_embeddings.pkl`），也可传 `.pt` 文件并通过 `--dataset-stats` / `--text-embeddings` 单独覆盖；`--libero-config-dir` 默认 `~/.libero`。
 
 - 仅查看运行计划：加 `--dry-run`（可省略 `--gpu`）。
 - 论文异步调度：加 `--overlap-actions 8`（自动切换为 `--schedule paper_async`）。

@@ -27,22 +27,16 @@ from robotics_bench.protocols.case_run import egl_index, write_json  # noqa: E40
 from robotics_bench.protocols.paper_async import paper_async_contract  # noqa: E402
 
 SUITES = ("libero_spatial", "libero_object", "libero_goal", "libero_10", "libero_90")
-RESOURCE_FLAGS = (
-    "sim_source",
-    "checkpoint",
-    "tokenizer",
-    "libero_config_dir",
-)
 
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
-    for name in RESOURCE_FLAGS:
-        parser.add_argument(
-            "--" + name.replace("_", "-"),
-            type=Path,
-            required=True,
-        )
+    parser.add_argument("--sim-source", type=Path, required=True)
+    parser.add_argument("--checkpoint", type=Path, required=True)
+    parser.add_argument("--tokenizer", type=Path, required=True)
+    parser.add_argument(
+        "--libero-config-dir", type=Path, default=Path.home() / ".libero"
+    )
     add_arguments(parser)
     parser.add_argument("--output-dir", type=Path, required=True)
     parser.add_argument("--gpu", help="Physical GPU index or UUID")
@@ -96,7 +90,7 @@ def build_plan(args: argparse.Namespace) -> dict:
         raise ValueError("Owned optimizations require --no-compile-model")
 
     resources = {}
-    for name in RESOURCE_FLAGS:
+    for name in ("sim_source", "checkpoint", "tokenizer", "libero_config_dir"):
         path = getattr(args, name).expanduser().resolve()
         if not path.exists():
             raise FileNotFoundError(
