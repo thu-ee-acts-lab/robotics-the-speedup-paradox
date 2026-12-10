@@ -8,13 +8,13 @@ if not torch.cuda.is_available():
         "CUDA is required for Cosmos GPU fusion checks", allow_module_level=True
     )
 
-from robotics_kernels.ampere_ada.modulation import (
+from robotics_kernels.ampere_ada.prequant import (
     prepare_modulation,
     prepare_norm_modulation,
     prepare_residual_norm_modulation,
 )
+from robotics_kernels.common.attention import rmsnorm_rope_qk_bshd
 from robotics_kernels.common.fused import gated_residual, modulate
-from robotics_kernels.common.qk_rope import rmsnorm_rope_qk_bshd
 
 
 def test_strided_chunk_views_match_contiguous_bit_for_bit():

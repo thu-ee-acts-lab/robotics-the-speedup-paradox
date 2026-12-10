@@ -17,8 +17,8 @@
 | 完整路径 | 角色与职责 | 关键符号 / 行号 |
 | --- | --- | --- |
 | [`src/robotics_bench/optimizations/psi0.py`](../src/robotics_bench/optimizations/psi0.py) | **Ψ₀ 优化适配主入口**（上下文管理器动态注入，退出自动恢复原模型） | `optimize_psi0`（[L154-L1202](../src/robotics_bench/optimizations/psi0.py#L154-L1202)）、`_pack_linears`（[L31-L47](../src/robotics_bench/optimizations/psi0.py#L31-L47)）、`_get_time_table`（[L911-L951](../src/robotics_bench/optimizations/psi0.py#L911-L951)）、`_fast_sample`（[L953-L1092](../src/robotics_bench/optimizations/psi0.py#L953-L1092)）、分阶段 CUDA Graph（[L1094-L1198](../src/robotics_bench/optimizations/psi0.py#L1094-L1198)） |
-| [`src/robotics_kernels/common/psi_fused.py`](../src/robotics_kernels/common/psi_fused.py) | **Ψ₀ 专用无损 Triton 融合算子库**（5 个单遍融合 kernel） | `fused_qkv_rope_bhsd`（[L63-L92](../src/robotics_kernels/common/psi_fused.py#L63-L92)）、`fused_qkv_rmsnorm_rope_gqa_bhsd`（[L163-L200](../src/robotics_kernels/common/psi_fused.py#L163-L200)）、`fused_swiglu`（[L221-L232](../src/robotics_kernels/common/psi_fused.py#L221-L232)）、`fused_residual_rmsnorm`（[L260-L287](../src/robotics_kernels/common/psi_fused.py#L260-L287)）、`fused_joint_qkv_bhsd`（[L330-L364](../src/robotics_kernels/common/psi_fused.py#L330-L364)） |
-| [`src/robotics_kernels/common/fused.py`](../src/robotics_kernels/common/fused.py) | **公共无损逐点 Triton 算子库**（保持严格 BF16 舍入边界） | `gated_residual`（[L141-L172](../src/robotics_kernels/common/fused.py#L141-L172)）、`modulate`（[L280-L306](../src/robotics_kernels/common/fused.py#L280-L306)） |
+| [`src/robotics_kernels/common/attention.py`](../src/robotics_kernels/common/attention.py) | **通用注意力 QKV/QK-Norm/RoPE 融合算子库** | `fused_qkv_rope_bhsd`、`fused_qkv_rmsnorm_rope_gqa_bhsd`、`fused_joint_qkv_bhsd` |
+| [`src/robotics_kernels/common/fused.py`](../src/robotics_kernels/common/fused.py) | **通用无损逐点与归一化 Triton 算子库** | `gated_residual`、`modulate`、`fused_swiglu`、`fused_residual_rmsnorm` |
 | [`src/robotics_bench/models/psi0/modeling_psi0.py`](../src/robotics_bench/models/psi0/modeling_psi0.py) | **独立纯 PyTorch 原版 Ψ₀ 模型定义**（零优化代码耦合） | `Psi0Config`（[L31-L91](../src/robotics_bench/models/psi0/modeling_psi0.py#L31-L91)）、`Psi0RMSNorm`（[L93-L106](../src/robotics_bench/models/psi0/modeling_psi0.py#L93-L106)）、`apply_rope`（[L114-L123](../src/robotics_bench/models/psi0/modeling_psi0.py#L114-L123)）、`Psi0Model` |
 | [`src/robotics_bench/optimizations/config.py`](../src/robotics_bench/optimizations/config.py) | **优化开关与精度契约定义**（纯 CPU，无 torch 顶层依赖） | `PSI0_SWITCHES`（[L116-L129](../src/robotics_bench/optimizations/config.py#L116-L129)）、`MODEL_SWITCHES["psi0"]`（[L131-L135](../src/robotics_bench/optimizations/config.py#L131-L135)） |
 | [`src/robotics_bench/optimizations/patching.py`](../src/robotics_bench/optimizations/patching.py) | **非侵入式 Monkey-Patch 管理器**（保证退出上下文后完整回滚） | `Patches`（`set` / `bind` / `restore`） |
@@ -57,7 +57,7 @@ lossless_switches = (
 2. **Language 28 层 Gate+Up 合并 + 单遍融合 SwiGLU**
    - **优化前**：分别跑 `gate_proj`、`up_proj`，再额外发射 `F.silu(gate) * up` 读写中间激活。
    - **优化方式**：合并为 `merged_gate_up`；BF16 无损模式下由 Triton kernel `fused_swiglu` 一次读取 `(..., 2*I)`，在寄存器内按 BF16 舍入边界完成 `(g * sigmoid(g)).bf16 * u` 并写出 `(..., I)`。
-   - **代码位置**：[`src/robotics_bench/optimizations/psi0.py`](../src/robotics_bench/optimizations/psi0.py#L218-L221)、[`src/robotics_bench/optimizations/psi0.py`](../src/robotics_bench/optimizations/psi0.py#L664-L682)、[`src/robotics_kernels/common/psi_fused.py`](../src/robotics_kernels/common/psi_fused.py#L203-L232)。
+   - **代码位置**：[`src/robotics_bench/optimizations/psi0.py`](../src/robotics_bench/optimizations/psi0.py#L218-L221)、[`src/robotics_bench/optimizations/psi0.py`](../src/robotics_bench/optimizations/psi0.py#L664-L682)、[`src/robotics_kernels/common/fused.py`](../src/robotics_kernels/common/fused.py)。
 3. **Language 28 层原生 GQA SDPA（消除 56 次 `repeat_interleave` 拷贝）**
    - **优化前**：Qwen3-VL 文本主干为 `16Q / 8KV` GQA，原版在 Attention 前对 `K`、`V` 手动执行 `repeat_interleave(2)`，每层产生 2 次、28 层共 **56 次**纯拷贝 kernel。
    - **优化方式**：直接调用 PyTorch 原生 `F.scaled_dot_product_attention(q, k, v, is_causal=True, enable_gqa=True)`，零扩展拷贝。
@@ -65,7 +65,7 @@ lossless_switches = (
 4. **Language 28 层单遍残差 + RMSNorm 融合**
    - **优化前**：`hidden_states = hidden_states + attn_out` 写回 HBM 后，紧接着 `post_attention_layernorm(hidden_states)` 再次读回整个张量。
    - **优化方式**：Triton kernel `fused_residual_rmsnorm` 一次读入 `(x, delta)`，同时写出精确 BF16 残差 `res_out` 与归一化结果 `norm_out`，省去 1 次完整 HBM 往返。
-   - **代码位置**：[`src/robotics_bench/optimizations/psi0.py`](../src/robotics_bench/optimizations/psi0.py#L723-L748)、[`src/robotics_kernels/common/psi_fused.py`](../src/robotics_kernels/common/psi_fused.py#L235-L287)。
+   - **代码位置**：[`src/robotics_bench/optimizations/psi0.py`](../src/robotics_bench/optimizations/psi0.py#L723-L748)、[`src/robotics_kernels/common/fused.py`](../src/robotics_kernels/common/fused.py)。
 5. **Action DiT 6 层双流 QKV 合并 + 第 5 层死分支裁切**
    - **优化前**：每个 DiT 块分别跑 6 次独立线性投影（Action 流 `to_q/k/v` + Obs 流 `add_q/k/v_proj`），且最后一层（第 5 层 `context_pre_only=True`）仍计算了会被丢弃的 `add_q_proj`。
    - **优化方式**：Action 流合并为 `merged_act_qkv`；Obs 流前 5 层合并为 `merged_obs_qkv`，**第 5 层直接裁掉 `add_q_proj`，仅打包 `merged_obs_kv`**，数学上完全等价。
@@ -73,18 +73,18 @@ lossless_switches = (
 6. **Action DiT 单遍双流 Joint QKV 重排（消除 180 次 `torch.cat` 拷贝）**
    - **优化前**：6 层 × 10 步去噪中，每层都要对 Action 与 Obs 的 Q/K/V 分别 `chunk -> reshape -> transpose(1,2) -> torch.cat(..., dim=2)`，共产生 **180 次 `catarray` 与转置拷贝**。
    - **优化方式**：Triton kernel `fused_joint_qkv_bhsd` 直接将打包的 `aq` 和 `oq` 写入 SDPA 所需的连续联合张量 `(1, H, T_act + T_obs, D)`（第 5 层开启 `trim_obs_q=True`，仅写 `T_act` 长度的 Q）。
-   - **代码位置**：[`src/robotics_bench/optimizations/psi0.py`](../src/robotics_bench/optimizations/psi0.py#L778-L798)、[`src/robotics_kernels/common/psi_fused.py`](../src/robotics_kernels/common/psi_fused.py#L290-L364)。
+   - **代码位置**：[`src/robotics_bench/optimizations/psi0.py`](../src/robotics_bench/optimizations/psi0.py#L778-L798)、[`src/robotics_kernels/common/attention.py`](../src/robotics_kernels/common/attention.py)。
 
 ### 2.2 `rope`（Vision & Language 注意力前处理单遍融合）
 
 1. **Vision 24 层：QKV 切分 + 2D RoPE + BHSD 转置单遍融合**
    - **优化前**：每层执行 `reshape -> permute -> unbind -> apply_rope -> transpose(0,1) -> unsqueeze(0)`，多达 6–8 个小算子与中间缓冲区。
    - **优化方式**：Triton kernel `fused_qkv_rope_bhsd` 以 `(seq, num_heads)` 网格一次读入 `(seq, 3*H*D)`，在寄存器内对 Q/K 执行 half-split 2D RoPE，直接写出连续 `(1, H, seq, D)` 的 Q、K、V。
-   - **代码位置**：[`src/robotics_bench/optimizations/psi0.py`](../src/robotics_bench/optimizations/psi0.py#L489-L498)、[`src/robotics_kernels/common/psi_fused.py`](../src/robotics_kernels/common/psi_fused.py#L23-L92)。
+   - **代码位置**：[`src/robotics_bench/optimizations/psi0.py`](../src/robotics_bench/optimizations/psi0.py#L489-L498)、[`src/robotics_kernels/common/attention.py`](../src/robotics_kernels/common/attention.py)。
 2. **Language 28 层：QKV 切分 + Q/K RMSNorm + M-RoPE + GQA BHSD 转置单遍融合**
    - **优化前**：每层需 `split -> reshape -> q_norm/k_norm -> transpose -> apply_rope`，多次读写 HBM。
    - **优化方式**：Triton kernel `fused_qkv_rmsnorm_rope_gqa_bhsd` 在寄存器内对 Q（`0..HQ-1`）与 K（`0..HKV-1`）先做 per-head FP32 归约 RMSNorm（严格保留 BF16 中间舍入），再立即做 half-split RoPE 并直接写出 `(B, Hq/Hkv, seq, D)`。
-   - **代码位置**：[`src/robotics_bench/optimizations/psi0.py`](../src/robotics_bench/optimizations/psi0.py#L596-L615)、[`src/robotics_kernels/common/psi_fused.py`](../src/robotics_kernels/common/psi_fused.py#L95-L200)。
+   - **代码位置**：[`src/robotics_bench/optimizations/psi0.py`](../src/robotics_bench/optimizations/psi0.py#L596-L615)、[`src/robotics_kernels/common/attention.py`](../src/robotics_kernels/common/attention.py)。
 
 ### 2.3 `condition_cache`（10 步去噪循环不变量外提缓存）
 
@@ -118,7 +118,7 @@ lossless_switches = (
 | --- | --- | --- |
 | **CPU 侧框架发射与同步开销（Host Overhead）** | **已深度优化** | 通过 `cuda_graph`（[`psi0.py#L1094-L1198`](../src/robotics_bench/optimizations/psi0.py#L1094-L1198)）+ `condition_cache` 外提 `.item()`（[`psi0.py#L911-L951`](../src/robotics_bench/optimizations/psi0.py#L911-L951)），稳态推理 `Wall - GPU` 差值已压至 `< 0.2 ms` |
 | **设备无关结构优化（CPU/GPU 通用）** | **已覆盖** | `projection_fusion` 权重拼接、Block 5 裁掉 `add_q_proj`、原生 `enable_gqa=True` SDPA、`condition_cache` 在 CPU 上同样生效 |
-| **CPU 专用计算算子（AVX/OpenMP/oneDNN）** | **未做** | 所有自定义融合算子（[`psi_fused.py`](../src/robotics_kernels/common/psi_fused.py)、[`fused.py`](../src/robotics_kernels/common/fused.py)）均为 CUDA Triton kernel，入口显式检查 `x.is_cuda`，CPU 张量自动回退原生 PyTorch eager |
+| **CPU 专用计算算子（AVX/OpenMP/oneDNN）** | **未做** | 所有自定义融合算子（[`attention.py`](../src/robotics_kernels/common/attention.py)、[`fused.py`](../src/robotics_kernels/common/fused.py)）均为 CUDA Triton kernel，入口显式检查 `x.is_cuda`，CPU 张量自动回退原生 PyTorch eager |
 | **GPU 外端到端链路（图像解码/Resize/Tokenizer/H2D 重叠）** | **未覆盖（待部署期补齐）** | [`benchmarks/inference/bench_synthetic.py`](../benchmarks/inference/bench_synthetic.py#L990-L1055) 直接输入 GPU 合成张量；接入真实相机与机器人控制循环时，需额外评估 CPU 图像预处理开销并视情况引入 Pinned Memory + 多 CUDA Stream 异步 H2D 重叠 |
 
 ---

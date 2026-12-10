@@ -1,6 +1,9 @@
 """Independent Cosmos DiT switches with explicit numerical boundaries."""
 
 from contextlib import contextmanager, ExitStack
+
+from robotics_kernels.common.packed import PackedInput, PackedInputBundle
+
 from .patching import Patches
 from .config import ATTENTION_SWITCHES, CONVOLUTION_SWITCHES, MODEL_SWITCHES
 
@@ -29,8 +32,9 @@ def _modulation(x, norm, scale, shift, enabled):
         return PackedFpActivations({fp_prec: packed}).with_leading_shape(x.shape[:-1])
     formats = getattr(norm, "_robotics_quant_bits", ())
     if formats:
-        from robotics_kernels.ampere_ada.modulation import (
+        from robotics_kernels.ampere_ada.prequant import (
             PackedActivations,
+            prepare_dual_modulation_quant,
             prepare_modulation,
             prepare_norm_modulation,
         )
@@ -40,10 +44,6 @@ def _modulation(x, norm, scale, shift, enabled):
         shift = shift.reshape(b * t, 1, d)
         if getattr(norm, "_robotics_norm_quant", False):
             if set(formats) == {4, 8}:
-                from robotics_kernels.ampere_ada.prequant import (
-                    prepare_dual_modulation_quant,
-                )
-
                 return prepare_dual_modulation_quant(
                     x.reshape(b * t, h * w, d), scale, shift, eps=norm.eps
                 ).with_leading_shape(x.shape[:-1])
@@ -56,10 +56,6 @@ def _modulation(x, norm, scale, shift, enabled):
         else:
             y = norm(x)
             if set(formats) == {4, 8}:
-                from robotics_kernels.ampere_ada.prequant import (
-                    prepare_dual_modulation_quant,
-                )
-
                 return prepare_dual_modulation_quant(
                     y.reshape(b * t, h * w, d), scale, shift
                 ).with_leading_shape(x.shape[:-1])
@@ -82,7 +78,7 @@ def _modulation(x, norm, scale, shift, enabled):
 
 
 def _attention_input(value, leading_shape):
-    if getattr(value, "_robotics_packed_input", False):
+    if isinstance(value, (PackedInput, PackedInputBundle)):
         return value.with_leading_shape(leading_shape)
     return value.reshape(*leading_shape, value.shape[-1])
 
@@ -112,7 +108,7 @@ def _residual_modulation(
         ).with_leading_shape(x.shape[:-1])
     formats = getattr(norm, "_robotics_quant_bits", ())
     if getattr(norm, "_robotics_norm_quant", False) and len(formats) == 1:
-        from robotics_kernels.ampere_ada.modulation import (
+        from robotics_kernels.ampere_ada.prequant import (
             PackedActivations,
             prepare_residual_norm_modulation,
         )
@@ -136,7 +132,7 @@ def _residual_modulation(
 
 def _bind_qk_norm_rope(net, dit, patches: Patches, report: dict):
     """Replace separate self-attn Q/K RMSNorm + 3D RoPE with 1 fused Triton kernel."""
-    from robotics_kernels.common.qk_rope import rmsnorm_rope_qk_bshd
+    from robotics_kernels.common.attention import rmsnorm_rope_qk_bshd
 
     def _compute_qkv_fused(module, x, context=None, rope_emb=None):
         q = module.q_proj(x)

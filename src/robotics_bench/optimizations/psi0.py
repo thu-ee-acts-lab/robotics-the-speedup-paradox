@@ -24,8 +24,31 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 
+from robotics_kernels.common.packed import PackedInput, PackedInputBundle
+
 from .config import MODEL_SWITCHES
 from .patching import Patches
+
+try:
+    from robotics_kernels.common.attention import (
+        fused_joint_qkv_bhsd,
+        fused_qkv_rmsnorm_rope_gqa_bhsd,
+        fused_qkv_rope_bhsd,
+    )
+    from robotics_kernels.common.fused import (
+        fused_residual_rmsnorm,
+        fused_swiglu,
+        gated_residual,
+        modulate,
+    )
+except ImportError:  # triton is optional on CPU-only environments
+    fused_joint_qkv_bhsd = None
+    fused_qkv_rmsnorm_rope_gqa_bhsd = None
+    fused_qkv_rope_bhsd = None
+    fused_residual_rmsnorm = None
+    fused_swiglu = None
+    gated_residual = None
+    modulate = None
 
 
 def _pack_linears(linears):
@@ -52,22 +75,18 @@ def _modulate(x, norm, scale, shift, *, enabled: bool, quant_spec=None):
         if isinstance(quant_spec, str):
             from robotics_kernels.blackwell.prequant import prepare_norm_modulation
         else:
-            from robotics_kernels.ampere_ada.modulation import prepare_norm_modulation
+            from robotics_kernels.ampere_ada.prequant import prepare_norm_modulation
 
         return prepare_norm_modulation(x, scale, shift, quant_spec, eps=norm.eps)
     y = norm(x)
     if not enabled or not y.is_cuda:
         return y * (1 + scale) + shift
-    from robotics_kernels.common.fused import modulate
-
     return modulate(y, scale, shift)
 
 
 def _residual(x, y, gate, *, enabled: bool):
     if not enabled or not x.is_cuda:
         return x + gate * y
-    from robotics_kernels.common.fused import gated_residual
-
     return gated_residual(x, y, gate)
 
 
@@ -89,7 +108,7 @@ def _residual_modulate(
                 prepare_residual_norm_modulation,
             )
         else:
-            from robotics_kernels.ampere_ada.modulation import (
+            from robotics_kernels.ampere_ada.prequant import (
                 prepare_residual_norm_modulation,
             )
 
@@ -142,12 +161,10 @@ def _prequant_module(precision: str):
 
 
 def _apply_linear_or_packed(linear, x):
-    if hasattr(x, "data") and hasattr(x, "scales"):
+    if isinstance(x, PackedInput):
         return linear.forward_packed(x)
-    if getattr(x, "_robotics_packed_input", False):
-        if hasattr(x, "for_precision"):
-            return linear.forward_packed(x.for_precision(linear.precision))
-        return linear.forward_packed(x.for_bits(linear.bits))
+    if isinstance(x, PackedInputBundle):
+        return linear.forward_packed(x.select_for(linear))
     return linear(x)
 
 
@@ -490,10 +507,6 @@ def optimize_psi0(model, config):
                         qkv = _apply_linear_or_packed(attn.qkv, hidden_states)
                         cos, sin = position_embeddings
                         if use_rope and qkv.is_cuda:
-                            from robotics_kernels.common.psi_fused import (
-                                fused_qkv_rope_bhsd,
-                            )
-
                             q, k, v = fused_qkv_rope_bhsd(qkv, cos, sin, attn.num_heads)
                         else:
                             seq = qkv.shape[0]
@@ -598,10 +611,6 @@ def optimize_psi0(model, config):
                     if hasattr(attn, "merged_qkv"):
                         qkv = _apply_linear_or_packed(attn.merged_qkv, hidden_states)
                         if use_rope and qkv.is_cuda:
-                            from robotics_kernels.common.psi_fused import (
-                                fused_qkv_rmsnorm_rope_gqa_bhsd,
-                            )
-
                             q, k, v = fused_qkv_rmsnorm_rope_gqa_bhsd(
                                 qkv,
                                 attn.q_norm.weight,
@@ -676,8 +685,6 @@ def optimize_psi0(model, config):
                                 pq.prepare_silu_mul_quant(gate, up, quant_spec)
                             )
                         if gu.is_cuda and not quant_text:
-                            from robotics_kernels.common.psi_fused import fused_swiglu
-
                             return mlp.down_proj(fused_swiglu(gu))
                         gate, up = gu.chunk(2, dim=-1)
                     else:
@@ -724,10 +731,6 @@ def optimize_psi0(model, config):
 
                     def _text_layer_bf16_fwd(lyr, hidden_states, position_embeddings):
                         if hidden_states.is_cuda:
-                            from robotics_kernels.common.psi_fused import (
-                                fused_residual_rmsnorm,
-                            )
-
                             attn_out = lyr.self_attn(
                                 lyr.input_layernorm(hidden_states), position_embeddings
                             )
@@ -788,10 +791,6 @@ def optimize_psi0(model, config):
                         bsz, t_act = aq.shape[0], aq.shape[1]
                         t_obs = oq.shape[1]
                         if aq.is_cuda and bsz == 1:
-                            from robotics_kernels.common.psi_fused import (
-                                fused_joint_qkv_bhsd,
-                            )
-
                             q_all, k_all, v_all = fused_joint_qkv_bhsd(
                                 aq, oq, attn.heads, trim_obs_q=trim_obs_q
                             )

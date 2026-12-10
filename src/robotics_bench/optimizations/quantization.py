@@ -1,6 +1,9 @@
 """Model-specific selection above independently owned precision backends."""
 
 from contextlib import contextmanager
+
+from robotics_kernels.common.packed import PackedInput, PackedInputBundle
+
 from .patching import Patches
 
 
@@ -247,11 +250,11 @@ def quantize_linears(
                             for m in siblings:
 
                                 def forward_fp(linear, x, cache=cache, prec=precision):
-                                    if getattr(x, "_robotics_packed_input", False):
+                                    if isinstance(x, PackedInputBundle):
                                         return linear.forward_packed(
                                             x.for_precision(prec)
                                         )
-                                    if hasattr(x, "data") and hasattr(x, "scales"):
+                                    if isinstance(x, PackedInput):
                                         return linear.forward_packed(x)
                                     return linear.forward_packed(cache.get(x))
 

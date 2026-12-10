@@ -1,6 +1,6 @@
 """Unified Triton Rule-1 Pre-Quant kernels for Blackwell FP8 (E4M3 / MXFP8) & NVFP4 (W4A4).
 
-Mirrors `ampere_ada/prequant.py` + `ampere_ada/modulation.py` with identical
+Mirrors `ampere_ada/prequant.py` with identical
 call semantics so every model adapter (Cosmos, PI0.5, Psi0) can apply the same
 4 universal fusion rules uniformly across INT8/INT4 (Ampere/Ada) and FP8/NVFP4
 (Blackwell / Jetson AGX Thor SM110).
@@ -34,13 +34,19 @@ from ..common.activations import (
     gelu_tanh_fp32 as _gelu_tanh,
     silu_fp32,
 )
+from ..common.packed import PackedInput, PackedInputBundle
+from .mxfp8_linear import (
+    SUPPORTED_PREFILL_MXFP8_ROLES,
+    fp8_prefill_mxfp8_enabled,
+    resolve_fp8_prefill_mxfp8_roles,
+)
 
 _FP8_MAX = 448.0
 _FP8_MIN_SCALE = 1.0e-12
 
 
 @dataclass
-class PackedFpActivation:
+class PackedFpActivation(PackedInput):
     """Packed Blackwell FP8 / MXFP8 / NVFP4 activation mirroring `PackedActivation`."""
 
     data: torch.Tensor
@@ -50,21 +56,9 @@ class PackedFpActivation:
     precision: str
     format_version: str
 
-    def with_leading_shape(self, leading_shape: tuple[int, ...]) -> PackedFpActivation:
-        return PackedFpActivation(
-            self.data,
-            self.scales,
-            tuple(leading_shape),
-            self.logical_k,
-            self.precision,
-            self.format_version,
-        )
 
-
-class PackedFpActivations:
-    """Multi-precision container mirroring `ampere_ada.modulation.PackedActivations`."""
-
-    _robotics_packed_input = True
+class PackedFpActivations(PackedInputBundle):
+    """Multi-precision container mirroring `ampere_ada.prequant.PackedActivations`."""
 
     def __init__(self, packs: dict[str, PackedFpActivation]):
         if not packs:
@@ -74,10 +68,8 @@ class PackedFpActivations:
     def for_precision(self, precision: str) -> PackedFpActivation:
         return self.packs[precision]
 
-    @property
-    def shape(self) -> tuple[int, ...]:
-        first = next(iter(self.packs.values()))
-        return (*first.shape, first.logical_k)
+    def select_for(self, consumer) -> PackedFpActivation:
+        return self.for_precision(consumer.precision)
 
     @property
     def dtype(self) -> torch.dtype:
@@ -88,9 +80,6 @@ class PackedFpActivations:
         first = next(iter(self.packs.values()))
         return first.data.device
 
-    def to(self, *args, **kwargs) -> PackedFpActivations:
-        return self
-
     def with_leading_shape(self, leading_shape: tuple[int, ...]) -> PackedFpActivations:
         return PackedFpActivations(
             {k: v.with_leading_shape(leading_shape) for k, v in self.packs.items()}
@@ -100,12 +89,6 @@ class PackedFpActivations:
 def _use_mxfp8_for_fp8(rows: int, k: int) -> bool:
     if rows < 128 or k % 32 != 0:
         return False
-    from .fp8_linear import (
-        SUPPORTED_PREFILL_MXFP8_ROLES,
-        fp8_prefill_mxfp8_enabled,
-        resolve_fp8_prefill_mxfp8_roles,
-    )
-
     if not fp8_prefill_mxfp8_enabled():
         return False
     roles = resolve_fp8_prefill_mxfp8_roles()

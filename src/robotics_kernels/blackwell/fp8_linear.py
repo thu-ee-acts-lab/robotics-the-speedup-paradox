@@ -16,29 +16,36 @@ from robotics_kernels.blackwell.extension_loader import (
     load_extension,
     operator_namespace,
 )
+from robotics_kernels.blackwell.mxfp8_linear import (
+    PREFILL_MXFP8_ENABLED_ENV as PREFILL_MXFP8_ENABLED_ENV,
+    PREFILL_MXFP8_ROLES_ENV as PREFILL_MXFP8_ROLES_ENV,
+    SUPPORTED_PREFILL_MXFP8_ROLES as SUPPORTED_PREFILL_MXFP8_ROLES,
+    fp8_prefill_mxfp8_enabled,
+    mxfp8_ops,
+    resolve_fp8_prefill_mxfp8_roles,
+)
+from robotics_kernels.common.packed import PackedInput, PackedInputBundle
+
+try:
+    from robotics_kernels.blackwell.prequant import prepare_fp_activation
+except ImportError:  # triton is optional on CPU-only environments
+    prepare_fp_activation = None
 
 
 OP_NAMESPACE = "robotics_cutlass_fp8"
 EXTENSION_ENV = "ROBOTICS_CUTLASS_FP8_SO"
 DECODE_POLICY_ENV = "ROBOTICS_FP8_DECODE_POLICY"
 SWAP_AB_ENV = "ROBOTICS_FP8_SWAP_AB"
-PREFILL_MXFP8_ROLES_ENV = "ROBOTICS_FP8_PREFILL_MXFP8_ROLES"
-PREFILL_MXFP8_ENABLED_ENV = "ROBOTICS_FP8_PREFILL_MXFP8_ENABLED"
-SUPPORTED_PREFILL_MXFP8_ROLES = {
-    "attn_qkv",
-    "attn_o",
-    "mlp_gate_up",
-    "mlp_down",
-    "dit_qkv",
-    "dit_o",
-    "dit_fc1",
-    "dit_fc2",
-    "vision_qkv",
-    "vision_o",
-    "vision_fc1",
-    "vision_fc2",
-    "linear",
-}
+WIDE_PREFILL_ROLES = frozenset(
+    {
+        "attn_qkv",
+        "attn_o",
+        "mlp_gate_up",
+        "vision_attn_qkv",
+        "vision_mlp_down",
+        "lm_head",
+    }
+)
 LOW_CLOCK_THRESHOLD_ENV = "ROBOTICS_FP8_LOW_CLOCK_THRESHOLD_HZ"
 GPU_DEVFREQ_ENV = "THOR_GPU_DEVFREQ_DIR"
 DEFAULT_GPU_DEVFREQ_DIR = Path("/sys/class/devfreq/gpu-gpc-0")
@@ -82,35 +89,6 @@ class Fp8DecodePolicyStatus:
 
 _DECODE_POLICY_STATUS: Fp8DecodePolicyStatus | None = None
 _SWAP_AB_ENABLED: bool | None = None
-
-
-def resolve_fp8_prefill_mxfp8_roles(value: str | None = None) -> frozenset[str]:
-    raw = (
-        (os.environ.get(PREFILL_MXFP8_ROLES_ENV, "") if value is None else value)
-        .strip()
-        .lower()
-    )
-    if not raw or raw in {"none", "off"}:
-        return frozenset()
-    if raw in {"attention", "all"}:
-        return frozenset(SUPPORTED_PREFILL_MXFP8_ROLES)
-    roles = frozenset(item.strip() for item in raw.split(",") if item.strip())
-    unknown = sorted(roles - SUPPORTED_PREFILL_MXFP8_ROLES)
-    if unknown:
-        raise ValueError(
-            f"{PREFILL_MXFP8_ROLES_ENV} contains unsupported roles: "
-            + ", ".join(unknown)
-        )
-    return roles
-
-
-def fp8_prefill_mxfp8_enabled() -> bool:
-    return os.environ.get(PREFILL_MXFP8_ENABLED_ENV, "1").strip().lower() in {
-        "1",
-        "true",
-        "yes",
-        "on",
-    }
 
 
 @dataclass
@@ -423,8 +401,6 @@ class Fp8CutlassLinear(nn.Module):
         mxfp8_weight = None
         mxfp8_weight_scale = None
         if want_mxfp8:
-            from robotics_kernels.blackwell.mxfp8_linear import mxfp8_ops
-
             mxfp8_weight, mxfp8_weight_scale = mxfp8_ops().pack(weight)
         return cls(
             packed_weight=packed[0],
@@ -471,8 +447,6 @@ class Fp8CutlassLinear(nn.Module):
         )
 
     def forward_mxfp8(self, input_tensor: torch.Tensor) -> torch.Tensor:
-        from robotics_kernels.blackwell.mxfp8_linear import mxfp8_ops
-
         self._mxfp8_prefill_calls += 1
         leading_shape = input_tensor.shape[:-1]
         matrix = (
@@ -498,18 +472,12 @@ class Fp8CutlassLinear(nn.Module):
         input_scale: torch.Tensor | None = None,
         leading_shape: tuple[int, ...] | torch.Size | None = None,
     ) -> torch.Tensor:
-        if (
-            input_scale is None
-            and hasattr(packed_input, "data")
-            and hasattr(packed_input, "scales")
-        ):
-            fmt = getattr(packed_input, "format_version", "")
+        if input_scale is None and isinstance(packed_input, PackedInput):
+            fmt = packed_input.format_version
             leading_shape = packed_input.shape
             input_scale = packed_input.scales
             packed_data = packed_input.data
             if fmt == "cutlass-mxfp8-blk32-v1" and self.mxfp8_weight.numel() > 0:
-                from robotics_kernels.blackwell.mxfp8_linear import mxfp8_ops
-
                 self._mxfp8_prefill_calls += 1
                 output = mxfp8_ops().linear(
                     packed_data,
@@ -526,18 +494,10 @@ class Fp8CutlassLinear(nn.Module):
                 "forward_packed requires a PackedFpActivation or (data, scale, leading_shape)"
             )
         rows = packed_input.numel() // self.padded_in_features
-        wide_prefill_roles = {
-            "attn_qkv",
-            "attn_o",
-            "mlp_gate_up",
-            "vision_attn_qkv",
-            "vision_mlp_down",
-            "lm_head",
-        }
         if (
             self._prefill_wide_enabled
             and rows > 8
-            and self.fp8_role in wide_prefill_roles
+            and self.fp8_role in WIDE_PREFILL_ROLES
         ):
             output = _ops_namespace().linear_forward_packed_tactic(
                 packed_input,
@@ -565,8 +525,6 @@ class Fp8CutlassLinear(nn.Module):
         approximate: str = "tanh",
     ) -> torch.Tensor:
         """Fuse GELU (or gated GELU * up) + dynamic FP8 packing + GEMM."""
-        from robotics_kernels.blackwell.prequant import prepare_fp_activation
-
         packed = prepare_fp_activation(input_tensor, "fp8", up=up, gelu=approximate)
         return self.forward_packed(packed)
 
@@ -605,9 +563,9 @@ class Fp8CutlassLinear(nn.Module):
         return self.forward_packed(packed, scale, leading_shape)
 
     def forward(self, input_tensor: Any) -> torch.Tensor:
-        if getattr(input_tensor, "_robotics_packed_input", False):
+        if isinstance(input_tensor, PackedInputBundle):
             return self.forward_packed(input_tensor.for_precision("fp8"))
-        if hasattr(input_tensor, "data") and hasattr(input_tensor, "scales"):
+        if isinstance(input_tensor, PackedInput):
             return self.forward_packed(input_tensor)
         if input_tensor.dtype != torch.bfloat16:
             input_tensor = input_tensor.to(torch.bfloat16)

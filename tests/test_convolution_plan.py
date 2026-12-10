@@ -85,6 +85,7 @@ def test_in_process_extension_from_earlier_tactic_set_requires_restart(monkeypat
     module = api()
     old_ops = SimpleNamespace(fprop=object(), tactic_count=lambda: 4)
     fake_torch = SimpleNamespace(ops=SimpleNamespace(robotics_convolution=old_ops))
+    monkeypatch.setattr(module, "torch", fake_torch)
     monkeypatch.setitem(sys.modules, "torch", fake_torch)
     monkeypatch.setitem(sys.modules, "torch.utils", SimpleNamespace())
     monkeypatch.setitem(
@@ -109,6 +110,7 @@ def test_loader_rejects_stale_binary_returned_after_a_failed_jit_build(monkeypat
         # A prior failed JIT build can leave an older binary in the cache.
         ops.fprop = object()
 
+    monkeypatch.setattr(module, "torch", fake_torch)
     monkeypatch.setitem(sys.modules, "torch", fake_torch)
     monkeypatch.setitem(sys.modules, "torch.utils", SimpleNamespace())
     monkeypatch.setitem(
