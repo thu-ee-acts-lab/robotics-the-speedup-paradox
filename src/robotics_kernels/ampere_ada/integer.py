@@ -42,7 +42,6 @@ def load_integer_extension():
             "-O3",
             "-std=c++17",
             "--expt-relaxed-constexpr",
-            "--fmad=false",
             "-lineinfo",
         ],
         is_python_module=False,
@@ -97,12 +96,13 @@ def _prepare(
     maximum = tl.max(tl.abs(x), 0)
     scale = tl.where(maximum > 0, maximum * (1.0 / limit), 1.0)
     tl.store(S + row, scale)
+    inv_scale = 1.0 / scale
     if BITS == 8:
-        q = libdevice.nearbyint(tl.div_rn(x, scale))
+        q = libdevice.nearbyint(x * inv_scale)
         q = tl.minimum(tl.maximum(q, -limit), limit).to(tl.int8)
         tl.store(Q + row * PAD + idx, q, idx < PAD)
     elif REUSE:
-        q = libdevice.nearbyint(tl.div_rn(x, scale))
+        q = libdevice.nearbyint(x * inv_scale)
         q = tl.minimum(tl.maximum(q, -limit), limit).to(tl.int32) & 15
         pairs = tl.reshape(q, (BLOCK // 2, 2))
         packed = tl.sum(pairs << (tl.arange(0, 2)[None, :] * 4), 1).to(tl.uint8)
@@ -112,10 +112,10 @@ def _prepare(
         lo = _activation_values(X, UP, row, idx * 2, K, MODE, GELU_TANH, SX, SU)
         hi = _activation_values(X, UP, row, idx * 2 + 1, K, MODE, GELU_TANH, SX, SU)
         qlo = tl.minimum(
-            tl.maximum(libdevice.nearbyint(tl.div_rn(lo, scale)), -limit), limit
+            tl.maximum(libdevice.nearbyint(lo * inv_scale), -limit), limit
         ).to(tl.int32)
         qhi = tl.minimum(
-            tl.maximum(libdevice.nearbyint(tl.div_rn(hi, scale)), -limit), limit
+            tl.maximum(libdevice.nearbyint(hi * inv_scale), -limit), limit
         ).to(tl.int32)
         packed = ((qlo & 15) | ((qhi & 15) << 4)).to(tl.uint8)
         tl.store(Q + row * (PAD // 2) + idx, packed, idx < PAD // 2)

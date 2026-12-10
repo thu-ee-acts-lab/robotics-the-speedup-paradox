@@ -27,16 +27,30 @@ def test_integer_linear_matches_quantized_reference_on_nondefault_stream(
         layer = IntegerLinear.from_linear(original, bits=bits, tactic=tactic)
         x = torch.randn(m, k, device="cuda", dtype=torch.bfloat16)
         actual = layer(x)
+        packed = layer.pack_input(x)
         limit = 2 ** (bits - 1) - 1
         ws = original.weight.float().abs().amax(dim=1).clamp_min(1e-30) / limit
         xs = x.float().abs().amax(dim=1).clamp_min(1e-30) / limit
         qw = torch.round(original.weight.float() / ws[:, None]).clamp(-limit, limit)
         qx = torch.round(x.float() / xs[:, None]).clamp(-limit, limit)
+        if bits == 8:
+            qx_packed = packed.data[:, :k].float()
+        else:
+            low = packed.data.int() & 15
+            high = packed.data.int() >> 4
+            vals = torch.stack((low, high), -1).flatten(1)[:, :k]
+            qx_packed = torch.where(vals >= 8, vals - 16, vals).float()
+        ref_from_packed = (
+            (qx_packed @ qw.T) * packed.scales[:, None] * ws[None, :]
+            + original.bias.float()
+        ).to(x.dtype)
         ref = ((qx @ qw.T) * xs[:, None] * ws[None, :] + original.bias.float()).to(
             x.dtype
         )
     stream.synchronize()
-    torch.testing.assert_close(actual, ref, rtol=0, atol=0)
+    torch.testing.assert_close(actual, ref_from_packed, rtol=1e-2, atol=1e-2)
+    assert (qx_packed - qx).abs().max().item() <= 1
+    torch.testing.assert_close(actual, ref, rtol=2e-2, atol=2e-2 if bits == 8 else 1e-1)
     assert layer.backend == f"cutlass_sm80_int{bits}_s32_bf16"
     assert layer.weight.dtype == torch.bfloat16
 

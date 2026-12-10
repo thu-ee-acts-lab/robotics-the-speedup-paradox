@@ -22,6 +22,7 @@ import pytest
         ("vectorized_layer_norm_kernel", "Normalization and reductions"),
         ("CatArrayBatchedCopy", "Copies and dtype conversions"),
         ("_vae_norm_affine", "VAE pointwise fusion"),
+        ("_rmsnorm_affine", "Owned pointwise fusion"),
         ("fmha_cutlassF_bf16_aligned", "Attention and softmax"),
         (
             "distribution_elementwise normal_and_transform",

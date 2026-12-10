@@ -36,7 +36,7 @@ def _pack_modulated_row(
     maximum = tl.max(tl.abs(value), 0)
     quant_scale = tl.where(maximum > 0, maximum * (1.0 / limit), 1.0)
     tl.store(S + row, quant_scale)
-    q = libdevice.nearbyint(tl.div_rn(value, quant_scale))
+    q = libdevice.nearbyint(value * (1.0 / quant_scale))
     q = tl.minimum(tl.maximum(q, -limit), limit).to(tl.int32)
     if BITS == 8:
         tl.store(Q + row * PAD + index, q.to(tl.int8), index < PAD)

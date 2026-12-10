@@ -34,7 +34,8 @@ def _store_quant_row(
     maximum = tl.max(tl.abs(value), 0)
     scale = tl.where(maximum > 0, maximum * (1.0 / limit), 1.0)
     tl.store(S + row, scale)
-    q = libdevice.nearbyint(tl.div_rn(value, scale))
+    inv_scale = 1.0 / scale
+    q = libdevice.nearbyint(value * inv_scale)
     q = tl.minimum(tl.maximum(q, -limit), limit).to(tl.int32)
     if BITS == 8:
         idx = tl.arange(0, BLOCK)
@@ -142,10 +143,10 @@ def _dual_modulation_quant_kernel(
     s4 = tl.where(maximum > 0, maximum * (1.0 / 7.0), 1.0)
     tl.store(S8 + row, s8)
     tl.store(S4 + row, s4)
-    q8 = libdevice.nearbyint(tl.div_rn(value, s8))
+    q8 = libdevice.nearbyint(value * (1.0 / s8))
     q8 = tl.minimum(tl.maximum(q8, -127), 127).to(tl.int8)
     tl.store(Q8 + row * PAD + idx, q8, idx < PAD)
-    q4 = libdevice.nearbyint(tl.div_rn(value, s4))
+    q4 = libdevice.nearbyint(value * (1.0 / s4))
     q4 = tl.minimum(tl.maximum(q4, -7), 7).to(tl.int32) & 15
     pairs = tl.reshape(q4, (BLOCK // 2, 2))
     packed = tl.sum(pairs << (tl.arange(0, 2)[None, :] * 4), 1).to(tl.uint8)

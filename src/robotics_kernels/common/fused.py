@@ -166,9 +166,8 @@ def gelu_mul(gate, up):
 
 
 @triton.jit
-def _norm_affine(
+def _rmsnorm_affine(
     X,
-    INV,
     S,
     H,
     OUT,
@@ -176,57 +175,62 @@ def _norm_affine(
     T: tl.constexpr,
     STRIDE: tl.constexpr,
     ADAPTIVE: tl.constexpr,
-    N: tl.constexpr,
+    EPS: tl.constexpr,
     BLOCK: tl.constexpr,
 ):
-    i = tl.program_id(0) * BLOCK + tl.arange(0, BLOCK)
-    valid = i < N
-    x = tl.load(X + i, valid, 0).to(tl.float32)
-    inv = tl.load(INV + i // D, valid, 0).to(tl.float32)
-    off = i % D
-    if ADAPTIVE:
-        off = off + i // (T * D) * STRIDE
+    row = tl.program_id(0)
+    cols = tl.arange(0, BLOCK)
+    valid = cols < D
+    x = tl.load(X + row * D + cols, valid, 0)
+    xf = tl.where(valid, x.to(tl.float32), 0.0)
+    inv = tl.rsqrt(tl.sum(xf * xf, axis=0) / D + EPS)
+    off = cols + (row // T) * STRIDE if ADAPTIVE else cols
     scale = tl.load(S + off, valid, 0).to(tl.float32)
-    value = x * inv
-    value = value * (1.0 + scale)
+    value = (xf * inv) * (1.0 + scale)
     if ADAPTIVE:
         shift = tl.load(H + off, valid, 0).to(tl.float32)
         value = value + shift
-    tl.store(OUT + i, value, valid)
+    tl.store(OUT + row * D + cols, value.to(x.dtype), valid)
 
 
-def norm_affine(x, inv, scale, shift=None):
+def rmsnorm_affine(x, scale, shift=None, *, eps=1e-6):
+    """Single-pass Gemma RMSNorm (+ optional AdaRMS modulation) in FP32 registers."""
     _lowp(x)
-    if x.ndim != 3 or not x.is_contiguous() or inv.shape != (*x.shape[:2], 1):
-        raise ValueError("Norm affine requires contiguous B,T,D and B,T,1 inverse RMS")
-    expected = (x.shape[0], 1, x.shape[2]) if shift is not None else (x.shape[2],)
+    if x.ndim != 3 or not x.is_contiguous():
+        raise ValueError("RMSNorm affine requires contiguous B,T,D tensor")
+    b, t, d = x.shape
+    if d < 1 or d > 65536:
+        raise ValueError("Unsupported RMSNorm feature dimension")
+    expected = (b, 1, d) if shift is not None else (d,)
     if scale.shape != expected or (shift is not None and shift.shape != expected):
         raise ValueError("Incompatible norm scale/shift shape")
-    for tensor in (inv, scale, shift):
+    valid_dtypes = (torch.float32, torch.bfloat16, torch.float16)
+    for tensor in (scale, shift):
         if tensor is not None and (
             tensor.device != x.device
-            or tensor.dtype != torch.float32
+            or tensor.dtype not in valid_dtypes
             or tensor.stride(-1) != 1
         ):
             raise ValueError(
-                "Norm statistics and modulation must be float32 on the input device"
+                "Norm scale and shift must be floating point on the input device"
             )
     if shift is not None and scale.stride() != shift.stride():
         raise ValueError("Modulation layouts must match")
     out = torch.empty_like(x)
+    block = max(128, triton.next_power_of_2(d))
     with torch.cuda.device(x.device):
-        _norm_affine[(triton.cdiv(x.numel(), 256),)](
+        _rmsnorm_affine[(b * t,)](
             x,
-            inv,
             scale,
             shift if shift is not None else scale,
             out,
-            x.shape[2],
-            x.shape[1],
+            d,
+            t,
             scale.stride(0),
             shift is not None,
-            x.numel(),
-            256,
+            float(eps),
+            block,
+            num_warps=4 if d <= 2048 else 8,
         )
     return out
 

@@ -152,12 +152,12 @@ def optimize_pi05(model, config):
             for name, mod in list(model.named_modules()):
                 if "rope" in config.enabled and isinstance(mod, gemma.GemmaAttention):
                     p.globals(mod, "forward", {"apply_rotary_pos_emb": fused.rope})
-                    report["coverage"][name + ".rope"] = "triton_preserve_rounding"
+                    report["coverage"][name + ".rope"] = "triton_rope"
                 if "gated_residual" in config.enabled and isinstance(
                     mod, gemma.GemmaDecoderLayer
                 ):
                     p.globals(mod, "forward", {"_gated_residual": fused.gated_residual})
-                    report["coverage"][name + ".residual"] = "triton_preserve_rounding"
+                    report["coverage"][name + ".residual"] = "triton_gated_residual"
                 if (
                     "norm" in config.enabled
                     and isinstance(mod, gemma.GemmaRMSNorm)
@@ -165,22 +165,20 @@ def optimize_pi05(model, config):
                 ):
 
                     def norm_forward(module, x, cond=None):
-                        inv = torch.rsqrt(
-                            torch.mean(torch.square(x.float()), dim=-1, keepdim=True)
-                            + module.eps
-                        )
                         if cond is None or module.dense is None:
-                            return fused.norm_affine(
-                                x, inv, module.weight.float()
-                            ), None
+                            return (
+                                fused.rmsnorm_affine(x, module.weight, eps=module.eps),
+                                None,
+                            )
                         modulation = module.dense(cond).unsqueeze(1)
                         scale, shift, gate = modulation.chunk(3, dim=-1)
-                        return fused.norm_affine(x, inv, scale, shift), gate.to(x.dtype)
+                        return (
+                            fused.rmsnorm_affine(x, scale, shift, eps=module.eps),
+                            gate.to(x.dtype),
+                        )
 
                     p.bind(mod, "forward", norm_forward)
-                    report["coverage"][name + ".norm"] = (
-                        "torch_reference_reduction_triton_affine"
-                    )
+                    report["coverage"][name + ".norm"] = "triton_rmsnorm_affine"
                 if isinstance(mod, gemma.GemmaMLP) and (
                     "gelu_mul" in config.enabled
                     or (

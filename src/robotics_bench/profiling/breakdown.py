@@ -44,7 +44,14 @@ def category(event):
         return "Modulation and quantization fusion"
     if name.startswith("_prepare") or "quantize" in name:
         return "Quantization and packing"
-    if name in ("_rope", "_residual", "_modulate", "_norm_affine", "_gelu_mul"):
+    if name in (
+        "_rope",
+        "_residual",
+        "_modulate",
+        "_norm_affine",
+        "_rmsnorm_affine",
+        "_gelu_mul",
+    ):
         return "Owned pointwise fusion"
     if (
         any(token in name for token in ("layer_norm", "layernorm", "rmsnorm", "_norm_"))
