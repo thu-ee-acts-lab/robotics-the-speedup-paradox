@@ -1,74 +1,45 @@
-"""CPU-only checks for decoupled PolicyEngine/SimulatorEnv protocols and case_run helpers."""
+"""CPU-only checks for shared case runner helpers."""
+
+from __future__ import annotations
 
 import json
-import os
-
-import pytest
 
 from robotics_bench.protocols.case_run import (
-    PolicyEngine,
-    SimulatorEnv,
+    console_log,
     coverage_report,
+    egl_index,
     evaluation_results,
-    package_versions,
-    require_audit_passed,
-    scoped_env,
+    write_json,
 )
 
 
-def test_minimal_engine_and_simulator_protocols():
-    class DummyEngine:
-        def predict(self, observation, *, description, seed):
-            return {"actions": [[0.0]]}
+def test_write_json_and_console_log(tmp_path):
+    target = tmp_path / "payload.json"
+    write_json(target, {"ok": True, "count": 2})
+    assert json.loads(target.read_text()) == {"ok": True, "count": 2}
 
-        def close(self):
-            pass
-
-    class DummySim:
-        def reset(self, init_state_id):
-            return {"image": None}
-
-        def step(self, action):
-            return {"image": None}, True, True
-
-        def close(self):
-            pass
-
-    assert isinstance(DummyEngine(), PolicyEngine)
-    assert isinstance(DummySim(), SimulatorEnv)
+    log_path = tmp_path / "run.log"
+    with console_log(log_path):
+        print("hello case_run")
+    assert "hello case_run" in log_path.read_text()
 
 
-def test_scoped_env_restores_and_removes_keys(monkeypatch):
-    monkeypatch.setenv("CASE_RUN_EXISTING", "before")
-    monkeypatch.delenv("CASE_RUN_NEW", raising=False)
-    with scoped_env({"CASE_RUN_EXISTING": "during", "CASE_RUN_NEW": "added"}):
-        assert os.environ["CASE_RUN_EXISTING"] == "during"
-        assert os.environ["CASE_RUN_NEW"] == "added"
-    assert os.environ["CASE_RUN_EXISTING"] == "before"
-    assert "CASE_RUN_NEW" not in os.environ
+def test_egl_index_passes_through_numeric_selector():
+    assert egl_index("0") == "0"
+    assert egl_index("3") == "3"
 
 
-def test_require_audit_passed_and_summary_helpers(tmp_path):
-    audit_path = tmp_path / "checkpoint-load.json"
-    with pytest.raises(RuntimeError, match="missing"):
-        require_audit_passed(audit_path)
-    audit_path.write_text(json.dumps({"status": "failed"}))
-    with pytest.raises(RuntimeError, match="did not pass"):
-        require_audit_passed(audit_path)
-    audit_path.write_text(json.dumps({"status": "passed", "loaded": 10}))
-    assert require_audit_passed(audit_path)["loaded"] == 10
-
-    planned = [{"task": "t1", "init_state_id": 0}, {"task": "t1", "init_state_id": 1}]
+def test_coverage_report_and_evaluation_results():
+    planned = [{"task": "t0", "init_state_id": 0}, {"task": "t0", "init_state_id": 1}]
     rows = [
-        {"task": "t1", "init_state_id": 0, "success": True, "primitive_steps": 10},
-        {"task": "t1", "init_state_id": 1, "success": False, "primitive_steps": 20},
+        {"task": "t0", "init_state_id": 0, "success": True, "primitive_steps": 10},
+        {"task": "t0", "init_state_id": 1, "success": False, "primitive_steps": 20},
     ]
     cov = coverage_report(planned, rows, 20, "passed")
+    assert cov["expected_episodes"] == 2
     assert cov["completed_episodes"] == 2
     assert cov["successes"] == 1
     res = evaluation_results(rows)
+    assert res["overall"]["episodes"] == 2
     assert res["overall"]["pc_successes"] == 50.0
     assert res["overall"]["avg_episode_length"] == 15.0
-
-    pkgs = package_versions(["pytest", "nonexistent-robotics-pkg-xyz"])
-    assert pkgs["nonexistent-robotics-pkg-xyz"] is None

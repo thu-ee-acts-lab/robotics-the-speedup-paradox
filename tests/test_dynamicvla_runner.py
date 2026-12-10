@@ -109,7 +109,6 @@ def test_completed_status_cannot_mask_failed_worker_exit(options, monkeypatch):
     from robotics_bench.dynamicvla_dom import runner
 
     plan = build_plan(options)
-    monkeypatch.setattr(runner, "require_idle_gpus", lambda selectors: [])
 
     class FailedWorker:
         pid = 999999999

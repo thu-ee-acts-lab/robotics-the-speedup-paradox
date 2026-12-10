@@ -71,7 +71,6 @@ KINETIX 每次读取 symbolic 观测并预测 8 条动作，执行前 4 条后�
 | [Cosmos RoboCasa入口](../benchmarks/static/cosmos_robocasa/run.py) | 固定任务/场景清单、初始化保存和reference比对 |
 | [LingBot RoboTwin入口](../benchmarks/static/lingbot_robotwin/run.py) | 双环境模型worker启停、RoboTwin仿真与缓存调度 |
 | [Cosmos引擎](../src/robotics_bench/engines/cosmos.py) | 原生模型加载、统计量和T5、图像预处理、动作块推理 |
-| [Cosmos加载审计](../src/robotics_bench/engines/cosmos_load_guard.py) | 检查实际权重加载覆盖；限定允许的元数据兼容项 |
 | [模型执行代码](../src/robotics_bench/models/) | PI0.5、Cosmos 与 DynamicVLA 主要 forward；不反向依赖优化层，各目录记录来源哈希 |
 | [优化适配](../src/robotics_bench/optimizations/) / [算子](../src/robotics_kernels/README.md) | 实例范围开关、单向注入 BF16 融合、图缓存和显式低精度后端 |
 | [推理实验](../benchmarks/inference/README.md) / [profile导出](../src/robotics_bench/profiling/) | 完整policy调用计时、数值比较、实测ledger和逐轮图表 |

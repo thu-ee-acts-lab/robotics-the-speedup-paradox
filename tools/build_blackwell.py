@@ -8,10 +8,7 @@ from pathlib import Path
 SOURCES = {
     "fp4": ("fp4_cutlass_linear.cu", "robotics_cutlass_fp4"),
     "fp8": ("fp8_cutlass_linear.cu", "robotics_cutlass_fp8"),
-    "fp4_mixed": ("fp4_mixed_cutlass_linear.cu", "robotics_cutlass_fp4_mixed"),
-    "fp4_mx": ("fp4_mx_cutlass_linear.cu", "robotics_cutlass_fp4_mx"),
     "mxfp8": ("mxfp8_cutlass_linear.cu", "robotics_mxfp8"),
-    "mxfp8_swiglu": ("mxfp8_swiglu.cu", "robotics_mxfp8_swiglu"),
 }
 BACKEND_GROUPS = {
     "core": ("fp8", "fp4", "mxfp8"),

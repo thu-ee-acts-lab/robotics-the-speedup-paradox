@@ -1,77 +1,62 @@
-"""Shared static case runner boundary protocols and lifecycle helpers (stdlib only)."""
+"""Shared stdlib-only case runner helpers: atomic JSON, console logging, GPU/EGL, and summaries."""
 
 from __future__ import annotations
 
-from contextlib import contextmanager
+from contextlib import contextmanager, redirect_stderr, redirect_stdout
 from datetime import datetime, timezone
-import importlib.metadata
 import json
-import os
 from pathlib import Path
-from typing import Any, Protocol, runtime_checkable
-
-from robotics_bench.provenance import (
-    console_log as console_log,
-    egl_index as egl_index,
-    write_json as write_json,
-)
+import subprocess
+import sys
 
 
-@runtime_checkable
-class PolicyEngine(Protocol):
-    """Minimal inference boundary: consumes a prepared observation and returns actions."""
-
-    def predict(
-        self, observation: Any, *, description: str, seed: int
-    ) -> dict[str, Any]: ...
-
-    def close(self) -> None: ...
+def write_json(path: Path, value) -> None:
+    target = Path(path)
+    temporary = target.with_name(target.name + ".tmp")
+    temporary.write_text(json.dumps(value, indent=2, allow_nan=False) + "\n")
+    temporary.replace(target)
 
 
-@runtime_checkable
-class SimulatorEnv(Protocol):
-    """Minimal simulator boundary: manages environment reset, stepping, and cleanup."""
+class Tee:
+    def __init__(self, original, log):
+        self.original, self.log = original, log
 
-    def reset(self, init_state_id: int) -> Any: ...
+    def write(self, text: str) -> int:
+        self.log.write(text)
+        self.log.flush()
+        return self.original.write(text)
 
-    def step(self, action: Any) -> tuple[Any, bool, bool]: ...
+    def flush(self) -> None:
+        self.log.flush()
+        self.original.flush()
 
-    def close(self) -> None: ...
+    def __getattr__(self, name: str):
+        return getattr(self.original, name)
 
 
 @contextmanager
-def scoped_env(updates: dict[str, str]):
-    """Temporarily apply environment variables and restore the prior state on exit."""
-    previous = {key: os.environ.get(key) for key in updates}
-    os.environ.update(updates)
-    try:
-        yield
-    finally:
-        for key, value in previous.items():
-            if value is None:
-                os.environ.pop(key, None)
-            else:
-                os.environ[key] = value
+def console_log(path: Path):
+    with Path(path).open("x", encoding="utf-8", buffering=1) as log:
+        with (
+            redirect_stdout(Tee(sys.stdout, log)),
+            redirect_stderr(Tee(sys.stderr, log)),
+        ):
+            yield
 
 
-def package_versions(names: tuple[str, ...] | list[str]) -> dict[str, str | None]:
-    versions: dict[str, str | None] = {}
-    for name in names:
-        try:
-            versions[name] = importlib.metadata.version(name)
-        except importlib.metadata.PackageNotFoundError:
-            versions[name] = None
-    return versions
-
-
-def require_audit_passed(path: Path) -> dict[str, Any]:
-    target = Path(path)
-    if not target.is_file():
-        raise RuntimeError(f"Checkpoint audit file is missing: {target}")
-    audit = json.loads(target.read_text(encoding="utf-8"))
-    if audit.get("status") != "passed":
-        raise RuntimeError(f"Checkpoint audit did not pass: {target}")
-    return audit
+def egl_index(selector: str) -> str:
+    if selector.isdigit():
+        return selector
+    listing = subprocess.check_output(
+        ["nvidia-smi", "--query-gpu=index,uuid", "--format=csv,noheader,nounits"],
+        text=True,
+        timeout=10,
+    )
+    for line in listing.splitlines():
+        index, uuid = (part.strip() for part in line.split(",", 1))
+        if uuid == selector:
+            return index
+    raise ValueError("GPU UUID is not present in the NVIDIA device list")
 
 
 def coverage_report(planned, rows, max_steps, status, error=None):

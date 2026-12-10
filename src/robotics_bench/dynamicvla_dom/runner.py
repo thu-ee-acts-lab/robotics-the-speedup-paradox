@@ -3,7 +3,6 @@
 import argparse
 from collections import defaultdict
 from datetime import datetime, timezone
-import hashlib
 import json
 import os
 from pathlib import Path
@@ -24,14 +23,6 @@ def write(path, value):
     temporary = path.with_suffix(path.suffix + ".tmp")
     temporary.write_text(json.dumps(value, indent=2, allow_nan=False) + "\n")
     temporary.replace(path)
-
-
-def digest(path):
-    result = hashlib.sha256()
-    with Path(path).open("rb") as stream:
-        for block in iter(lambda: stream.read(1024 * 1024), b""):
-            result.update(block)
-    return result.hexdigest()
 
 
 def parser():
@@ -217,46 +208,7 @@ def build_plan(args):
             client={**env, "CUDA_VISIBLE_DEVICES": args.model_gpu},
             server={**env, "CUDA_VISIBLE_DEVICES": args.sim_gpu},
         ),
-        identity={
-            "case": options,
-            "checkpoint_config_sha256": digest(
-                Path(paths["checkpoint"]) / "config.json"
-            ),
-            "task_config_sha256": digest(paths["env_cfg"]),
-        },
     )
-
-
-def require_idle_gpus(selectors):
-    rows = subprocess.check_output(
-        [
-            "nvidia-smi",
-            "--query-gpu=index,uuid,utilization.gpu,memory.used",
-            "--format=csv,noheader,nounits",
-        ],
-        text=True,
-    )
-    processes = subprocess.check_output(
-        [
-            "nvidia-smi",
-            "--query-compute-apps=gpu_uuid",
-            "--format=csv,noheader,nounits",
-        ],
-        text=True,
-    )
-    records = [
-        tuple(value.strip() for value in row.split(",")) for row in rows.splitlines()
-    ]
-    for selector in set(selectors):
-        matched = [row for row in records if selector in row[:2]]
-        if len(matched) != 1:
-            raise ValueError(f"Unknown single GPU selector: {selector}")
-        _, uuid, usage, memory = matched[0]
-        if uuid in processes or int(usage) != 0 or int(memory) > 200:
-            raise RuntimeError(
-                f"GPU {selector} is not clean and idle; wait or choose another GPU"
-            )
-    return records
 
 
 def lines(path):
@@ -346,29 +298,13 @@ def stop(process):
 
 
 def execute(plan):
-    gpu_snapshot = require_idle_gpus(
-        [plan["options"]["model_gpu"], plan["options"]["sim_gpu"]]
-    )
     output = Path(plan["output_dir"])
     output.mkdir(parents=True, exist_ok=False)
     manifest = {
         **plan,
         "status": "running",
         "started_at": datetime.now(timezone.utc).isoformat(),
-        "gpu_preflight": gpu_snapshot,
     }
-    source = Path(__file__).resolve().parents[1]
-    files = (
-        list((source / "dynamicvla_dom").rglob("*.py"))
-        + list((source / "models/dynamicvla").rglob("*.py"))
-        + [source / "engines/dynamicvla.py"]
-    )
-    manifest["source_sha256"] = {
-        str(path.relative_to(source)): digest(path) for path in files
-    }
-    manifest["checkpoint_sha256"] = digest(
-        Path(plan["resources"]["checkpoint"]) / "model.safetensors"
-    )
     write(output / "case-manifest.json", manifest)
     processes = {}
     streams = []
