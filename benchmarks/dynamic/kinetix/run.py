@@ -7,7 +7,6 @@ import csv
 from dataclasses import asdict
 from datetime import datetime, timezone
 import json
-import math
 import os
 from pathlib import Path
 import sys
@@ -71,60 +70,36 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def _load_latency_profile(path: Path, flows: list[int]) -> dict[int, float]:
-    profile: dict[int, float] = {}
+def _load_latency_profile(path: Path) -> dict[int, float]:
     with path.open(newline="") as stream:
-        for row in csv.DictReader(stream):
-            flow, latency = int(row["flow_steps"]), float(row["latency_ms"])
-            if flow in profile:
-                raise ValueError(f"Duplicate flow_steps in latency profile: {flow}")
-            profile[flow] = latency
-    missing = [flow for flow in flows if flow not in profile]
-    if missing:
-        raise ValueError(f"Latency profile is missing flow_steps: {missing}")
-    return profile
+        return {
+            int(row["flow_steps"]): float(row["latency_ms"])
+            for row in csv.DictReader(stream)
+        }
 
 
 def build_plan(args: argparse.Namespace) -> dict:
-    if not args.dry_run and sys.version_info < (3, 11):
-        raise ValueError("Kinetix execution requires Python 3.11 or newer")
     output = args.output_dir.expanduser().absolute()
     if output.exists() or output.is_symlink():
         raise ValueError(f"Output directory already exists: {output}")
-    if args.gpu is not None and args.gpu < 0:
-        raise ValueError("gpu must be >= 0")
     if not args.dry_run and args.gpu is None and not args.cpu:
         raise ValueError("Actual execution requires --gpu INDEX or --cpu")
 
     levels = list(LEVELS) if args.levels == "all" else args.levels.split(",")
-    if (
-        not levels
-        or len(set(levels)) != len(levels)
-        or any(lv not in LEVELS for lv in levels)
-    ):
-        raise ValueError("Select distinct supported level names or all")
     flows = [int(n) for n in args.flow_steps.split(",")]
-    if not flows or min(flows) < 1 or len(set(flows)) != len(flows):
-        raise ValueError("flow_steps must be distinct positive integers")
-    if args.episodes < 1 or not 0 <= args.seed < args.seed + args.episodes <= 2**32:
-        raise ValueError("seed/episodes must form a nonempty uint32 range")
-    if not math.isfinite(args.action_noise_std) or args.action_noise_std < 0:
-        raise ValueError("action_noise_std must be finite and >= 0")
-
     policies = args.policy_dir.expanduser().resolve()
-    if not policies.is_dir():
-        raise FileNotFoundError(f"Missing policy directory: {policies}")
 
-    profile: dict[int, float] = {}
-    delays: list[float] = []
-    latency_profile_path = None
-    if args.latency_profile:
-        latency_profile_path = args.latency_profile.expanduser().resolve()
-        profile = _load_latency_profile(latency_profile_path, flows)
-    else:
-        delays = [float(n) for n in (args.latencies_ms or "0").split(",")]
-        if len(set(delays)) != len(delays):
-            raise ValueError("latencies_ms values must be distinct")
+    latency_profile_path = (
+        args.latency_profile.expanduser().resolve() if args.latency_profile else None
+    )
+    profile = (
+        _load_latency_profile(latency_profile_path) if latency_profile_path else {}
+    )
+    delays = (
+        []
+        if latency_profile_path
+        else [float(n) for n in (args.latencies_ms or "0").split(",")]
+    )
 
     source = ROOT / "src/robotics_bench/kinetix"
     tasks: dict[str, dict] = {}
@@ -132,8 +107,6 @@ def build_plan(args: argparse.Namespace) -> dict:
     for level in levels:
         level_path = source / "levels" / f"{level}.json"
         checkpoint = policies / f"worlds_l_{level}.pkl"
-        if not checkpoint.is_file():
-            raise FileNotFoundError(f"Missing checkpoint: {checkpoint}")
         payload = json.loads(level_path.read_text())
         env_params, static_params = payload["env_params"], payload["static_env_params"]
         budget = (
@@ -141,15 +114,13 @@ def build_plan(args: argparse.Namespace) -> dict:
             if args.max_steps is None
             else args.max_steps
         )
-        if not 0 < budget <= int(env_params["max_timesteps"]):
-            raise ValueError("max_steps must be within native task budget")
         tasks[level] = {
             "level_path": str(level_path),
             "checkpoint": str(checkpoint),
             "max_steps": budget,
         }
         for flow in flows:
-            for latency in [profile[flow]] if args.latency_profile else delays:
+            for latency in [profile[flow]] if latency_profile_path else delays:
                 cell_delay = delay_plan(
                     latency,
                     physics_dt=float(env_params["dt"]),
@@ -233,19 +204,11 @@ def execute(plan: dict) -> None:
     rows: list[dict] = []
     with console_log(output / "run.log"):
         try:
-            import jax
             import numpy as np
             from robotics_bench.kinetix.environment import KinetixEnvironment
             from robotics_bench.kinetix.policy import KinetixFlowPolicy
             from robotics_bench.kinetix.results import write_summary
             from robotics_bench.kinetix.runner import run_episode
-
-            if not options["cpu"] and not all(
-                d.platform == "gpu" for d in jax.devices()
-            ):
-                raise RuntimeError(
-                    "Requested GPU execution but JAX did not select a GPU"
-                )
 
             loaded: dict[str, tuple] = {}
             with (
