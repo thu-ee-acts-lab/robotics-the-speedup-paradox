@@ -49,11 +49,11 @@ python -m compileall -q tools benchmarks src
 
 交接时检查diff，在Issue/PR记录事实、证据和下一步。代码、稳定协议、使用说明和小样例进入Git；过程记录、综述和生成图表放 `.local/`、`docs/handoffs/` 或研究目录。公共文档链接须可共享；合并与发布由维护者负责。
 
-## 算子优化与可视化
+## 算子优化与记录
 
 推理优化入口见 `benchmarks/inference/README.md`。每项优化保留独立开关；默认不开启。每轮以实际无优化BF16锚点直接计算完整policy时延比；低精度另外对照共享优化相同的BF16。先验证实际加载的源码、算子命中及动作差异，再报告性能；单个输入的逐值一致不等于任务集成功率已验证。
 
-每轮通过外部 `profile-visualizer` skill生成历史图和可审阅记录，包含变慢/数值失败的候选。skill只渲染实测数据，不启动GPU、不估造缺失比较。实验ledger、trace、输入和生成图留在 `runs/`；稳定代码、来源记录和命令说明进入Git。
+每轮在 `runs/` 保留完整实测记录（`measurements.json`、`profile-breakdown.json`、trace 与输入），包含变慢/数值失败的候选，不估造缺失比较；稳定代码、来源记录和命令说明进入Git。
 
 INT实现参照本仓独立FP副本的loader/Linear/pack/prepare/forward_packed分层；不导入父目录VLM代码。格式、scale、zero-point、pack版本和实际硬件后端显式区分，不能把INT4称为FP4。
 

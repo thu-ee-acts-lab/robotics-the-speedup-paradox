@@ -1,1 +1,1 @@
-"""CPU-only measured evidence exports; rendering is an optional external skill."""
+"""CPU-only measured profiling breakdown and task-report utilities."""

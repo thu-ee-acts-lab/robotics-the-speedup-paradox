@@ -47,6 +47,6 @@ K=128 failed compilation: the pinned BF16 `DefaultMmaCore` sets shared-memory cr
 
 ## Measurement boundary
 
-Run [bench_convolution.py](../../../benchmarks/inference/bench_convolution.py) on a real trace with explicit `--tactics 0 1 2 3 4 5 6 7`. It preserves strides, records unsupported coverage and numerical error, and separates device time, synchronized eager wall time and one-time weight packing. Warmup defaults to 500 ms per scope; raw samples and unlocked GPU clocks/power are retained. Check temporal drift and repeat comparisons before selecting a policy tactic.
+Run [bench_convolution.py](../../../benchmarks/inference/microbench/bench_convolution.py) on a real trace with explicit `--tactics 0 1 2 3 4 5 6 7`. It preserves strides, records unsupported coverage and numerical error, and separates device time, synchronized eager wall time and one-time weight packing. Warmup defaults to 500 ms per scope; raw samples and unlocked GPU clocks/power are retained. Check temporal drift and repeat comparisons before selecting a policy tactic.
 
 To compare cuDNN default with `--cudnn-benchmark`, start a fresh process for each mode and set the flag before the first convolution. Restart after changing compiled tactics as well: the loader rejects a stale extension. Once you select a kernel, compare complete-policy actions and latency, then run the closed-loop task. See the [hands-on timing workflow](../../../docs/hands-on.en.md#hardware).

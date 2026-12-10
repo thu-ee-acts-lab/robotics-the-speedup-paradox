@@ -5,7 +5,10 @@ from pathlib import Path
 
 
 def test_extract_convolution_cases_retains_strides_and_unsupported_coverage():
-    path = Path(__file__).parents[1] / "benchmarks/inference/bench_convolution.py"
+    path = (
+        Path(__file__).parents[1]
+        / "benchmarks/inference/microbench/bench_convolution.py"
+    )
     assert path.is_file(), "Convolution replay entry is missing"
     spec = importlib.util.spec_from_file_location("conv_bench", path)
     module = importlib.util.module_from_spec(spec)

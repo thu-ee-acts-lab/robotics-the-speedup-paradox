@@ -15,7 +15,7 @@ from pathlib import Path
 import statistics
 import sys
 
-ROOT = Path(__file__).resolve().parents[2]
+ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT / "src"))
 
 # M,N,K from recorded model calls; grouped rows concatenate compatible outputs.

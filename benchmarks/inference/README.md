@@ -1,5 +1,16 @@
 # Inference optimization experiments
 
+## Directory layout
+
+| Path | Role |
+| --- | --- |
+| [run.py](run.py) | Real-checkpoint end-to-end policy timing & action validation from captured `.npz` observations |
+| [bench_synthetic.py](bench_synthetic.py) | Zero-checkpoint, zero-simulator cross-device 3-protocol (`original` / `lossless` / `lossy`) benchmark |
+| [synthetic_wan_vae.py](synthetic_wan_vae.py) | Standalone Wan2.1 3D causal VAE encoder used by `bench_synthetic.py` |
+| [capture/capture_libero.py](capture/capture_libero.py), [capture/capture_robocasa.py](capture/capture_robocasa.py) | Capture real simulator observations (`.npz` + manifest) for offline policy replay |
+| [microbench/bench_integer.py](microbench/bench_integer.py), [microbench/bench_convolution.py](microbench/bench_convolution.py) | Operator-level microbenchmarks for CUTLASS INT8/INT4 Linear and Conv tactics |
+| [pilot/evaluate_cosmos.py](pilot/evaluate_cosmos.py) | Matched synchronous Cosmos LIBERO quantization pilot |
+
 Use [run.py](run.py) to time a complete policy call, from a prepared CPU observation to a CPU action chunk. Loading, weight packing, compilation, graph capture and warmup are measured separately. The case runners record simulator and control time. Output labels are in English.
 
 Start with the [hands-on timing example](../../docs/hands-on.en.md#hardware) or [Cosmos recipe](../../docs/cosmos-quantization.md). This page defines input, switch and measurement interfaces.
@@ -16,9 +27,7 @@ python benchmarks/inference/run.py \
   --gpu 0 --output-dir runs/optimization/pi05/trial-001 \
   --enable flow_loop --enable mask_cache --enable rope \
   --enable gated_residual --enable gelu_mul --enable norm --enable cuda_graph \
-  --repeats 10 --profile \
-  --profile-skill /path/to/profiler-visualizer \
-  --render-python /path/to/render-env/bin/python
+  --repeats 10 --profile
 ```
 
 For PI0.5, supply an NPZ with prepared LeRobot CPU observation keys. For Cosmos, use the raw image/proprio keys of the selected case. Add `--validation-input` and `--validation-seed` to compare more observations and random seeds. Use the task instruction saved with the input.
@@ -46,7 +55,7 @@ Add the following to an existing Cosmos INT4/INT8 command that already enables
 --enable modulation_quant --enable norm_modulation_quant --enable residual_norm_modulation_quant
 ```
 
-Each output includes a manifest, repeated timings, numerical checks, checkpoint audit and `ledger.json`. `--profile` adds separate traces/tables; `--profile-skill` renders timestamped PNG/SVG/Markdown, HTML and a manifest under `figures/`. CairoSVG/Cairo belongs in the rendering environment.
+Each output includes a manifest, repeated timings, numerical checks, checkpoint audit and `measurements.json`. `--profile` adds separate CUDA traces, tables and `profile-breakdown.json`.
 
 Report same-precision equality, quantization drift and paired task success separately. Compute speedups directly from the same cohort's BF16 anchor.
 
@@ -57,7 +66,7 @@ Use one model instance for serialized calls and keep its weights fixed while a g
 Capture several real initial observations using the matching case environment:
 
 ```bash
-python benchmarks/inference/capture_libero.py \
+python benchmarks/inference/capture/capture_libero.py \
   --case pi05_libero --suite libero_object --task-id 0 \
   --initial-states 0,1,2 --gpu 0 \
   --output-dir runs/optimization/inputs/pi05-object
@@ -92,12 +101,8 @@ To compare several configurations with one loaded model, pass `--variants FILE`.
 Measure individual shapes separately from complete policy latency:
 
 ```bash
-python benchmarks/inference/bench_integer.py --case both --gpu 0 \
+python benchmarks/inference/microbench/bench_integer.py --case both --gpu 0 \
   --pack-reuse --output-dir runs/optimization/integer/round-001
-python benchmarks/inference/render_integer.py \
-  --input runs/optimization/integer/round-001 \
-  --skill /path/to/profiler-visualizer \
-  --render-python /path/to/render-env/bin/python
 ```
 
 Shapes come from recorded PI0.5 text/Cosmos DiT calls and projection concatenations. `prepared_gemm` excludes activation preparation; `complete_linear` includes it. Both use CUDA events around repeated graph nodes. JSON retains every tactic/sample; CSV selects the fastest observed complete Linear per shape/precision. Apply a tactic explicitly and validate it in the complete policy on that GPU.
@@ -110,19 +115,11 @@ PI0.5 `condition_projection_cache` requires `condition_cache` and `flow_loop`. I
 
 `--ablate-shared` permits shared-switch changes and inserts matched BF16 measurements for each distinct set.
 
-[Progressive quantization](../../docs/protocols/progressive-quantization.md) defines Cosmos `--progressive-sweep`, `--quant-tier` and the matched `evaluate_cosmos.py` pilot, using this repository's measured BF16 reference.
+[Progressive quantization](../../docs/protocols/progressive-quantization.md) defines Cosmos `--progressive-sweep`, `--quant-tier` and the matched `pilot/evaluate_cosmos.py` pilot, using this repository's measured BF16 reference.
 
 Use Cosmos DiT or PI0.5 `--quant-scope text` for the documented recipes; action-expert/diffusion scope measurements remain exploratory.
 
 Cosmos `modulation_quant` requires integer precision and `modulation`. It keeps native LayerNorm, fuses BF16 modulation with dynamic quantization and prepares only the formats each mixed-tier consumer needs. Packed data stays inside the model; CPU action output is unchanged. Check same-format actions and complete-policy latency.
-
-To inspect the actual per-layer formats recorded by a completed tier sweep:
-
-```bash
-# Uses the optional Matplotlib CPU environment.
-python benchmarks/inference/render_progressive.py \
-  --input runs/optimization/cosmos/tier-sweep-001
-```
 
 ## RoboCasa and remaining Cosmos hotspots
 
@@ -132,7 +129,7 @@ Capture a real reset observation and read its actual instruction from the
 generated manifest before starting replay:
 
 ```bash
-python benchmarks/inference/capture_robocasa.py \
+python benchmarks/inference/capture/capture_robocasa.py \
   --task TurnOffMicrowave --layout-id 1 --style-id 1 --env-seeds 0 1 2 \
   --gpu 0 --output-dir runs/optimization/inputs/robocasa-001
 
@@ -167,21 +164,11 @@ Set `--cudnn-benchmark` before loading the model in a fresh process; changing it
 [Convolution notes](../../src/robotics_kernels/ampere_ada/CONVOLUTION.md) explain the pinned iterator, layout, tiles and pipeline/resource tradeoffs.
 
 ```bash
-python benchmarks/inference/bench_convolution.py \
+python benchmarks/inference/microbench/bench_convolution.py \
   --trace runs/optimization/robocasa/int4-001/candidate-trace.json \
   --gpu 0 --limit 12 --warmup-ms 500 \
   --output-dir runs/optimization/robocasa/conv-tactics-001
-
-# CPU-only selected breakdown; use names actually present in the cohort.
-python benchmarks/inference/render_breakdown.py \
-  --input runs/optimization/robocasa/int4-001 \
-  --profiles original optimized-bf16 candidate \
-  --skill /path/to/profiler-visualizer \
-  --render-python /path/to/render-env/bin/python
 ```
-
-The PNG adapter converts the skill's CSS HSL colors to equivalent RGB for
-CairoSVG compatibility. The original SVG and raw durations are retained.
 
 Integer GEMM fuses scale, bias and BF16 conversion in its epilogue. Activation quantization/packing still writes GPU buffers. QKV grouping is an independent switch; CUDA Graph replays kernels rather than fusing GEMM, residual and row-quantization boundaries.
 

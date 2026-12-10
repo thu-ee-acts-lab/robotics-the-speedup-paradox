@@ -18,7 +18,7 @@ import sys
 import subprocess
 import time
 
-ROOT = Path(__file__).resolve().parents[2]
+ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT / "src"))
 from robotics_bench.optimizations.config import TACTIC_IDS  # noqa: E402
 
@@ -48,8 +48,6 @@ def parser():
         help="After fixed precision, optionally select appendix tiers 0..10",
     )
     p.add_argument("--integer-tactic", type=int, choices=TACTIC_IDS, default=1)
-    p.add_argument("--profile-skill", type=Path)
-    p.add_argument("--render-python", default=sys.executable)
     for name in (
         "cosmos-source",
         "checkpoint",
@@ -341,93 +339,6 @@ def main(argv=None):
             "Paper task times use measured request inference plus declared physical action time. Host simulator time is recorded separately. Failed episodes are charged their full declared step budget in overall statistics.",
         ]
         (output / "summary.md").write_text("\n".join(lines) + "\n")
-        if args.profile_skill:
-            from robotics_bench.profiling.history import build_history
-
-            records = [
-                {
-                    "id": r["id"],
-                    "precision": r["precision"],
-                    "switches": r["config"]["switches"],
-                    "samples_ms": r["inference_samples_ms"],
-                    "exact": r["exact"],
-                    "max_abs": r["max_abs"],
-                    "recorded_at": r["recorded_at"],
-                    "assessment": "Initial-observation action comparison; separate small matched task pilot, no full-suite acceptance",
-                }
-                for r in runs
-            ]
-            protocol = {
-                "id": "cosmos-libero-pilot",
-                "label": "Cosmos LIBERO quantization pilot",
-                "workload": {
-                    k: manifest[k]
-                    for k in (
-                        "suite",
-                        "task",
-                        "initial_states",
-                        "sampling_seed",
-                        "env_seed",
-                        "steps",
-                        "action_steps",
-                        "paper_action_time_ms",
-                    )
-                },
-                "environment": {
-                    k: manifest[k] for k in ("gpu", "gpu_selector", "torch")
-                },
-                "metric": {
-                    "name": "Complete policy service",
-                    "unit": "ms",
-                    "statistic": "median",
-                },
-            }
-            history = build_history(
-                records,
-                protocol=protocol,
-                cohort=output.name,
-                source="runs.json",
-                revision=manifest["git_head"],
-                current="optimized-bf16",
-            )
-            for item, stats in zip(history["runs"], summary):
-                item["observations"] = [
-                    {
-                        "name": "Pilot success rate",
-                        "value": stats["success_rate"] * 100,
-                        "unit": "%",
-                    },
-                    {
-                        "name": "Mean control steps (failure budget)",
-                        "value": stats["mean_control_steps_failure_budget"],
-                        "unit": "steps",
-                    },
-                ]
-                if stats["speedup_task_success_paper_model"] is not None:
-                    item["observations"].append(
-                        {
-                            "name": "Success task speedup (paper model)",
-                            "value": stats["speedup_task_success_paper_model"],
-                            "unit": "x",
-                        }
-                    )
-            (output / "ledger.json").write_text(json.dumps(history, indent=2) + "\n")
-            subprocess.run(
-                [
-                    args.render_python,
-                    str(
-                        args.profile_skill.resolve()
-                        / "scripts/render_optimization_history.py"
-                    ),
-                    str(output / "ledger.json"),
-                    "--output-dir",
-                    str(output / "figures"),
-                    "--format",
-                    "both",
-                    "--update-index",
-                ],
-                check=True,
-            )
     except BaseException as error:
         manifest.update(status="failed", error=repr(error))
         raise
