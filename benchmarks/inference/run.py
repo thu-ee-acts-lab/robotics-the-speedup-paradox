@@ -18,6 +18,9 @@ import subprocess
 import sys
 import time
 
+import numpy as np
+import torch
+
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "src"))
 from robotics_bench.optimizations.config import (  # noqa: E402
@@ -26,7 +29,8 @@ from robotics_bench.optimizations.config import (  # noqa: E402
     measurement_configurations,
 )
 from robotics_bench.optimizations.entry import add_arguments  # noqa: E402
-from robotics_bench.profiling.breakdown import document  # noqa: E402
+from robotics_bench.optimizations.progressive import cosmos_tier_variants  # noqa: E402
+from robotics_bench.profiling.breakdown import document, summarize  # noqa: E402
 
 
 def parser():
@@ -128,8 +132,6 @@ def cosmos_engine_options(args):
 
 
 def load_runner(args, output):
-    import torch
-
     if args.case == "pi05_libero":
         from lerobot.configs.policies import PreTrainedConfig
         from lerobot.policies.factory import make_pre_post_processors
@@ -235,8 +237,6 @@ def main(argv=None):
             raise ValueError(
                 "Progressive sweep is a Cosmos LIBERO protocol and cannot be combined with --variants"
             )
-        from robotics_bench.optimizations.progressive import cosmos_tier_variants
-
         variants = cosmos_tier_variants(config, args.progressive_tiers)
     configurations = measurement_configurations(
         config, variants, allow_shared_variants=args.ablate_shared
@@ -250,8 +250,6 @@ def main(argv=None):
         TOKENIZERS_PARALLELISM="false",
         WANDB_MODE="disabled",
     )
-    import torch
-    import numpy as np
 
     torch.backends.cudnn.benchmark = args.cudnn_benchmark
     inputs = []
@@ -437,8 +435,6 @@ def main(argv=None):
                             call(inputs[0], args.task, args.seed)
                             torch.cuda.synchronize()
                         prof.export_chrome_trace(str(output / (name + "-trace.json")))
-                        from robotics_bench.profiling.breakdown import summarize
-
                         profiles.append(
                             summarize(
                                 json.loads(

@@ -6,10 +6,8 @@
 | --- | --- |
 | [run.py](run.py) | Real-checkpoint end-to-end policy timing & action validation from captured `.npz` observations |
 | [bench_synthetic.py](bench_synthetic.py) | Zero-checkpoint, zero-simulator cross-device 3-protocol (`original` / `lossless` / `lossy`) benchmark |
-| [synthetic_wan_vae.py](synthetic_wan_vae.py) | Standalone Wan2.1 3D causal VAE encoder used by `bench_synthetic.py` |
 | [capture/capture_libero.py](capture/capture_libero.py), [capture/capture_robocasa.py](capture/capture_robocasa.py) | Capture real simulator observations (`.npz` + manifest) for offline policy replay |
 | [microbench/bench_integer.py](microbench/bench_integer.py), [microbench/bench_convolution.py](microbench/bench_convolution.py) | Operator-level microbenchmarks for CUTLASS INT8/INT4 Linear and Conv tactics |
-| [pilot/evaluate_cosmos.py](pilot/evaluate_cosmos.py) | Matched synchronous Cosmos LIBERO quantization pilot |
 
 Use [run.py](run.py) to time a complete policy call, from a prepared CPU observation to a CPU action chunk. Loading, weight packing, compilation, graph capture and warmup are measured separately. The case runners record simulator and control time. Output labels are in English.
 
@@ -115,7 +113,7 @@ PI0.5 `condition_projection_cache` requires `condition_cache` and `flow_loop`. I
 
 `--ablate-shared` permits shared-switch changes and inserts matched BF16 measurements for each distinct set.
 
-[Progressive quantization](../../docs/protocols/progressive-quantization.md) defines Cosmos `--progressive-sweep`, `--quant-tier` and the matched `pilot/evaluate_cosmos.py` pilot, using this repository's measured BF16 reference.
+[Progressive quantization](../../docs/protocols/progressive-quantization.md) defines Cosmos `--progressive-sweep`, `--quant-tier` and the matched [Cosmos LIBERO quantization pilot](../static/cosmos_libero/evaluate_pilot.py), using this repository's measured BF16 reference.
 
 Use Cosmos DiT or PI0.5 `--quant-scope text` for the documented recipes; action-expert/diffusion scope measurements remain exploratory.
 

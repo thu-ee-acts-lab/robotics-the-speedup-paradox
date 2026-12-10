@@ -27,7 +27,7 @@ Cosmos＋RoboCasa使用三相机、H=32及独立robosuite1.5.1环境，reset后�
 
 - 一个任务一个 owner；只改约定文件。公共接口、时间语义或数值门槛变化须说明影响，并更新对应文档和案例。
 - 默认CPU检查和公共文档链接须在干净克隆中自包含。模型试跑可通过显式参数使用case声明的外部源码、checkpoint和资产；不得硬编码、自动扫描或发布父目录私有资料、凭据、本机路径和外部软链接。
-- 未来通用核心不依赖机器人专用 adapter；Torch、CUDA 和模拟器不进入当前 CPU 契约工具的默认依赖。
+- 未来通用核心不依赖机器人专用 adapter；CPU CI 仅安装轻量 CPU 版 PyTorch 与开发依赖，CUDA 和模拟器不进入公共 CPU CI。
 - 区分 wall time、sim time、device duration、result release、boundary wait 和 observation age。
 - 静态 `paper_async` 按论文历史观测 `t−n′` 与周期模型验收，`history_observation` 是其实现方式；真实并发是可选扩展。state/warmup规则由case显式声明；论文模型的 `Tact` 不修改physics dt，缺少 `Tinf` 时不生成周期/加速比，host `eval_s` 不充当论文周期。
 - 保留真实 backend、dtype 和 fallback 证据。fake quant、GPU enqueue 返回和单个 GEMM 数字不代表真实端到端加速。

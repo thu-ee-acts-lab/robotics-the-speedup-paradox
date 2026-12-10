@@ -21,13 +21,20 @@ import subprocess
 import sys
 import time
 
+import torch
+
 ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT / "src"))
+from robotics_kernels.ampere_ada.convolution import (  # noqa: E402
+    TACTICS,
+    PackedConvolution,
+    build_inputs,
+    convolution_plan,
+    load_convolution_extension,
+)
 
 
 def extract_cases(trace):
-    from robotics_kernels.ampere_ada.convolution import convolution_plan
-
     cases = {}
     for event in trace.get("traceEvents", []):
         if event.get("name") != "aten::convolution":
@@ -89,8 +96,6 @@ def extract_cases(trace):
 
 
 def measure_events(function, repeats, inner, warmup_ms):
-    import torch
-
     for _ in range(3):
         function()
     torch.cuda.synchronize()
@@ -120,8 +125,6 @@ def measure_events(function, repeats, inner, warmup_ms):
 
 
 def measure_wall(function, repeats, warmup_ms):
-    import torch
-
     deadline = time.perf_counter() + warmup_ms / 1000
     while time.perf_counter() < deadline:
         function()
@@ -138,8 +141,6 @@ def measure_wall(function, repeats, warmup_ms):
 
 
 def main(argv=None):
-    from robotics_kernels.ampere_ada.convolution import TACTICS
-
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--trace", type=Path, required=True)
     parser.add_argument("--gpu", required=True)
@@ -187,12 +188,6 @@ def main(argv=None):
     if not selected:
         raise ValueError("No supported convolution cases were selected")
     os.environ["CUDA_VISIBLE_DEVICES"] = args.gpu
-    import torch
-    from robotics_kernels.ampere_ada.convolution import (
-        PackedConvolution,
-        build_inputs,
-        load_convolution_extension,
-    )
 
     torch.manual_seed(42)
     torch.backends.cudnn.benchmark = args.cudnn_benchmark

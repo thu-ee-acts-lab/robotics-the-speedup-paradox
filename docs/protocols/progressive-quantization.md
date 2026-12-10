@@ -64,12 +64,12 @@ Table5 采用 LIBERO 五步推理计时，附录静态 Cosmos 设置为一步。
 
 ```bash
 # 固定BF16 / 优化BF16 / INT8 / INT4
-python benchmarks/inference/pilot/evaluate_cosmos.py --gpu 0 \
+python benchmarks/static/cosmos_libero/evaluate_pilot.py --gpu 0 \
   --suite libero_object --task-id 0 --initial-states 0 1 --steps 5 \
   --output-dir runs/optimization/cosmos/pilot-fixed-001
 
 # 在相同初态上比较渐进档位
-python benchmarks/inference/pilot/evaluate_cosmos.py --gpu 0 \
+python benchmarks/static/cosmos_libero/evaluate_pilot.py --gpu 0 \
   --suite libero_object --task-id 0 --initial-states 0 1 --steps 5 \
   --tiers 0 1 3 7 10 --output-dir runs/optimization/cosmos/pilot-tiers-001
 ```
