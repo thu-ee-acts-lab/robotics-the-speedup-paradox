@@ -34,11 +34,22 @@ import sys
 import time
 from types import ModuleType, SimpleNamespace
 
+import torch
+import torch.nn.functional as F
+
 ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT / "src") not in sys.path:
     sys.path.insert(0, str(ROOT / "src"))
 
+from robotics_bench.models.cosmos.synthetic_wan_vae import SyntheticWanTokenizer  # noqa: E402
+from robotics_bench.models.pir2.modeling_pir2 import PiR2Config, PiR2Model  # noqa: E402
+from robotics_bench.models.psi0.modeling_psi0 import Psi0Config, Psi0Model  # noqa: E402
 from robotics_bench.optimizations.config import OptimizationConfig, TACTIC_IDS  # noqa: E402
+from robotics_bench.optimizations.cosmos import optimize_cosmos  # noqa: E402
+from robotics_bench.optimizations.dynamicvla import optimize_dynamicvla  # noqa: E402
+from robotics_bench.optimizations.pi05 import optimize_pi05  # noqa: E402
+from robotics_bench.optimizations.pir2 import optimize_pir2  # noqa: E402
+from robotics_bench.optimizations.psi0 import optimize_psi0  # noqa: E402
 
 
 MODEL_CHOICES = (
@@ -222,9 +233,6 @@ def _install_cosmos_stubs_if_missing():
     if importlib.util.find_spec("cosmos_policy") is not None:
         return
 
-    import torch
-    import torch.nn.functional as F
-
     def _register(name: str, attrs: dict | None = None):
         mod = sys.modules.get(name)
         if mod is None:
@@ -304,7 +312,6 @@ def _install_cosmos_stubs_if_missing():
 
 def _install_transformers_compat_shims():
     """Backfill tiny transformers >=4.53 import symbols when running on 4.51.x."""
-    import torch
     import transformers.utils as tf_utils
 
     if not hasattr(tf_utils, "auto_docstring"):
@@ -340,7 +347,6 @@ def _install_lerobot_stubs_if_missing():
     _install_transformers_compat_shims()
     if importlib.util.find_spec("lerobot") is not None:
         return
-    import torch
 
     def _register(name: str, attrs: dict | None = None):
         mod = sys.modules.get(name)
@@ -786,20 +792,9 @@ def build_variant_plan(
     return plan
 
 
-def _load_synthetic_wan_vae():
-    module_path = Path(__file__).resolve().parent / "synthetic_wan_vae.py"
-    spec = importlib.util.spec_from_file_location("_synthetic_wan_vae", module_path)
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-    return mod
-
-
 def _build_cosmos_net(*, attn_backend: str, device: str):
-    import torch
-
     _install_cosmos_stubs_if_missing()
     from robotics_bench.models.cosmos import minimal_v4_dit as dit
-    from robotics_bench.optimizations.cosmos import optimize_cosmos
 
     if attn_backend == "auto":
         backend = "transformer_engine" if dit._HAS_TRANSFORMER_ENGINE else "torch"
@@ -835,9 +830,7 @@ def _build_cosmos_net(*, attn_backend: str, device: str):
 
 
 def _build_cosmos_dit(model_name: str, *, steps: int, attn_backend: str, device: str):
-    import torch
-
-    dit, optimize_cosmos, backend, net = _build_cosmos_net(
+    dit, optimize_cosmos_fn, backend, net = _build_cosmos_net(
         attn_backend=attn_backend, device=device
     )
 
@@ -886,17 +879,14 @@ def _build_cosmos_dit(model_name: str, *, steps: int, attn_backend: str, device:
         "tokens_per_step": t_latent * (h_latent // 2) * (w_latent // 2),
         "scope": "dit_only_no_vae",
     }
-    return call, lambda cfg: optimize_cosmos(wrapper, cfg), meta
+    return call, lambda cfg: optimize_cosmos_fn(wrapper, cfg), meta
 
 
 def _build_cosmos_full(model_name: str, *, steps: int, attn_backend: str, device: str):
     """Build full action-only Cosmos policy: Wan2.1 3D VAE Encoder + 5-step 2B DiT."""
-    import torch
-
-    dit, optimize_cosmos, backend, net = _build_cosmos_net(
+    dit, optimize_cosmos_fn, backend, net = _build_cosmos_net(
         attn_backend=attn_backend, device=device
     )
-    wan_mod = _load_synthetic_wan_vae()
 
     is_robocasa = model_name == "cosmos_robocasa"
     suite = "robocasa" if is_robocasa else "libero"
@@ -913,7 +903,7 @@ def _build_cosmos_full(model_name: str, *, steps: int, attn_backend: str, device
     cross_len = 512
 
     torch.manual_seed(1)
-    tokenizer = wan_mod.SyntheticWanTokenizer(device=device, dtype=torch.bfloat16)
+    tokenizer = SyntheticWanTokenizer(device=device, dtype=torch.bfloat16)
 
     timesteps = torch.full((1, t_latent), 0.5, device=device, dtype=torch.bfloat16)
     crossattn = torch.randn(1, cross_len, 1024, device=device, dtype=torch.bfloat16)
@@ -999,15 +989,12 @@ def _build_cosmos_full(model_name: str, *, steps: int, attn_backend: str, device
         "tokens_per_step": t_latent * (h_latent // 2) * (w_latent // 2),
         "scope": "full_action_policy_vae_encoder_plus_dit",
     }
-    return call, lambda cfg: optimize_cosmos(policy, cfg), meta
+    return call, lambda cfg: optimize_cosmos_fn(policy, cfg), meta
 
 
 def _build_pi05(*, steps: int, device: str):
-    import torch
-
     _install_lerobot_stubs_if_missing()
     from robotics_bench.models.pi05.modeling_pi05 import PI05Pytorch
-    from robotics_bench.optimizations.pi05 import optimize_pi05
 
     cfg = SimpleNamespace(
         paligemma_variant="gemma_2b",
@@ -1059,11 +1046,6 @@ def _build_pi05(*, steps: int, device: str):
 
 def _build_psi0(model_name: str, *, steps: int, device: str):
     """Build standalone Psi0 (Qwen3-VL-2B + 6-block Flow-Matching Action DiT)."""
-    import torch
-
-    from robotics_bench.models.psi0.modeling_psi0 import Psi0Config, Psi0Model
-    from robotics_bench.optimizations.psi0 import optimize_psi0
-
     cfg = (
         Psi0Config.sonic() if model_name == "psi0_sonic" else Psi0Config.decoupled_wbc()
     )
@@ -1127,11 +1109,6 @@ def _build_psi0(model_name: str, *, steps: int, device: str):
 
 def _build_pir2(model_name: str, *, steps: int, device: str):
     """Build standalone piR2 (GR00T-N1.7-LIBERO: Qwen3-VL 24V+16L + 4L VLSA + 32L DiT)."""
-    import torch
-
-    from robotics_bench.models.pir2.modeling_pir2 import PiR2Config, PiR2Model
-    from robotics_bench.optimizations.pir2 import optimize_pir2
-
     cfg = PiR2Config.libero_spatial()
     cfg.num_substeps = steps
     torch.manual_seed(0)
@@ -1212,7 +1189,6 @@ def _build_pir2(model_name: str, *, steps: int, device: str):
 
 def _build_dynamicvla(*, steps: int, device: str):
     """Build repository-owned DynamicVLA (FastVLM-0.5B Qwen2 + 16L Action Expert) zero-download."""
-    import torch
     import transformers
     from transformers import Qwen2Config
 
@@ -1223,7 +1199,6 @@ def _build_dynamicvla(*, steps: int, device: str):
     from robotics_bench.models.dynamicvla.modeling_dynamicvla import (
         VLAFlowMatching,
     )
-    from robotics_bench.optimizations.dynamicvla import optimize_dynamicvla
 
     qwen_cfg = Qwen2Config(
         vocab_size=151936,
@@ -1310,8 +1285,6 @@ def _build_dynamicvla(*, steps: int, device: str):
 
 
 def _measure(call, *, warmup: int, repeats: int, has_stage_events: bool = False):
-    import torch
-
     for _ in range(warmup):
         call()
     torch.cuda.synchronize()
@@ -1373,8 +1346,6 @@ def _measure(call, *, warmup: int, repeats: int, has_stage_events: bool = False)
 
 
 def _collect_profile(call, output_dir: Path, variant_id: str) -> dict:
-    import torch
-
     torch.cuda.synchronize()
     with torch.profiler.profile(
         activities=[
@@ -1466,9 +1437,8 @@ def main(argv=None):
     if args.warmup < 1 or args.repeats < 3:
         raise ValueError("Require --warmup >= 1 and --repeats >= 3")
     os.environ["CUDA_VISIBLE_DEVICES"] = str(args.gpu)
-    import torch
-
     if not torch.cuda.is_available():
+        raise RuntimeError("CUDA GPU is required for bench_synthetic.py")
         raise RuntimeError("CUDA GPU is required for bench_synthetic.py")
 
     out_dir = args.output_dir.expanduser().resolve()

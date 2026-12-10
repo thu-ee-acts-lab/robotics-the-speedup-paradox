@@ -7,9 +7,6 @@ from types import SimpleNamespace
 import pytest
 
 SCRIPT = Path(__file__).resolve().parents[1] / "benchmarks/inference/bench_synthetic.py"
-VAE_SCRIPT = (
-    Path(__file__).resolve().parents[1] / "benchmarks/inference/synthetic_wan_vae.py"
-)
 
 
 def _load_script(path=SCRIPT, name="_bench_synthetic"):
@@ -71,9 +68,9 @@ def test_vae_exact_prefix_config_validation():
 
 def test_synthetic_wan_vae_shapes_and_prefix_equivalence():
     torch = pytest.importorskip("torch")
+    from robotics_bench.models.cosmos import synthetic_wan_vae as wan
     from robotics_bench.optimizations.cosmos_prefix import optimize_conditioning_prefix
 
-    wan = _load_script(VAE_SCRIPT, "_synthetic_wan_vae")
     for suite, t_lat, cond_frames, raw_frames, horizon, images in (
         (
             "robocasa",
@@ -153,12 +150,12 @@ def test_synthetic_wan_vae_shapes_and_prefix_equivalence():
 
 def test_vae_exact_prefix_cache_hit_miss_and_channels_last_restore():
     torch = pytest.importorskip("torch")
+    from robotics_bench.models.cosmos import synthetic_wan_vae as wan
     from robotics_bench.optimizations.cosmos_vae_fast import (
         optimize_vae_channels_last,
         optimize_vae_exact_prefix,
     )
 
-    wan = _load_script(VAE_SCRIPT, "_synthetic_wan_vae")
     for suite, t_lat, cond_frames, raw_frames, horizon, images, active_frames in (
         (
             "robocasa",

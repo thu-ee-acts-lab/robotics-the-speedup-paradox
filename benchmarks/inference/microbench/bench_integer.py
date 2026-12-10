@@ -17,6 +17,9 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT / "src"))
+import torch  # noqa: E402
+from robotics_kernels.ampere_ada.integer import IntegerLinear  # noqa: E402
+from robotics_kernels.ampere_ada.tactics import describe  # noqa: E402
 
 # M,N,K from recorded model calls; grouped rows concatenate compatible outputs.
 SHAPES = {
@@ -40,8 +43,6 @@ SHAPES = {
 
 
 def measure(function, repeats, inner):
-    import torch
-
     for _ in range(3):
         function()
     torch.cuda.synchronize()
@@ -84,9 +85,6 @@ def main(argv=None):
     output = args.output_dir.resolve()
     output.mkdir(parents=True, exist_ok=False)
     os.environ["CUDA_VISIBLE_DEVICES"] = args.gpu
-    import torch
-    from robotics_kernels.ampere_ada.integer import IntegerLinear
-    from robotics_kernels.ampere_ada.tactics import describe
 
     torch.manual_seed(42)
     props = torch.cuda.get_device_properties(0)

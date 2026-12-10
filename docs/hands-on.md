@@ -72,7 +72,7 @@ bash benchmarks/static/cosmos_libero/run.sh \
 
 ```bash
 export STATIC_PILOT="$ROBOTICS_RUN/cosmos-tiers"
-"$ROBOTICS_COSMOS_PYTHON" benchmarks/inference/pilot/evaluate_cosmos.py \
+"$ROBOTICS_COSMOS_PYTHON" benchmarks/static/cosmos_libero/evaluate_pilot.py \
   --gpu "$ROBOTICS_GPU" --suite libero_object --task-id 0 \
   --initial-states 0 1 --seed 195 --env-seed 0 \
   --steps 5 --action-steps 16 --action-time-ms 50 \
