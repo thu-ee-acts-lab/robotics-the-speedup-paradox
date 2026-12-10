@@ -23,31 +23,9 @@ from robotics_bench.kinetix.native.kinetix.environment.env_state import (
     EnvState,
     StaticEnvParams,
 )
-from robotics_bench.kinetix.native.kinetix.environment.wrappers import (
-    AutoReplayWrapper,
-    AutoResetWrapper,
-    UnderspecifiedToGymnaxWrapper,
-    DenseRewardWrapper,
-    LogWrapper,
-)
-
-from robotics_bench.kinetix.native.kinetix.pcg.pcg import (
-    env_state_to_pcg_state,
-    sample_pcg_state,
-)
-from robotics_bench.kinetix.native.kinetix.pcg.pcg_state import PCGState
-from robotics_bench.kinetix.native.kinetix.render.renderer_symbolic_entity import (
-    make_render_entities,
-)
-from robotics_bench.kinetix.native.kinetix.render.renderer_pixels import (
-    make_render_pixels,
-    make_render_pixels_rl,
-)
 from robotics_bench.kinetix.native.kinetix.render.renderer_symbolic_flat import (
     make_render_symbolic,
 )
-
-from robotics_bench.kinetix.native.kinetix.util.saving import load_pcg_state_pickle
 from jaxued.environments import UnderspecifiedEnv
 
 
@@ -193,113 +171,11 @@ def convert_multi_discrete_actions(
     return action_to_perform
 
 
-def make_kinetix_env_from_args(
-    obs_type,
-    action_type,
-    reset_type,
-    static_env_params=None,
-    auto_reset_fn=None,
-    dense_reward_scale=1.0,
-):
-    if obs_type == "entity":
-        if action_type == "multidiscrete":
-            env = KinetixEntityMultiDiscreteActions(
-                should_do_pcg_reset=True, static_env_params=static_env_params
-            )
-        elif action_type == "discrete":
-            env = KinetixEntityDiscreteActions(
-                should_do_pcg_reset=True, static_env_params=static_env_params
-            )
-        elif action_type == "continuous":
-            env = KinetixEntityContinuousActions(
-                should_do_pcg_reset=True, static_env_params=static_env_params
-            )
-        else:
-            raise ValueError(f"Unknown action type: {action_type}")
-
-    elif obs_type == "symbolic":
-        if action_type == "multidiscrete":
-            env = KinetixSymbolicMultiDiscreteActions(
-                should_do_pcg_reset=True, static_env_params=static_env_params
-            )
-        elif action_type == "discrete":
-            env = KinetixSymbolicDiscreteActions(
-                should_do_pcg_reset=True, static_env_params=static_env_params
-            )
-        elif action_type == "continuous":
-            env = KinetixSymbolicContinuousActions(
-                should_do_pcg_reset=True, static_env_params=static_env_params
-            )
-        else:
-            raise ValueError(f"Unknown action type: {action_type}")
-
-    elif obs_type == "pixels":
-        if action_type == "multidiscrete":
-            env = KinetixPixelsMultiDiscreteActions(
-                should_do_pcg_reset=True, static_env_params=static_env_params
-            )
-        elif action_type == "discrete":
-            env = KinetixPixelsDiscreteActions(
-                should_do_pcg_reset=True, static_env_params=static_env_params
-            )
-        elif action_type == "continuous":
-            env = KinetixPixelsContinuousActions(
-                should_do_pcg_reset=True, static_env_params=static_env_params
-            )
-        else:
-            raise ValueError(f"Unknown action type: {action_type}")
-
-    elif obs_type == "blind":
-        if action_type == "discrete":
-            env = KinetixBlindDiscreteActions(
-                should_do_pcg_reset=True, static_env_params=static_env_params
-            )
-        elif action_type == "continuous":
-            env = KinetixBlindContinuousActions(
-                should_do_pcg_reset=True, static_env_params=static_env_params
-            )
-        else:
-            raise ValueError(f"Unknown action type: {action_type}")
-
-    else:
-        raise ValueError(f"Unknown observation type: {obs_type}")
-
-    # Wrap
-    if reset_type == "replay":
-        env = AutoReplayWrapper(env)
-    elif reset_type == "reset":
-        env = AutoResetWrapper(env, sample_level=auto_reset_fn)
-    else:
-        raise ValueError(f"Unknown reset type {reset_type}")
-
-    env = UnderspecifiedToGymnaxWrapper(env)
-    env = DenseRewardWrapper(env, dense_reward_scale=dense_reward_scale)
-    env = LogWrapper(env)
-
-    return env
-
-
 def make_kinetix_env_from_name(name, static_env_params=None):
-    kwargs = dict(
-        filename_to_use_for_reset=None,
-        should_do_pcg_reset=True,
-        static_env_params=static_env_params,
-    )
     values = {
-        "Kinetix-Pixels-MultiDiscrete-v1": KinetixPixelsMultiDiscreteActions,
-        "Kinetix-Pixels-Discrete-v1": KinetixPixelsDiscreteActions,
-        "Kinetix-Pixels-Continuous-v1": KinetixPixelsContinuousActions,
-        "Kinetix-Symbolic-MultiDiscrete-v1": KinetixSymbolicMultiDiscreteActions,
-        "Kinetix-Symbolic-Discrete-v1": KinetixSymbolicDiscreteActions,
         "Kinetix-Symbolic-Continuous-v1": KinetixSymbolicContinuousActions,
-        "Kinetix-Blind-Discrete-v1": KinetixBlindDiscreteActions,
-        "Kinetix-Blind-Continuous-v1": KinetixBlindContinuousActions,
-        "Kinetix-Entity-Discrete-v1": KinetixEntityDiscreteActions,
-        "Kinetix-Entity-Continuous-v1": KinetixEntityContinuousActions,
-        "Kinetix-Entity-MultiDiscrete-v1": KinetixEntityMultiDiscreteActions,
     }
-
-    return values[name](**kwargs)
+    return values[name](static_env_params=static_env_params)
 
 
 class ObservationSpace:
@@ -313,27 +189,6 @@ class ObservationSpace:
         raise NotImplementedError()
 
 
-class PixelObservations(ObservationSpace):
-    def __init__(self, params: EnvParams, static_env_params: StaticEnvParams):
-        self.render_function = make_render_pixels_rl(params, static_env_params)
-        self.static_env_params = static_env_params
-
-    def get_obs(self, state: EnvState):
-        return self.render_function(state)
-
-    def observation_space(self, params: EnvParams) -> spaces.Box:
-        return spaces.Box(
-            0.0,
-            1.0,
-            tuple(
-                a // self.static_env_params.downscale
-                for a in self.static_env_params.screen_dim
-            )
-            + (3,),
-            dtype=jnp.float32,
-        )
-
-
 class SymbolicObservations(ObservationSpace):
     def __init__(self, params: EnvParams, static_env_params: StaticEnvParams):
         self.render_function = make_render_symbolic(params, static_env_params)
@@ -342,33 +197,8 @@ class SymbolicObservations(ObservationSpace):
         return self.render_function(state)
 
 
-class EntityObservations(ObservationSpace):
-    def __init__(self, params: EnvParams, static_env_params: StaticEnvParams):
-        self.render_function = make_render_entities(params, static_env_params)
-
-    def get_obs(self, state: EnvState):
-        return self.render_function(state)
-
-
-class BlindObservations(ObservationSpace):
-    def __init__(self, params: EnvParams, static_env_params: StaticEnvParams):
-        self.params = params
-
-    def get_obs(self, state: EnvState):
-        return jax.nn.one_hot(state.timestep, self.params.max_timesteps + 1)
-
-
 def get_observation_space_from_name(name: str, params, static_env_params):
-    if "Pixels" in name:
-        return PixelObservations(params, static_env_params)
-    elif "Symbolic" in name:
-        return SymbolicObservations(params, static_env_params)
-    elif "Entity" in name:
-        return EntityObservations(params, static_env_params)
-    if "Blind" in name:
-        return BlindObservations(params, static_env_params)
-    else:
-        raise ValueError(f"Unknown name {name}")
+    return SymbolicObservations(params, static_env_params)
 
 
 class ActionType:
@@ -433,34 +263,6 @@ class ActionTypeContinuous(ActionType):
         return actions
 
 
-class ActionTypeDiscrete(ActionType):
-    def __init__(self, params: EnvParams, static_env_params: StaticEnvParams):
-        super().__init__(params, static_env_params)
-
-        self.params = params
-        self.static_env_params = static_env_params
-
-        self._n_actions = (
-            self.static_env_params.num_motor_bindings * 2
-            + 1
-            + self.static_env_params.num_thruster_bindings
-        )
-
-    def action_space(self, params: Optional[EnvParams] = None) -> spaces.Discrete:
-        return spaces.Discrete(self._n_actions)
-
-    def process_action(
-        self, action: jnp.ndarray, state: EnvState, static_env_params: StaticEnvParams
-    ) -> jnp.ndarray:
-        return convert_discrete_actions(action, state, static_env_params, self.params)
-
-    def noop_action(self) -> int:
-        return self.static_env_params.num_motor_bindings * 2
-
-    def random_action(self, rng: chex.PRNGKey):
-        return jax.random.randint(rng, shape=(), minval=0, maxval=self._n_actions)
-
-
 class MultiDiscrete(Space):
     def __init__(self, n, number_of_dims_per_distribution):
         self.number_of_dims_per_distribution = number_of_dims_per_distribution
@@ -485,62 +287,6 @@ class MultiDiscrete(Space):
         return range_cond
 
 
-class ActionTypeMultiDiscrete(ActionType):
-    def __init__(self, params: EnvParams, static_env_params: StaticEnvParams):
-        super().__init__(params, static_env_params)
-
-        self.params = params
-        self.static_env_params = static_env_params
-        # This is the action space that will be used internally by an agent
-        # 3 dims per motor (foward, backward, off) and 2 per thruster (on, off)
-        self.n_hot_action_space_size = (
-            self.static_env_params.num_motor_bindings * 3
-            + self.static_env_params.num_thruster_bindings * 2
-        )
-
-        def _make_sample_random():
-            minval = jnp.zeros(self.unified_action_space_size, dtype=jnp.int32)
-            maxval = jnp.ones(self.unified_action_space_size, dtype=jnp.int32) * 3
-            maxval = maxval.at[self.static_env_params.num_motor_bindings :].set(2)
-
-            def random(rng):
-                return jax.random.randint(
-                    rng,
-                    shape=(self.unified_action_space_size,),
-                    minval=minval,
-                    maxval=maxval,
-                )
-
-            return random
-
-        self._random = _make_sample_random
-
-        self.number_of_dims_per_distribution = jnp.concatenate(
-            [
-                np.ones(self.static_env_params.num_motor_bindings) * 3,
-                np.ones(self.static_env_params.num_thruster_bindings) * 2,
-            ]
-        ).astype(np.int32)
-
-    def action_space(self, params: Optional[EnvParams] = None) -> MultiDiscrete:
-        return MultiDiscrete(
-            self.n_hot_action_space_size, self.number_of_dims_per_distribution
-        )
-
-    def process_action(
-        self, action: jnp.ndarray, state: EnvState, static_env_params: StaticEnvParams
-    ) -> jnp.ndarray:
-        return convert_multi_discrete_actions(
-            action, state, static_env_params, self.params
-        )
-
-    def noop_action(self):
-        return jnp.zeros(self.unified_action_space_size, dtype=jnp.int32)
-
-    def random_action(self, rng: chex.PRNGKey):
-        return self._random()(rng)
-
-
 class BasePhysicsEnv(UnderspecifiedEnv):
     def __init__(
         self,
@@ -557,14 +303,7 @@ class BasePhysicsEnv(UnderspecifiedEnv):
         self.action_type = action_type
         self._observation_space = observation_space
         self.physics_engine = PhysicsEngine(self.static_env_params)
-        self.should_do_pcg_reset = should_do_pcg_reset
-
-        self.filename_to_use_for_reset = filename_to_use_for_reset
-        if self.filename_to_use_for_reset is not None:
-            self.reset_state = load_pcg_state_pickle(filename_to_use_for_reset)
-        else:
-            env_state = create_empty_env(self.static_env_params)
-            self.reset_state = env_state_to_pcg_state(env_state)
+        self.reset_state = create_empty_env(self.static_env_params)
 
     # Action / Observations
     def action_space(
@@ -589,13 +328,7 @@ class BasePhysicsEnv(UnderspecifiedEnv):
         raise NotImplementedError()
 
     def reset_env_to_level(self, rng, state: EnvState, params):
-        if isinstance(state, PCGState):
-            return self.reset_env_to_pcg_level(rng, state, params)
         return self.get_obs(state), state
-
-    def reset_env_to_pcg_level(self, rng, state: PCGState, params):
-        env_state = sample_pcg_state(rng, state, params, self.static_env_params)
-        return self.get_obs(env_state), env_state
 
     @property
     def default_params(self) -> EnvParams:
@@ -740,87 +473,6 @@ class BasePhysicsEnv(UnderspecifiedEnv):
         raise NotImplementedError()
 
 
-class KinetixPixelsDiscreteActions(BasePhysicsEnv):
-    def __init__(
-        self,
-        static_env_params: StaticEnvParams | None = None,
-        **kwargs,
-    ):
-
-        params = self.default_params
-        static_env_params = static_env_params or self.default_static_params()
-        super().__init__(
-            action_type=ActionTypeDiscrete(params, static_env_params),
-            observation_space=PixelObservations(params, static_env_params),
-            static_env_params=static_env_params,
-            **kwargs,
-        )
-
-    @property
-    def name(self) -> str:
-        return "Kinetix-Pixels-Discrete-v1"
-
-
-class KinetixPixelsContinuousActions(BasePhysicsEnv):
-    def __init__(
-        self,
-        static_env_params: StaticEnvParams | None = None,
-        **kwargs,
-    ):
-        params = self.default_params
-        static_env_params = static_env_params or self.default_static_params()
-        super().__init__(
-            action_type=ActionTypeContinuous(params, static_env_params),
-            observation_space=PixelObservations(params, static_env_params),
-            static_env_params=static_env_params,
-            **kwargs,
-        )
-
-    @property
-    def name(self) -> str:
-        return "Kinetix-Pixels-Continuous-v1"
-
-
-class KinetixPixelsMultiDiscreteActions(BasePhysicsEnv):
-    def __init__(
-        self,
-        static_env_params: StaticEnvParams | None = None,
-        **kwargs,
-    ):
-        params = self.default_params
-        static_env_params = static_env_params or self.default_static_params()
-        super().__init__(
-            action_type=ActionTypeMultiDiscrete(params, static_env_params),
-            observation_space=PixelObservations(params, static_env_params),
-            static_env_params=static_env_params,
-            **kwargs,
-        )
-
-    @property
-    def name(self) -> str:
-        return "Kinetix-Pixels-MultiDiscrete-v1"
-
-
-class KinetixSymbolicDiscreteActions(BasePhysicsEnv):
-    def __init__(
-        self,
-        static_env_params: StaticEnvParams | None = None,
-        **kwargs,
-    ):
-        params = self.default_params
-        static_env_params = static_env_params or self.default_static_params()
-        super().__init__(
-            action_type=ActionTypeDiscrete(params, static_env_params),
-            observation_space=SymbolicObservations(params, static_env_params),
-            static_env_params=static_env_params,
-            **kwargs,
-        )
-
-    @property
-    def name(self) -> str:
-        return "Kinetix-Symbolic-Discrete-v1"
-
-
 class KinetixSymbolicContinuousActions(BasePhysicsEnv):
     def __init__(
         self,
@@ -839,123 +491,3 @@ class KinetixSymbolicContinuousActions(BasePhysicsEnv):
     @property
     def name(self) -> str:
         return "Kinetix-Symbolic-Continuous-v1"
-
-
-class KinetixSymbolicMultiDiscreteActions(BasePhysicsEnv):
-    def __init__(
-        self,
-        static_env_params: StaticEnvParams | None = None,
-        **kwargs,
-    ):
-        params = self.default_params
-        static_env_params = static_env_params or self.default_static_params()
-        super().__init__(
-            action_type=ActionTypeMultiDiscrete(params, static_env_params),
-            observation_space=SymbolicObservations(params, static_env_params),
-            static_env_params=static_env_params,
-            **kwargs,
-        )
-
-    @property
-    def name(self) -> str:
-        return "Kinetix-Symbolic-MultiDiscrete-v1"
-
-
-class KinetixEntityDiscreteActions(BasePhysicsEnv):
-    def __init__(
-        self,
-        static_env_params: StaticEnvParams | None = None,
-        **kwargs,
-    ):
-        params = self.default_params
-        static_env_params = static_env_params or self.default_static_params()
-        super().__init__(
-            action_type=ActionTypeDiscrete(params, static_env_params),
-            observation_space=EntityObservations(params, static_env_params),
-            static_env_params=static_env_params,
-            **kwargs,
-        )
-
-    @property
-    def name(self) -> str:
-        return "Kinetix-Entity-Discrete-v1"
-
-
-class KinetixEntityContinuousActions(BasePhysicsEnv):
-    def __init__(
-        self,
-        static_env_params: StaticEnvParams | None = None,
-        **kwargs,
-    ):
-        params = self.default_params
-        static_env_params = static_env_params or self.default_static_params()
-        super().__init__(
-            action_type=ActionTypeContinuous(params, static_env_params),
-            observation_space=EntityObservations(params, static_env_params),
-            static_env_params=static_env_params,
-            **kwargs,
-        )
-
-    @property
-    def name(self) -> str:
-        return "Kinetix-Entity-Continuous-v1"
-
-
-class KinetixEntityMultiDiscreteActions(BasePhysicsEnv):
-    def __init__(
-        self,
-        static_env_params: StaticEnvParams | None = None,
-        **kwargs,
-    ):
-        params = self.default_params
-        static_env_params = static_env_params or self.default_static_params()
-        super().__init__(
-            action_type=ActionTypeMultiDiscrete(params, static_env_params),
-            observation_space=EntityObservations(params, static_env_params),
-            static_env_params=static_env_params,
-            **kwargs,
-        )
-
-    @property
-    def name(self) -> str:
-        return "Kinetix-Entity-MultiDiscrete-v1"
-
-
-class KinetixBlindDiscreteActions(BasePhysicsEnv):
-    def __init__(
-        self,
-        static_env_params: StaticEnvParams | None = None,
-        **kwargs,
-    ):
-        params = self.default_params
-        static_env_params = static_env_params or self.default_static_params()
-        super().__init__(
-            action_type=ActionTypeDiscrete(params, static_env_params),
-            observation_space=BlindObservations(params, static_env_params),
-            static_env_params=static_env_params,
-            **kwargs,
-        )
-
-    @property
-    def name(self) -> str:
-        return "Kinetix-Blind-Discrete-v1"
-
-
-class KinetixBlindContinuousActions(BasePhysicsEnv):
-    def __init__(
-        self,
-        static_env_params: StaticEnvParams | None = None,
-        **kwargs,
-    ):
-        params = self.default_params
-        static_env_params = static_env_params or self.default_static_params()
-        super().__init__(
-            action_type=ActionTypeContinuous(params, static_env_params),
-            observation_space=BlindObservations(params, static_env_params),
-            static_env_params=static_env_params,
-            **kwargs,
-        )
-
-    @property
-    def name(self) -> str:
-        return "Kinetix-Blind-Continuous-v1"

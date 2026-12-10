@@ -69,52 +69,27 @@ def parser():
 
 
 def build_plan(args):
-    paths = {}
-    for key in (
-        "model_python",
-        "sim_python",
-        "checkpoint",
-        "scene_dir",
-        "object_dir",
-        "env_cfg",
-        "franka_usd",
-    ):
-        value = getattr(args, key)
-        if not value:
-            raise ValueError(f"Missing --{key.replace('_', '-')}")
-        # Do not dereference venv interpreter symlinks: their directory selects the environment.
-        path = Path(value).expanduser().absolute()
-        if not path.exists():
-            raise ValueError(f"Missing local resource: {key}={path}")
-        paths[key] = str(path)
-    for key in ("model_python", "sim_python"):
-        if not os.access(paths[key], os.X_OK):
-            raise ValueError(f"Launcher is not executable: {paths[key]}")
-    if args.episodes < 1 or args.seed < 0 or args.timeout <= 0:
-        raise ValueError("episodes/timeout must be positive and seed nonnegative")
-    if args.num_steps is not None and args.num_steps < 1:
-        raise ValueError("num-steps must be positive")
-    if args.img_port == args.act_port or any(
-        not 1024 <= port <= 65535 for port in (args.img_port, args.act_port)
-    ):
-        raise ValueError("Use two different unprivileged ports")
-    config = read(Path(paths["checkpoint"]) / "config.json")
-    if config.get("type") != "dynamicvla":
-        raise ValueError("Checkpoint must be a DynamicVLA policy")
-    if not (Path(paths["checkpoint"]) / "model.safetensors").is_file():
-        raise ValueError("Missing local model.safetensors")
-    if not config.get("use_delta_action"):
-        raise ValueError(
-            "Initial DOM adapter requires the native delta-action checkpoint"
+    paths = {
+        key: str(Path(getattr(args, key)).expanduser().absolute())
+        for key in (
+            "model_python",
+            "sim_python",
+            "checkpoint",
+            "scene_dir",
+            "object_dir",
+            "env_cfg",
+            "franka_usd",
         )
+    }
+    if args.img_port == args.act_port:
+        raise ValueError("Use two different ports")
+    config = read(Path(paths["checkpoint"]) / "config.json")
     if args.streaming and config.get("chunk_size") != config.get("n_action_steps"):
         raise ValueError("Native streaming requires chunk_size == n_action_steps")
     read(paths["env_cfg"])
     output = args.output_dir.expanduser().absolute()
     if output.exists():
-        raise ValueError(
-            f"Output directory already exists; use a new run directory: {output}"
-        )
+        raise ValueError(f"Output directory already exists: {output}")
     common = [
         "--host",
         "127.0.0.1",
