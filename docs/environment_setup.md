@@ -254,21 +254,19 @@ bash benchmarks/static/pi05_libero/run.sh \
   --output-dir runs/static/pi05_libero/setup-001 --dry-run
 ```
 
-**运行后应看到：** dry-run接受evaluator接口、LIBERO任务文件及模型/processor配置。去掉 `--dry-run`、添加 `--gpu 0` 运行单回合。已有checkpoint/tokenizer时直接填写 [paths.env.example](../benchmarks/static/pi05_libero/paths.env.example) 即可。
+**运行后应看到：** dry-run解析出任务与资源路径。去掉 `--dry-run`、添加 `--gpu 0` 运行单回合；具体CLI参数见 [π0.5指南](../benchmarks/static/pi05_libero/README.md)。
 
 ### LingBot＋RoboTwin
 
 按 [LingBot模型安装](https://github.com/Robbyant/lingbot-va#installation) 和 [RoboTwin安装](https://robotwin-platform.github.io/doc/usage/robotwin-install.html) 配置两个环境。已检查的模型栈为Python 3.10.16、Torch 2.9.0+cu126、Diffusers 0.36.0、Transformers 5.0.0和FlashAttention 2.8.3；仿真栈为SAPIEN 3.0.0b1、mplib 0.2.1、cuRobo与Vulkan。准备 [RoboTwin posttrain checkpoint](https://huggingface.co/robbyant/lingbot-va-posttrain-robotwin) 的 `transformer/`、`text_encoder/`、`vae/`、`tokenizer/`，以及RoboTwin的objects、aloha-agilex和background-texture资产。
 
 ```bash
-# After upstream model and RoboTwin setup, fill all five absolute paths.
-cp -n benchmarks/static/lingbot_robotwin/paths.env.example .local/lingbot-robotwin.env
-${EDITOR:-vi} .local/lingbot-robotwin.env
-source .local/lingbot-robotwin.env
-"$ROBOTICS_LINGBOT_PYTHON" -c 'import torch, diffusers, transformers, flash_attn, websockets; print(torch.__version__)'
-"$ROBOTICS_ROBOTWIN_PYTHON" -c 'import sapien, mplib, curobo; print(sapien.__version__)'
 bash benchmarks/static/lingbot_robotwin/run.sh \
-  --task adjust_bottle --episodes 1 --start-seed 10000 --model-seed 0 \
+  --lingbot-source /path/to/lingbot-va \
+  --robotwin-source /path/to/RoboTwin \
+  --checkpoint /path/to/lingbot_checkpoint \
+  --model-python /path/to/lingbot-env/bin/python \
+  --task adjust_bottle --episodes 1 --env-seed 10000 --seed 0 \
   --output-dir runs/static/lingbot_robotwin/setup-001 --dry-run
 ```
 
