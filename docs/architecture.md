@@ -65,11 +65,11 @@ KINETIX 每次读取 symbolic 观测并预测 8 条动作，执行前 4 条后�
 | 文件或目录 | 职责 |
 | --- | --- |
 | [资源工具](../tools/prepare_resources.py) | 下载计划、本地复用、版本和文件检查、生成env配置 |
-| [π0.5入口](../benchmarks/static/pi05_libero/run.py) | 参数解析、AST/文件预检、来源记录、调用外部evaluator |
+| [π0.5入口](../benchmarks/static/pi05_libero/run.py) | 参数解析、纯命令行运行计划与外部evaluator调用 |
 | [π0.5环境适配](../benchmarks/static/pi05_libero/libero_adapter.py) | 指定初态、reset顺序和终止后的行为 |
-| [π0.5评估审计](../benchmarks/static/pi05_libero/evaluation_audit.py) | 读取真实任务/初态ID，记录和核对episode覆盖 |
-| [Cosmos LIBERO入口](../benchmarks/static/cosmos_libero/run.py) / [配置](../benchmarks/static/cosmos_libero/config.py) | 单环境运行生命周期、任务分配、CPU预检及报告 |
-| [Cosmos RoboCasa入口](../benchmarks/static/cosmos_robocasa/run.py) / [配置](../benchmarks/static/cosmos_robocasa/config.py) | 固定任务/场景清单、初始化保存和reference比对 |
+| [Cosmos LIBERO入口](../benchmarks/static/cosmos_libero/run.py) | 单环境运行生命周期、任务分配、纯命令行预检及报告 |
+| [Cosmos RoboCasa入口](../benchmarks/static/cosmos_robocasa/run.py) | 固定任务/场景清单、初始化保存和reference比对 |
+| [LingBot RoboTwin入口](../benchmarks/static/lingbot_robotwin/run.py) | 双环境模型worker启停、RoboTwin仿真与缓存调度 |
 | [Cosmos引擎](../src/robotics_bench/engines/cosmos.py) | 原生模型加载、统计量和T5、图像预处理、动作块推理 |
 | [Cosmos加载审计](../src/robotics_bench/engines/cosmos_load_guard.py) | 检查实际权重加载覆盖；限定允许的元数据兼容项 |
 | [模型执行代码](../src/robotics_bench/models/) | PI0.5、Cosmos 与 DynamicVLA 主要 forward；不反向依赖优化层，各目录记录来源哈希 |
