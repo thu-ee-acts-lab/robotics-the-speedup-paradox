@@ -19,7 +19,7 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 
-from .prefix import _ACTION_BOUNDARIES
+from .prefix import validate_wan_action_model
 from ..helpers import capture_cuda_graph
 from ..patching import Patches
 
@@ -65,45 +65,7 @@ def exact_prefix_plan(input_frames: int, condition_frames: int, factor: int) -> 
 
 
 def _validate_wan_action_model(model):
-    import torch
-
-    tokenizer = model.tokenizer
-    wrapper = tokenizer.model
-    core = wrapper.model
-    config = model.config
-    boundary = _ACTION_BOUNDARIES.get(
-        (config.state_t, config.min_num_conditional_frames)
-    )
-    if (
-        type(core).__module__ != "cosmos_policy.tokenizers.wan2pt1"
-        or type(core).__name__ != "WanVAE_"
-        or model.net.training
-        or core.training
-        or wrapper.is_parallel
-        or tokenizer.keep_encoder_cache
-        or getattr(model.net, "is_context_parallel_enabled", False)
-        or boundary is None
-        or config.min_num_conditional_frames != config.max_num_conditional_frames
-        or config.use_flowunipc_scheduler
-        or not config.denoise_replace_gt_frames
-    ):
-        raise ValueError(
-            "Exact VAE prefix requires a supported action-only LIBERO or RoboCasa Wan configuration"
-        )
-    projection = core.conv1
-    if (
-        tuple(projection.kernel_size) != (1, 1, 1)
-        or tuple(projection.stride) != (1, 1, 1)
-        or tuple(projection.padding) != (0, 0, 0)
-        or tuple(projection.dilation) != (1, 1, 1)
-    ):
-        raise ValueError("The final VAE projection must not mix temporal positions")
-    std = wrapper.video_std
-    if not bool((torch.isfinite(std) & (std != 0)).all()):
-        raise ValueError(
-            "VAE normalization requires finite nonzero standard deviations"
-        )
-    return tokenizer, wrapper, core, config, boundary
+    return validate_wan_action_model(model, feature_name="Exact VAE prefix")
 
 
 @contextmanager

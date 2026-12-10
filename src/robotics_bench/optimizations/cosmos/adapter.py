@@ -7,21 +7,46 @@ from robotics_kernels.common.packed import PackedInput, PackedInputBundle
 from ..patching import Patches
 from ..config import ATTENTION_SWITCHES, CONVOLUTION_SWITCHES, MODEL_SWITCHES
 
+try:
+    from robotics_kernels.ampere_ada.prequant import (
+        PackedActivations,
+        prepare_dual_modulation_quant,
+        prepare_modulation,
+        prepare_norm_modulation as prepare_int_norm_modulation,
+        prepare_residual_norm_modulation as prepare_int_residual_norm_modulation,
+    )
+    from robotics_kernels.blackwell.prequant import (
+        PackedFpActivations,
+        prepare_norm_modulation as prepare_fp_norm_modulation,
+        prepare_residual_norm_modulation as prepare_fp_residual_norm_modulation,
+    )
+    from robotics_kernels.common.fused import gated_residual, modulate
+except ImportError:  # triton is optional on CPU-only environments
+    PackedActivations = None
+    PackedFpActivations = None
+    gated_residual = None
+    modulate = None
+    prepare_dual_modulation_quant = None
+    prepare_fp_norm_modulation = None
+    prepare_fp_residual_norm_modulation = None
+    prepare_int_norm_modulation = None
+    prepare_int_residual_norm_modulation = None
+    prepare_modulation = None
+
+
+def _forward_gpt2_gelu_quant(module, x):
+    return module.layer2.forward_gelu(module.layer1(x).contiguous(), approximate="none")
+
 
 def _modulation(x, norm, scale, shift, enabled):
     fp_prec = getattr(norm, "_robotics_quant_fp", None)
     if fp_prec is not None:
-        from robotics_kernels.blackwell.prequant import (
-            PackedFpActivations,
-            prepare_norm_modulation,
-        )
-
         b, t, h, w, d = x.shape
         scale = scale.reshape(b * t, 1, d)
         shift = shift.reshape(b * t, 1, d)
         fuse_norm = getattr(norm, "_robotics_norm_quant", False)
         src = x if fuse_norm else norm(x)
-        packed = prepare_norm_modulation(
+        packed = prepare_fp_norm_modulation(
             src.reshape(b * t, h * w, d),
             scale,
             shift,
@@ -32,13 +57,6 @@ def _modulation(x, norm, scale, shift, enabled):
         return PackedFpActivations({fp_prec: packed}).with_leading_shape(x.shape[:-1])
     formats = getattr(norm, "_robotics_quant_bits", ())
     if formats:
-        from robotics_kernels.ampere_ada.prequant import (
-            PackedActivations,
-            prepare_dual_modulation_quant,
-            prepare_modulation,
-            prepare_norm_modulation,
-        )
-
         b, t, h, w, d = x.shape
         scale = scale.reshape(b * t, 1, d)
         shift = shift.reshape(b * t, 1, d)
@@ -48,7 +66,7 @@ def _modulation(x, norm, scale, shift, enabled):
                     x.reshape(b * t, h * w, d), scale, shift, eps=norm.eps
                 ).with_leading_shape(x.shape[:-1])
             packs = {
-                bits: prepare_norm_modulation(
+                bits: prepare_int_norm_modulation(
                     x.reshape(b * t, h * w, d), scale, shift, bits, eps=norm.eps
                 )
                 for bits in formats
@@ -67,8 +85,6 @@ def _modulation(x, norm, scale, shift, enabled):
     y = norm(x)
     if not enabled:
         return y * (1 + scale) + shift
-    from robotics_kernels.common.fused import modulate
-
     b, t, h, w, d = x.shape
     return modulate(
         y.reshape(b * t, h * w, d),
@@ -88,13 +104,8 @@ def _residual_modulation(
 ):
     fp_prec = getattr(norm, "_robotics_quant_fp", None)
     if fp_prec is not None and getattr(norm, "_robotics_norm_quant", False):
-        from robotics_kernels.blackwell.prequant import (
-            PackedFpActivations,
-            prepare_residual_norm_modulation,
-        )
-
         b, t, h, w, d = x.shape
-        result, packed = prepare_residual_norm_modulation(
+        result, packed = prepare_fp_residual_norm_modulation(
             x.reshape(b * t, h * w, d),
             y.reshape(b * t, h * w, d).contiguous(),
             gate.reshape(b * t, 1, d),
@@ -108,13 +119,8 @@ def _residual_modulation(
         ).with_leading_shape(x.shape[:-1])
     formats = getattr(norm, "_robotics_quant_bits", ())
     if getattr(norm, "_robotics_norm_quant", False) and len(formats) == 1:
-        from robotics_kernels.ampere_ada.prequant import (
-            PackedActivations,
-            prepare_residual_norm_modulation,
-        )
-
         b, t, h, w, d = x.shape
-        result, packed = prepare_residual_norm_modulation(
+        result, packed = prepare_int_residual_norm_modulation(
             x.reshape(b * t, h * w, d),
             y.reshape(b * t, h * w, d).contiguous(),
             gate.reshape(b * t, 1, d),
@@ -184,8 +190,6 @@ def _bind_qk_norm_rope(net, dit, patches: Patches, report: dict):
 def _residual(x, y, gate, enabled):
     if not enabled:
         return x + gate * y
-    from robotics_kernels.common.fused import gated_residual
-
     b, t, h, w, d = x.shape
     return gated_residual(
         x.reshape(b * t, h * w, d),
@@ -375,13 +379,7 @@ def optimize_cosmos(model, config):
                 if isinstance(module, dit.GPT2FeedForward) and hasattr(
                     module.layer2, "forward_gelu"
                 ):
-
-                    def forward_mlp(module, x):
-                        return module.layer2.forward_gelu(
-                            module.layer1(x).contiguous(), approximate="none"
-                        )
-
-                    patches.bind(module, "forward", forward_mlp)
+                    patches.bind(module, "forward", _forward_gpt2_gelu_quant)
                     report["coverage"][name + ".activation"] = "fused_gelu_quant"
         if "modulation_quant" in config.enabled:
             if model.net.training:
