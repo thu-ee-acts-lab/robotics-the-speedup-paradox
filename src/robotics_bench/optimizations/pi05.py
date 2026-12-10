@@ -188,9 +188,6 @@ def optimize_pi05(model, config):
                         and hasattr(mod.down_proj, "forward_gelu")
                     )
                 ):
-                    fused.prepare_gelu(
-                        mod.gate_proj.weight.device, mod.gate_proj.weight.dtype
-                    )
 
                     def mlp_forward(module, x):
                         if "activation_quant_fusion" in config.enabled and hasattr(
@@ -211,7 +208,7 @@ def optimize_pi05(model, config):
                         )
 
                     p.bind(mod, "forward", mlp_forward)
-                    report["coverage"][name + ".activation"] = "triton_torch_gelu_lut"
+                    report["coverage"][name + ".activation"] = "triton_gelu_mul"
         original_sample = model.sample_actions
         mask_state = {}
         if "mask_cache" in config.enabled:

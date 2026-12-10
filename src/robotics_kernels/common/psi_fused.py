@@ -131,10 +131,8 @@ def _qkv_rmsnorm_rope_gqa_bhsd_kernel(
     q_inv = tl.rsqrt((tl.sum(q0 * q0, axis=0) + tl.sum(q1 * q1, axis=0)) / D + EPS)
     qw0 = tl.load(QW + offs).to(tl.float32)
     qw1 = tl.load(QW + HALF + offs).to(tl.float32)
-    q0 = (q0 * q_inv).to(tl.bfloat16).to(tl.float32) * qw0
-    q1 = (q1 * q_inv).to(tl.bfloat16).to(tl.float32) * qw1
-    q0 = q0.to(tl.bfloat16).to(tl.float32)
-    q1 = q1.to(tl.bfloat16).to(tl.float32)
+    q0 = q0 * q_inv * qw0
+    q1 = q1 * q_inv * qw1
     q_out_off = ((b * HQ + h) * SEQ + t) * D
     tl.store(Q_OUT + q_out_off + offs, (q0 * c0 - q1 * s0).to(tl.bfloat16))
     tl.store(Q_OUT + q_out_off + HALF + offs, (q1 * c1 + q0 * s1).to(tl.bfloat16))
@@ -147,10 +145,8 @@ def _qkv_rmsnorm_rope_gqa_bhsd_kernel(
         k_inv = tl.rsqrt((tl.sum(k0 * k0, axis=0) + tl.sum(k1 * k1, axis=0)) / D + EPS)
         kw0 = tl.load(KW + offs).to(tl.float32)
         kw1 = tl.load(KW + HALF + offs).to(tl.float32)
-        k0 = (k0 * k_inv).to(tl.bfloat16).to(tl.float32) * kw0
-        k1 = (k1 * k_inv).to(tl.bfloat16).to(tl.float32) * kw1
-        k0 = k0.to(tl.bfloat16).to(tl.float32)
-        k1 = k1.to(tl.bfloat16).to(tl.float32)
+        k0 = k0 * k_inv * kw0
+        k1 = k1 * k_inv * kw1
         kv_out_off = ((b * HKV + h) * SEQ + t) * D
         tl.store(K_OUT + kv_out_off + offs, (k0 * c0 - k1 * s0).to(tl.bfloat16))
         tl.store(K_OUT + kv_out_off + HALF + offs, (k1 * c1 + k0 * s1).to(tl.bfloat16))
@@ -214,7 +210,7 @@ def _swiglu_packed_kernel(
     base = row * (2 * INTER)
     g = tl.load(GU + base + offs, mask=mask, other=0.0).to(tl.float32)
     u = tl.load(GU + base + INTER + offs, mask=mask, other=0.0).to(tl.float32)
-    y = (g * tl.sigmoid(g)).to(tl.bfloat16).to(tl.float32) * u
+    y = (g * tl.sigmoid(g)) * u
     tl.store(OUT + row * INTER + offs, y.to(tl.bfloat16), mask=mask)
 
 
@@ -248,12 +244,11 @@ def _residual_rmsnorm_kernel(
     mask = cols < K
     x = tl.load(X + row * K + cols, mask=mask, other=0.0).to(tl.float32)
     d = tl.load(D + row * K + cols, mask=mask, other=0.0).to(tl.float32)
-    res_bf16 = (x + d).to(tl.bfloat16)
-    tl.store(RES_OUT + row * K + cols, res_bf16, mask=mask)
-    rf = res_bf16.to(tl.float32)
+    rf = x + d
+    tl.store(RES_OUT + row * K + cols, rf.to(tl.bfloat16), mask=mask)
     inv = tl.rsqrt(tl.sum(rf * rf, axis=0) / K + EPS)
     w = tl.load(W + cols, mask=mask, other=1.0).to(tl.float32)
-    y = ((rf * inv).to(tl.bfloat16).to(tl.float32) * w).to(tl.bfloat16)
+    y = (rf * inv * w).to(tl.bfloat16)
     tl.store(NORM_OUT + row * K + cols, y, mask=mask)
 
 

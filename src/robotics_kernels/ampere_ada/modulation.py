@@ -31,9 +31,7 @@ def _pack_modulated_row(
     cond_row = row // TOKENS
     scale = tl.load(SCALE + cond_row * SS + index, valid, 0).to(tl.float32)
     shift = tl.load(SHIFT + cond_row * HS + index, valid, 0).to(tl.float32)
-    factor = (1.0 + scale).to(x.dtype).to(tl.float32)
-    product = (x.to(tl.float32) * factor).to(x.dtype).to(tl.float32)
-    value = (product + shift).to(x.dtype).to(tl.float32)
+    value = tl.where(valid, x.to(tl.float32) * (1.0 + scale) + shift, 0.0)
     limit: tl.constexpr = (1 << (BITS - 1)) - 1
     maximum = tl.max(tl.abs(value), 0)
     quant_scale = tl.where(maximum > 0, maximum * (1.0 / limit), 1.0)
@@ -93,9 +91,7 @@ def _normalize_pack_row(
     mean = tl.sum(value, 0) / K
     centered = tl.where(valid, value - mean, 0.0)
     variance = tl.sum(centered * centered, 0) / K
-    # Match the native materialized BF16 boundary before modulation. Reduction
-    # order still differs from native LayerNorm; this is not bitwise guaranteed.
-    normalized = (centered * tl.rsqrt(variance + EPS)).to(x.dtype)
+    normalized = centered * tl.rsqrt(variance + EPS)
     _pack_modulated_row(
         normalized, row, SCALE, SHIFT, Q, S, K, PAD, TOKENS, SS, HS, BITS, BLOCK
     )
@@ -151,9 +147,8 @@ def _prepare_residual_norm_modulation(
     x = tl.load(X + row * K + index, valid, 0)
     y = tl.load(Y + row * K + index, valid, 0).to(tl.float32)
     gate = tl.load(GATE + (row // TOKENS) * GS + index, valid, 0).to(tl.float32)
-    product = (y * gate).to(x.dtype).to(tl.float32)
-    residual = (x.to(tl.float32) + product).to(x.dtype)
-    tl.store(RESIDUAL + row * K + index, residual, valid)
+    residual = x.to(tl.float32) + y * gate
+    tl.store(RESIDUAL + row * K + index, residual.to(x.dtype), valid)
     _normalize_pack_row(
         residual, row, SCALE, SHIFT, Q, S, K, PAD, TOKENS, SS, HS, BITS, BLOCK, EPS
     )
@@ -250,7 +245,6 @@ def _prepare(x, scale, shift, bits, *, eps=None, residual=None):
             bits,
             triton.next_power_of_2(padded),
             num_warps=4 if padded <= 2048 else 8,
-            enable_fp_fusion=False,
             **extra,
         )
     packed = PackedActivation(data, scales, (b, tokens), k, bits)

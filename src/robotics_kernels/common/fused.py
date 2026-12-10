@@ -1,14 +1,15 @@
-"""Pointwise fusion preserving native low-precision rounding boundaries.
+"""Pointwise Triton fusion keeping intermediate math in FP32 until output store.
 
 Design follows the VLM fused operators, independently implemented for robotics.
 Triton is loaded only when this optional module is imported. Reduction order and
-GEMM precision are unchanged. GELU uses an exact finite-input 16-bit lookup table
-built with the active Torch implementation before graph capture.
+GEMM precision are unchanged.
 """
 
 import torch
 import triton
 import triton.language as tl
+
+from .activations import gelu_tanh_fp32
 
 
 @triton.jit
@@ -39,8 +40,8 @@ def _rope(
     r = tl.where(d < D // 2, -r, r)
     c = tl.load(C + (b * L + t) * D + d, mask, 0).to(tl.float32)
     s = tl.load(S + (b * L + t) * D + d, mask, 0).to(tl.float32)
-    a = (x.to(tl.float32) * c).to(x.dtype).to(tl.float32)
-    v = (r * s).to(x.dtype).to(tl.float32)
+    a = x.to(tl.float32) * c
+    v = r * s
     tl.store(OUT + i, (a + v).to(x.dtype), mask)
 
 
@@ -61,34 +62,18 @@ def _residual(
     x = tl.load(X + i, mask, 0)
     y = tl.load(Y + i, mask, 0).to(tl.float32)
     gate = tl.load(G + i // (T * D) * GS + i % D, mask, 0).to(tl.float32)
-    product = (y * gate).to(x.dtype).to(tl.float32)
+    product = y * gate
     tl.store(OUT + i, (x.to(tl.float32) + product).to(x.dtype), mask)
 
 
 @triton.jit
-def _gelu_mul(X, U, LUT, OUT, N: tl.constexpr, BLOCK: tl.constexpr):
+def _gelu_mul(X, U, OUT, N: tl.constexpr, BLOCK: tl.constexpr):
     i = tl.program_id(0) * BLOCK + tl.arange(0, BLOCK)
     mask = i < N
     x = tl.load(X + i, mask, 0)
-    index = x.to(tl.uint16, bitcast=True).to(tl.int32)
-    activated = tl.load(LUT + index).to(tl.float32)
+    activated = gelu_tanh_fp32(x.to(tl.float32))
     up = tl.load(U + i, mask, 0).to(tl.float32)
     tl.store(OUT + i, (activated * up).to(x.dtype), mask)
-
-
-_LUTS = {}
-
-
-def prepare_gelu(device, dtype, approximate="tanh"):
-    key = (torch.device(device), dtype, approximate)
-    if key not in _LUTS:
-        values = (
-            torch.arange(65536, device=device, dtype=torch.int32)
-            .to(torch.int16)
-            .view(dtype)
-        )
-        _LUTS[key] = torch.nn.functional.gelu(values, approximate=approximate)
-    return _LUTS[key]
 
 
 def _lowp(*tensors):
@@ -132,7 +117,6 @@ def rope(q, k, cos, sin, position_ids=None, unsqueeze_dim=1):
                 *x.stride()[:3],
                 x.numel(),
                 256,
-                enable_fp_fusion=False,
             )
             results.append(out)
     return tuple(results)
@@ -167,7 +151,6 @@ def gated_residual(x, y, gate):
             gate.stride(0),
             x.numel(),
             256,
-            enable_fp_fusion=False,
         )
     return out
 
@@ -176,12 +159,9 @@ def gelu_mul(gate, up):
     _lowp(gate, up)
     if gate.shape != up.shape or not gate.is_contiguous() or not up.is_contiguous():
         raise ValueError("GELU inputs must have matching contiguous layouts")
-    lut = prepare_gelu(gate.device, gate.dtype)
     out = torch.empty_like(gate)
     with torch.cuda.device(gate.device):
-        _gelu_mul[(triton.cdiv(gate.numel(), 256),)](
-            gate, up, lut, out, gate.numel(), 256, enable_fp_fusion=False
-        )
+        _gelu_mul[(triton.cdiv(gate.numel(), 256),)](gate, up, out, gate.numel(), 256)
     return out
 
 
@@ -247,7 +227,6 @@ def norm_affine(x, inv, scale, shift=None):
             shift is not None,
             x.numel(),
             256,
-            enable_fp_fusion=False,
         )
     return out
 
@@ -272,8 +251,8 @@ def _modulate(
     col = i % D
     scale = tl.load(S + row * SS + col, valid, 0).to(tl.float32)
     shift = tl.load(H + row * HS + col, valid, 0).to(tl.float32)
-    scale = (1.0 + scale).to(x.dtype).to(tl.float32)
-    product = (x.to(tl.float32) * scale).to(x.dtype).to(tl.float32)
+    scale = 1.0 + scale
+    product = x.to(tl.float32) * scale
     tl.store(OUT + i, (product + shift).to(x.dtype), valid)
 
 
@@ -301,6 +280,5 @@ def modulate(x, scale, shift):
             shift.stride(0),
             x.numel(),
             256,
-            enable_fp_fusion=False,
         )
     return out

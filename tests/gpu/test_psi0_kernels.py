@@ -56,10 +56,15 @@ def test_psi0_fused_common_kernels_gpu_parity():
     torch.testing.assert_close(k2, kr2, atol=2e-1, rtol=2e-2)
     assert torch.equal(v2, vr2)
 
-    # 3. Packed SwiGLU & Residual+RMSNorm (bit-exact)
+    # 3. Packed SwiGLU & Residual+RMSNorm
     gu = torch.randn(1, 110, 12288, device=dev, dtype=torch.bfloat16)
     g, u = gu.chunk(2, dim=-1)
-    assert torch.equal(fused_swiglu(gu), F.silu(g) * u)
+    torch.testing.assert_close(
+        fused_swiglu(gu),
+        (F.silu(g.float()) * u.float()).to(torch.bfloat16),
+        atol=2e-2,
+        rtol=1e-2,
+    )
 
     x = torch.randn(1, 110, 2048, device=dev, dtype=torch.bfloat16)
     d = torch.randn_like(x)
@@ -68,7 +73,7 @@ def test_psi0_fused_common_kernels_gpu_parity():
     rn.weight.data.copy_(w)
     r_out, n_out = fused_residual_rmsnorm(x, d, w)
     assert torch.equal(r_out, x + d)
-    assert torch.equal(n_out, rn(x + d))
+    torch.testing.assert_close(n_out, rn(x + d), atol=2e-2, rtol=1e-2)
 
     # 4. Dual-stream joint QKV packing (bit-exact)
     aq = torch.randn(1, 30, 4608, device=dev, dtype=torch.bfloat16)
@@ -81,8 +86,24 @@ def test_psi0_fused_common_kernels_gpu_parity():
     assert torch.equal(vj, torch.cat((va, vo), 2))
 
 
+def _unpack_int(pack):
+    if pack.bits == 8:
+        return pack.data.int()
+    low = pack.data.int() & 15
+    high = pack.data.int() >> 4
+    values = torch.stack((low, high), -1).flatten(1)
+    return torch.where(values >= 8, values - 16, values)
+
+
+def _assert_pack_close(got, ref, *, max_delta=1, max_flip_rate=0.06):
+    torch.testing.assert_close(got.scales, ref.scales, rtol=1e-2, atol=1e-4)
+    delta = (_unpack_int(got) - _unpack_int(ref)).abs()
+    assert delta.max().item() <= max_delta
+    assert (delta != 0).float().mean().item() <= max_flip_rate
+
+
 @pytest.mark.parametrize("bits", [8, 4])
-def test_psi0_prequant_kernels_bit_exact_gpu(bits):
+def test_psi0_prequant_kernels_gpu_parity(bits):
     from robotics_bench.models.psi0.modeling_psi0 import Psi0RMSNorm
     from robotics_kernels.ampere_ada.integer import prepare_activation
     from robotics_kernels.ampere_ada.prequant import (
@@ -101,8 +122,7 @@ def test_psi0_prequant_kernels_bit_exact_gpu(bits):
     ln.bias.data.normal_()
     pf = prepare_layernorm_quant(xv, ln.weight, ln.bias, bits, eps=1e-6).for_bits(bits)
     pr = prepare_activation(ln(xv), bits)
-    assert torch.equal(pf.scales, pr.scales)
-    assert torch.equal(pf.data, pr.data)
+    _assert_pack_close(pf, pr)
 
     # Residual + RMSNorm -> Quant
     x = torch.randn(1, 110, 2048, device=dev, dtype=torch.bfloat16)
@@ -113,8 +133,7 @@ def test_psi0_prequant_kernels_bit_exact_gpu(bits):
     res, pq = prepare_residual_rmsnorm_quant(x, d, w, bits, eps=1e-6)
     pr2 = prepare_activation(rn(x + d), bits)
     assert torch.equal(res, x + d)
-    assert torch.equal(pq.for_bits(bits).scales, pr2.scales)
-    assert torch.equal(pq.for_bits(bits).data, pr2.data)
+    _assert_pack_close(pq.for_bits(bits), pr2, max_delta=2)
 
     # SDPA BHSD -> Quant (including dual-stream slice!)
     y = torch.randn(1, 24, 141, 64, device=dev, dtype=torch.bfloat16)

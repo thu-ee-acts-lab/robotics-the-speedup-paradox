@@ -28,7 +28,7 @@ Any memory-bound row-wise chain immediately feeding a quantized Linear MUST fuse
   - When a Norm feeds siblings with **mixed bit-widths** (e.g. progressive W4A4 + W8A8), emit **both** packed buffers in a **single kernel pass** (one HBM read, one `max(|x|)` reduction).
 - **Activation boundary**: `Act(x) → Quant/Pack(bits)` or `Act(gate) * up → Quant/Pack(bits)`
   - Examples: `GELU → layer2` (GPT2/DiT FFN), `GELU(gate) * up → down_proj` (Gemma), `SiLU(gate) * up → down_proj` (Qwen2/Llama/DynamicVLA).
-  - Use a precomputed 16-bit LUT (`65536` entries) built with the active PyTorch implementation so activation rounding matches native BF16/FP16 exactly before quantization.
+  - Compute activations inline in FP32 ALU (`silu = x * tl.sigmoid(x)`, exact GELU via `tl.math.erf`, tanh GELU via `2 * tl.sigmoid(2 * inner) - 1`) and round to BF16/FP16 before quantization; avoid 65536-entry (128 KB) 16-bit LUT random gathers.
 
 ### Rule 2 — Fan-Out / Sibling Fusion (`SiblingLinearGroup`)
 Whenever one activation tensor feeds multiple sibling quantized Linears (`q/k/v_proj`, `gate/up_proj`):
@@ -61,7 +61,7 @@ Never copy-paste another model's patching file. Follow this 4-step recipe:
    - Describe only the model's module structure using `robotics_bench.optimizations.fusion_template` (`ModelFusionSpec`, `NormQuantBoundary`, `ActQuantBoundary`, `SiblingLinearGroup`).
    - Do **not** import `optimizations` from `models/`; keep dependency strictly unidirectional (`optimizations → models`).
 3. **Apply through `apply_fusion_spec(model, spec, config)`**:
-   - The shared engine automatically handles: quantized Linear replacement, sibling weight grouping or shared `ActivationCache`, single-pass multi-bit Norm→Quant binding, LUT-based Act→Quant binding, and full coverage reporting.
+   - The shared engine automatically handles: quantized Linear replacement, sibling weight grouping or shared `ActivationCache`, single-pass multi-bit Norm→Quant binding, inline-ALU Act→Quant binding, and full coverage reporting.
    - All optimization switches remain explicit and disabled by default; restore every patch cleanly on context exit.
 4. **Verify in strict order before claiming speedup**:
    1. **Operator parity (GPU)**: compare each fused kernel against its unfused same-precision reference (`max_abs_diff`, `atol/rtol`, non-aligned shapes, NaN/Inf).
