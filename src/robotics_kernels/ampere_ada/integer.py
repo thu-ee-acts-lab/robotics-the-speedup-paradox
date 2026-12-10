@@ -8,7 +8,6 @@ float32 scales, int32 accumulation, BF16 output; INT4 uses low-nibble-first byte
 
 from dataclasses import dataclass
 from functools import lru_cache
-import os
 import weakref
 
 import torch
@@ -18,7 +17,7 @@ from triton.language.extra.cuda import libdevice
 
 from ..common.activations import gelu_exact_fp32, gelu_tanh_fp32
 from ..common.packed import PackedInput, PackedInputBundle
-from .build import build_inputs
+from .loader import compile_extension
 
 
 @lru_cache(maxsize=1)
@@ -29,26 +28,7 @@ def load_integer_extension():
                 "Restart the process after updating the robotics integer extension"
             )
         return torch.ops.robotics_integer
-    inputs = build_inputs()
-    from torch.utils.cpp_extension import (
-        load,
-    )  # lazy import: compile-only extension loader
-
-    os.environ.setdefault("MAX_JOBS", "2")
-    load(
-        name="robotics_integer_ext",
-        sources=inputs["sources"],
-        extra_include_paths=inputs["include_paths"],
-        extra_cflags=["-O3", "-std=c++17"],
-        extra_cuda_cflags=[
-            "-O3",
-            "-std=c++17",
-            "--expt-relaxed-constexpr",
-            "-lineinfo",
-        ],
-        is_python_module=False,
-        verbose=False,
-    )
+    compile_extension("robotics_integer_ext", "integer_gemm.cu")
     return torch.ops.robotics_integer
 
 

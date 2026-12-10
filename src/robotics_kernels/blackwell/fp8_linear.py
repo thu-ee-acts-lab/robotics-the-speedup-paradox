@@ -11,7 +11,8 @@ from typing import Any
 import torch
 from torch import nn
 
-from robotics_kernels.blackwell.extension_loader import (
+from robotics_kernels.blackwell.loader import (
+    cuda_device_capability,
     has_operator,
     load_extension,
     operator_namespace,
@@ -247,23 +248,10 @@ def fp8_backend_status(
 ) -> Fp8BackendStatus:
     loaded = maybe_load_cutlass_fp8_extension()
     missing = [name for name in REQUIRED_OPS if not _has_op(name)]
-    cc = None
+    cc = cuda_device_capability(device)
     supported = None
-    if torch.cuda.is_available():
-        if device is None:
-            index = torch.cuda.current_device()
-        elif isinstance(device, int):
-            index = device
-        else:
-            index = (
-                device.index
-                if device.index is not None
-                else torch.cuda.current_device()
-            )
-        major, minor = torch.cuda.get_device_capability(index)
-        cc = major * 10 + minor
-        if not missing:
-            supported = bool(_ops_namespace().supports_device(cc))
+    if cc is not None and not missing:
+        supported = bool(_ops_namespace().supports_device(cc))
     return Fp8BackendStatus(
         available=(
             loaded and not missing and torch.cuda.is_available() and bool(supported)

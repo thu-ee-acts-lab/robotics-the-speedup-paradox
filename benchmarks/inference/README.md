@@ -159,7 +159,7 @@ CUTLASS preserves causal padding/cache handling; complete-call timing includes a
 
 Set `--cudnn-benchmark` before loading the model in a fresh process; changing it later preserves cached plans. The manifest records benchmark/benchmark_limit, deterministic and TF32 settings. Keep each cuDNN mode in its own cohort.
 
-[Convolution notes](../../src/robotics_kernels/ampere_ada/CONVOLUTION.md) explain the pinned iterator, layout, tiles and pipeline/resource tradeoffs.
+`src/robotics_kernels/ampere_ada/convolution.py` defines the 8 explicit tactics (tile/warp/stages) and layout handling.
 
 ```bash
 python benchmarks/inference/microbench/bench_convolution.py \
