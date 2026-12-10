@@ -9,7 +9,7 @@ import pytest
 def load_analysis():
     path = (
         Path(__file__).resolve().parents[1]
-        / "benchmarks/dynamic/kinetix/analyze_latency_study.py"
+        / "benchmarks/dynamic/kinetix/studies/analyze_latency_study.py"
     )
     spec = importlib.util.spec_from_file_location("kinetix_latency_analysis", path)
     module = importlib.util.module_from_spec(spec)

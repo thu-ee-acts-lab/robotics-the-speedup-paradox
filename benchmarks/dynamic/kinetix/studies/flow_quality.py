@@ -5,7 +5,6 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 import importlib.util
 import json
-import os
 from pathlib import Path
 import queue
 import shutil
@@ -14,8 +13,10 @@ import sys
 import threading
 import time
 
-ROOT = Path(__file__).resolve().parents[3]
-sys.path.insert(0, str(ROOT / "src"))
+ROOT = Path(__file__).resolve().parents[4]
+RUN_SCRIPT = Path(__file__).resolve().parents[1] / "run.py"
+if str(ROOT / "src") not in sys.path:
+    sys.path.insert(0, str(ROOT / "src"))
 from robotics_bench.kinetix.protocol import LEVELS  # noqa: E402
 
 
@@ -43,7 +44,7 @@ def make_jobs(
             ",".join(map(str, flow_steps)),
             "--episodes",
             str(episodes),
-            "--start-seed",
+            "--seed",
             str(start_seed),
             "--latencies-ms",
             "0",
@@ -66,7 +67,7 @@ def make_jobs(
                     str(python),
                     "-B",
                     "-u",
-                    str(Path(__file__).with_name("run.py")),
+                    str(RUN_SCRIPT),
                 ],
             }
         )
@@ -74,32 +75,21 @@ def make_jobs(
 
 
 def preflight(jobs):
-    spec = importlib.util.spec_from_file_location(
-        "kinetix_native_case", Path(__file__).with_name("run.py")
-    )
+    spec = importlib.util.spec_from_file_location("kinetix_native_case", RUN_SCRIPT)
     entry = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(entry)
     for job in jobs:
-        entry.build_plan(entry.parser().parse_args([*job["args"], "--dry-run"]))
+        entry.build_plan(entry.build_parser().parse_args([*job["args"], "--dry-run"]))
 
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument(
-        "--policy-dir",
-        type=Path,
-        default=os.environ.get("ROBOTICS_KINETIX_POLICY_DIR"),
-        required=not os.environ.get("ROBOTICS_KINETIX_POLICY_DIR"),
-    )
-    p.add_argument(
-        "--python",
-        type=Path,
-        default=os.environ.get("ROBOTICS_KINETIX_PYTHON", sys.executable),
-    )
+    p.add_argument("--policy-dir", type=Path, required=True)
+    p.add_argument("--python", type=Path, default=Path(sys.executable))
     p.add_argument("--levels", default="all")
     p.add_argument("--flow-steps", default="1,2,3,4,5")
     p.add_argument("--episodes", type=int, default=128)
-    p.add_argument("--start-seed", type=int, default=0)
+    p.add_argument("--seed", type=int, default=0)
     p.add_argument("--gpus", default="1,2,3")
     p.add_argument("--output-dir", type=Path, required=True)
     p.add_argument("--dry-run", action="store_true")
@@ -122,7 +112,7 @@ def main():
         levels=levels,
         flow_steps=flows,
         episodes=args.episodes,
-        start_seed=args.start_seed,
+        start_seed=args.seed,
     )
     preflight(jobs)
     plan = {
@@ -131,17 +121,9 @@ def main():
         "levels": levels,
         "flow_steps": flows,
         "episodes_per_cell": args.episodes,
-        "start_seed": args.start_seed,
+        "start_seed": args.seed,
         "expected_episodes": len(levels) * len(flows) * args.episodes,
         "gpus": gpus,
-        "protocol": {
-            "physics_dt_seconds": 1 / 60,
-            "frame_skip": 2,
-            "execute_horizon": 4,
-            "action_noise_std": 0.1,
-            "injected_latency_ms": 0,
-            "control_step_budget": 256,
-        },
         "jobs": jobs,
     }
     if args.dry_run:

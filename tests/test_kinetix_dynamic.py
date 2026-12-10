@@ -256,9 +256,10 @@ def test_cli_preflight_uses_bundled_levels_without_model_runtime_dependencies(tm
     ]
     result = subprocess.run(command, text=True, capture_output=True, check=True)
     plan = json.loads(result.stdout)
+    assert plan["case_id"] == "kinetix_rtc"
     assert len(plan["cells"]) == 4
-    assert Path(plan["source"]).is_relative_to(root)
-    assert plan["implementation"] == "repository_owned_model_environment_and_physics"
+    assert Path(plan["tasks"]["car_launch"]["level_path"]).is_relative_to(root)
+    assert plan["options"]["mapping"] == "fine"
     assert not (tmp_path / "run").exists()
     rejected = subprocess.run(
         command + ["--source", "/external/code"], text=True, capture_output=True

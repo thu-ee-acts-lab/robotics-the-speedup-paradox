@@ -7,8 +7,9 @@ import math
 from pathlib import Path
 import sys
 
-ROOT = Path(__file__).resolve().parents[3]
-sys.path.insert(0, str(ROOT / "src"))
+ROOT = Path(__file__).resolve().parents[4]
+if str(ROOT / "src") not in sys.path:
+    sys.path.insert(0, str(ROOT / "src"))
 from robotics_bench.kinetix.protocol import normalize_mapping  # noqa: E402
 from robotics_bench.kinetix.results import summarize  # noqa: E402
 
