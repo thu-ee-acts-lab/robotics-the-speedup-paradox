@@ -79,11 +79,8 @@ def test_rmsnorm_rope_qk_bshd_matches_reference():
 
     def _ref(x, w):
         xf = x.float()
-        normed = (
-            xf * torch.rsqrt(xf.pow(2).mean(-1, keepdim=True) + eps) * w.float()
-        ).to(torch.bfloat16)
+        nf = xf * torch.rsqrt(xf.pow(2).mean(-1, keepdim=True) + eps) * w.float()
         f = freqs[:, 0, 0, :].view(1, s, 1, d)
-        nf = normed.float()
         rot = torch.cat((-nf[..., d // 2 :], nf[..., : d // 2]), dim=-1)
         return (nf * torch.cos(f) + rot * torch.sin(f)).to(torch.bfloat16)
 
