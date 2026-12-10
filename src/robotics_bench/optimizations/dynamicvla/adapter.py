@@ -4,8 +4,8 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 
-from .patching import Patches
-from .fusion_template import (
+from ..patching import Patches
+from ..fusion_template import (
     ActQuantBoundary,
     ModelFusionSpec,
     NormQuantBoundary,

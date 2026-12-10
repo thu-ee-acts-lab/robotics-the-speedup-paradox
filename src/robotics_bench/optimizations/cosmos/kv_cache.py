@@ -9,7 +9,7 @@ reuses projected values across requests, including repeated prompts.
 from contextlib import contextmanager, nullcontext
 from importlib import import_module
 
-from .patching import Patches
+from ..patching import Patches
 
 
 def _version(tensor):

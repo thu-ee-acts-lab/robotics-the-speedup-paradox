@@ -2,7 +2,7 @@
 
 from contextlib import contextmanager
 
-from .patching import Patches
+from ..patching import Patches
 
 
 @contextmanager
@@ -52,7 +52,7 @@ def optimize_pi05(model, config):
                         p.set(module, n, ProjectionSlice(group, i))
                     report["coverage"][name + ".projection"] = "bf16_concatenated_gemm"
         if config.precision != "bf16":
-            from .quantization import quantize_linears
+            from ..quantization import quantize_linears
 
             report["quantization"] = stack.enter_context(
                 quantize_linears(
@@ -73,7 +73,7 @@ def optimize_pi05(model, config):
             if config.precision == "bf16":
                 raise ValueError("rmsnorm_quant requires INT4/INT8/FP4/FP8")
             from robotics_kernels.common.projections import ProjectionSlice
-            from .fusion_template import NormQuantBoundary, _bind_rmsnorm_quant
+            from ..fusion_template import NormQuantBoundary, _bind_rmsnorm_quant
 
             is_fp = config.precision in ("fp8", "fp4")
             if is_fp:
@@ -353,7 +353,7 @@ def optimize_pi05(model, config):
 
             p.bind(model, "embed_suffix", cached_suffix)
         if "condition_projection_cache" in config.enabled:
-            from .constant_projection import ConstantProjectionCache
+            from ..constant_projection import ConstantProjectionCache
 
             def eligible(condition):
                 return any(condition is value for value in condition_values.values())

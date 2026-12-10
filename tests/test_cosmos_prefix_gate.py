@@ -8,7 +8,7 @@ torch = pytest.importorskip("torch")
 
 @pytest.mark.parametrize("layout", ["contiguous", "channels_last"])
 def test_encoder_gate_only_skips_suffix_and_preserves_prefix(layout):
-    from robotics_bench.optimizations.cosmos_prefix import (
+    from robotics_bench.optimizations.cosmos.prefix import (
         EncoderPrefixGate,
         prefix_plan,
     )
@@ -39,7 +39,7 @@ def test_encoder_gate_only_skips_suffix_and_preserves_prefix(layout):
 
 
 def test_unexpected_chunk_crossing_the_prefix_fails():
-    from robotics_bench.optimizations.cosmos_prefix import (
+    from robotics_bench.optimizations.cosmos.prefix import (
         EncoderPrefixGate,
         prefix_plan,
     )
@@ -97,7 +97,7 @@ def toy_policy(suite="robocasa"):
 @pytest.mark.parametrize("inplace", [False, True])
 @pytest.mark.parametrize("suite", ["libero", "robocasa"])
 def test_each_denoise_mask_is_checked_and_failed_request_is_cleared(inplace, suite):
-    from robotics_bench.optimizations.cosmos_prefix import optimize_conditioning_prefix
+    from robotics_bench.optimizations.cosmos.prefix import optimize_conditioning_prefix
 
     model = toy_policy(suite)
     frames = model.tokenizer.get_pixel_num_frames(model.config.state_t)
@@ -132,7 +132,7 @@ def test_each_denoise_mask_is_checked_and_failed_request_is_cleared(inplace, sui
 
 @pytest.mark.parametrize("suite", ["libero", "robocasa"])
 def test_shared_prefix_matches_case_boundary_and_preserves_condition(suite):
-    from robotics_bench.optimizations.cosmos_prefix import optimize_conditioning_prefix
+    from robotics_bench.optimizations.cosmos.prefix import optimize_conditioning_prefix
 
     model = toy_policy(suite)
     frames = model.tokenizer.get_pixel_num_frames(model.config.state_t)

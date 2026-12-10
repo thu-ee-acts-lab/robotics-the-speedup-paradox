@@ -11,7 +11,7 @@ import torch
 @pytest.mark.parametrize("previous_frames", [0, 1, 2])
 def test_real_causal_convolution_preserves_cache_and_restores(previous_frames):
     from cosmos_policy._src.predict2.tokenizers.wan2pt1 import CausalConv3d
-    from robotics_bench.optimizations.cosmos_vae_memory import (
+    from robotics_bench.optimizations.cosmos.vae_memory import (
         optimize_vae_spatial_padding,
     )
 
@@ -36,10 +36,10 @@ def test_real_causal_convolution_preserves_cache_and_restores(previous_frames):
 
 def test_cutlass_plans_see_the_migrated_spatial_padding():
     from cosmos_policy._src.predict2.tokenizers.wan2pt1 import CausalConv3d
-    from robotics_bench.optimizations.cosmos_vae_memory import (
+    from robotics_bench.optimizations.cosmos.vae_memory import (
         optimize_vae_spatial_padding,
     )
-    from robotics_bench.optimizations.cosmos_convolution import optimize_convolutions
+    from robotics_bench.optimizations.cosmos.convolution import optimize_convolutions
 
     module = (
         CausalConv3d(96, 96, 3, padding=1)

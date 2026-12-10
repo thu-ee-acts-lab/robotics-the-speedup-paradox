@@ -26,12 +26,11 @@ from contextlib import contextmanager
 
 from robotics_kernels.common.packed import PackedInput, PackedInputBundle
 
-from .config import MODEL_SWITCHES
-from .patching import Patches
+from ..config import MODEL_SWITCHES
+from ..patching import Patches
 
 try:
     from robotics_kernels.common.attention import (
-        fused_joint_qkv_bhsd,
         fused_qkv_rmsnorm_rope_gqa_bhsd,
         fused_qkv_rope_bhsd,
     )
@@ -41,6 +40,7 @@ try:
         gated_residual,
         modulate,
     )
+    from .kernels import fused_joint_qkv_bhsd
 except ImportError:  # triton is optional on CPU-only environments
     fused_joint_qkv_bhsd = None
     fused_qkv_rmsnorm_rope_gqa_bhsd = None

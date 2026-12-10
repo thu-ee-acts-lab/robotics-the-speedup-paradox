@@ -4,8 +4,8 @@ from contextlib import contextmanager, ExitStack
 
 from robotics_kernels.common.packed import PackedInput, PackedInputBundle
 
-from .patching import Patches
-from .config import ATTENTION_SWITCHES, CONVOLUTION_SWITCHES, MODEL_SWITCHES
+from ..patching import Patches
+from ..config import ATTENTION_SWITCHES, CONVOLUTION_SWITCHES, MODEL_SWITCHES
 
 
 def _modulation(x, norm, scale, shift, enabled):
@@ -132,7 +132,7 @@ def _residual_modulation(
 
 def _bind_qk_norm_rope(net, dit, patches: Patches, report: dict):
     """Replace separate self-attn Q/K RMSNorm + 3D RoPE with 1 fused Triton kernel."""
-    from robotics_kernels.common.attention import rmsnorm_rope_qk_bshd
+    from .kernels import rmsnorm_rope_qk_bshd
 
     def _compute_qkv_fused(module, x, context=None, rope_emb=None):
         q = module.q_proj(x)
@@ -223,13 +223,13 @@ def optimize_cosmos(model, config):
         ):
             raise ValueError("vae_cuda_graph requires vae_exact_prefix")
         if "vae_condition_prefix" in config.enabled:
-            from .cosmos_prefix import optimize_conditioning_prefix
+            from .prefix import optimize_conditioning_prefix
 
             report["vae_condition_prefix"] = stack.enter_context(
                 optimize_conditioning_prefix(model)
             )
         if "fast_preprocess" in config.enabled:
-            from .cosmos_preprocess import optimize_cosmos_preprocess
+            from .preprocess import optimize_cosmos_preprocess
 
             report["fast_preprocess"] = stack.enter_context(
                 optimize_cosmos_preprocess(
@@ -241,7 +241,7 @@ def optimize_cosmos(model, config):
                 )
             )
         if "adaln_batch" in config.enabled:
-            from .cosmos_adaln import optimize_cosmos_adaln_batch
+            from .adaln import optimize_cosmos_adaln_batch
 
             report["adaln_batch"] = stack.enter_context(
                 optimize_cosmos_adaln_batch(model.net)
@@ -259,7 +259,7 @@ def optimize_cosmos(model, config):
             )
         }
         if "vae_spatial_padding" in config.enabled:
-            from .cosmos_vae_memory import optimize_vae_spatial_padding
+            from .vae_memory import optimize_vae_spatial_padding
 
             # Enter before any CUTLASS weight plan snapshots module.padding.
             report["vae_spatial_padding"] = stack.enter_context(
@@ -267,13 +267,13 @@ def optimize_cosmos(model, config):
             )
         for switch, backend in ATTENTION_SWITCHES.items():
             if switch in config.enabled:
-                from .cosmos_attention import cosmos_attention_backend
+                from .attention import cosmos_attention_backend
 
                 report["attention"] = stack.enter_context(
                     cosmos_attention_backend(model.net, backend)
                 )
         if "vae_norm_fusion" in config.enabled:
-            from .cosmos_pointwise import optimize_vae_pointwise
+            from .pointwise import optimize_vae_pointwise
 
             report["vae_pointwise"] = stack.enter_context(
                 optimize_vae_pointwise(
@@ -283,7 +283,7 @@ def optimize_cosmos(model, config):
                 )
             )
         if "vae_exact_prefix" in config.enabled:
-            from .cosmos_vae_fast import optimize_vae_exact_prefix
+            from .vae_fast import optimize_vae_exact_prefix
 
             report["vae_exact_prefix"] = stack.enter_context(
                 optimize_vae_exact_prefix(
@@ -292,14 +292,14 @@ def optimize_cosmos(model, config):
                 )
             )
         if "vae_channels_last" in config.enabled:
-            from .cosmos_vae_fast import optimize_vae_channels_last
+            from .vae_fast import optimize_vae_channels_last
 
             report["vae_channels_last"] = stack.enter_context(
                 optimize_vae_channels_last(model)
             )
         for switch, tactic in CONVOLUTION_SWITCHES.items():
             if switch in config.enabled:
-                from .cosmos_convolution import optimize_convolutions
+                from .convolution import optimize_convolutions
 
                 report["convolution"] = stack.enter_context(
                     optimize_convolutions(
@@ -336,7 +336,7 @@ def optimize_cosmos(model, config):
         if config.precision != "bf16":
             if config.scopes != ("dit",):
                 raise ValueError("Cosmos quantization scope must be dit")
-            from .quantization import quantize_linears
+            from ..quantization import quantize_linears
 
             def selector(name):
                 return (
@@ -484,7 +484,7 @@ def optimize_cosmos(model, config):
                             ] = "fused_residual_norm_modulation_pack"
         cross_cache = None
         if "cross_kv_cache" in config.enabled:
-            from .cosmos_kv_cache import cache_cross_attention
+            from .kv_cache import cache_cross_attention
 
             cross_cache = stack.enter_context(cache_cross_attention(model))
             report["cross_kv_cache"] = cross_cache.report
@@ -564,7 +564,7 @@ def _tier_sites(model, selector, tier):
     if tier is None:
         return None
     import torch
-    from .progressive import cosmos_precision_map
+    from ..progressive import cosmos_precision_map
 
     candidates = [
         (n, m)

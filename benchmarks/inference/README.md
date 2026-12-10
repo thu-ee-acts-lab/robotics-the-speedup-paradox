@@ -170,7 +170,7 @@ python benchmarks/inference/microbench/bench_convolution.py \
 
 Integer GEMM fuses scale, bias and BF16 conversion in its epilogue. Activation quantization/packing still writes GPU buffers. QKV grouping is an independent switch; CUDA Graph replays kernels rather than fusing GEMM, residual and row-quantization boundaries.
 
-`src/robotics_bench/optimizations/cosmos_vae_memory.py` owns spatial padding; its method reference is worldmodel revision `51529dc48047c61c17bd25fc088c8569c005ddd1`, `wan/modules/vae2_1.py`. The context changes symmetric spatial padding before convolution planning and restores it/methods on exit; asymmetric downsample padding stays native. Check descriptor-induced rounding and complete-policy latency.
+`src/robotics_bench/optimizations/cosmos/vae_memory.py` owns spatial padding; its method reference is worldmodel revision `51529dc48047c61c17bd25fc088c8569c005ddd1`, `wan/modules/vae2_1.py`. The context changes symmetric spatial padding before convolution planning and restores it/methods on exit; asymmetric downsample padding stays native. Check descriptor-induced rounding and complete-policy latency.
 
 Cosmos action inference encodes VAE inputs with future-image decoding disabled. Preserve its temporal window, tail handling and request cache lifecycle. Decoder batching, upsample folding, FP32 encoder kernels and SM110-specific C96 epilogues require separate applicability checks.
 

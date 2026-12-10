@@ -125,7 +125,7 @@ def test_loader_rejects_stale_binary_returned_after_a_failed_jit_build(monkeypat
 
 
 def test_c96_selection_is_explicit_and_rejects_unmeasured_module_families():
-    from robotics_bench.optimizations import cosmos_convolution as module
+    from robotics_bench.optimizations.cosmos import convolution as module
 
     assert module.selection_reason((96, 96, 3, 3, 3), (1, 1, 1), "c96") is None
     assert module.selection_reason((192, 192, 3, 3, 3), (1, 1, 1), "c96")

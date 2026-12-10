@@ -13,7 +13,7 @@ from robotics_kernels.ampere_ada.prequant import (
     prepare_norm_modulation,
     prepare_residual_norm_modulation,
 )
-from robotics_kernels.common.attention import rmsnorm_rope_qk_bshd
+from robotics_bench.optimizations.cosmos.kernels import rmsnorm_rope_qk_bshd
 from robotics_kernels.common.fused import gated_residual, modulate
 
 

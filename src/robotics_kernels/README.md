@@ -1,17 +1,16 @@
 # Robotics GPU operators
 
-这里维护项目使用的通用 GPU 算子，按**硬件架构与算子语义**组织（不含特定模型名绑定模块），包括跨架构 Triton 融合、CUDA Graph、Ampere/Ada 整数 GEMM 与 BF16 卷积，以及 Blackwell FP8/MXFP8/NVFP4 后端。模型侧适配统一位于 `src/robotics_bench/optimizations/`。首次使用建议先看[推理实操](../../docs/hands-on.md#hardware)。
+这里维护项目使用的通用 GPU 算子，按**硬件架构与算子语义**组织（不含特定模型绑定算子；单模型特化 kernel 归属各模型优化子包 `src/robotics_bench/optimizations/<model>/kernels.py`），包括跨架构 Triton 融合、CUDA Graph、Ampere/Ada 整数 GEMM 与 BF16 卷积，以及 Blackwell FP8/MXFP8/NVFP4 后端。首次使用建议先看[推理实操](../../docs/hands-on.md#hardware)。
 
 ```text
 robotics_kernels/
-  common/             跨架构通用算子与运行时原语（Triton / PyTorch，无特定模型绑定）
+  common/             跨架构通用算子与运行时原语（Triton / PyTorch，零模型知识）
     activations.py    共享 Triton 激活数学原语（gelu_exact_fp32 / gelu_tanh_fp32 / silu_fp32）
-    attention.py      注意力 QKV/KV 切分、QK-Norm + RoPE、双流 Joint QKV 重排（BHSD / BSHD）
+    attention.py      通用注意力 QKV/KV 切分与 GQA QK-Norm + RoPE 重排（BHSD）
     fused.py          RoPE、gated residual、AdaLN 调制、RMSNorm/LayerNorm、SwiGLU、GeGLU、GELU
     graph.py          CUDA Graph 捕获、静态缓冲复用与重放包装
     packed.py         跨后端统一的 PackedInput / PackedInputBundle 打包激活基类接口
     projections.py    初始化期 BF16 兄弟投影权重拼接与切片（QKV / Gate-Up）
-    vae.py            4D/5D 卷积特征通道归一化 + affine + 可选 SiLU（NCHW/NCDHW & channels-last）
   ampere_ada/         SM80–SM89 整数 GEMM、规则一 PreQuant 与 BF16 CUTLASS 卷积
     build.py          共享的仓内 CUDA 源码与固定 CUTLASS 头文件解析器
     integer.py        INT4/INT8 线性层、共享行量化打包原语（store_quant_row）与整数投影分组
@@ -34,7 +33,6 @@ robotics_kernels/
 | `common/fused.py`、`common/attention.py` | 逐点融合、RMSNorm/LayerNorm、AdaLN、SwiGLU、QKV/QK-Norm/RoPE 重排；支持严格 BF16 中间舍入 | RTX 6000 Ada / Jetson AGX Thor 数值与当前 stream 测试 |
 | `common/packed.py` | `PackedInput` / `PackedInputBundle` 统一接口，供各线性层以 `isinstance` 分发打包激活 | CPU/GPU 契约统一 |
 | `common/projections.py`、`common/graph.py` | 加载期 BF16 兄弟投影合并；CUDA Graph 输入刷新、输出复制与失败恢复 | BF16 合并可能改变 GEMM 舍入；Graph 实例串行调用 |
-| `common/vae.py` | 保留原生通道归约，融合除法、scale、affine 与可选 SiLU | BF16 逐值 GPU 检查及 LIBERO/RoboCasa 固定输入检查 |
 | `ampere_ada/integer.py`、`ampere_ada/prequant.py` | signed INT8/W8A8、signed INT4/W4A4；S32 Tensor Core 累加，BF16 输出；单趟规则一 PreQuant 与 AdaLN 调制量化 | SM89 实机验证；Ampere 路径需目标设备验证 |
 | `ampere_ada/convolution.py` | 仓内 CUTLASS 2D/3D 卷积，8 个显式 tactic，权重预打包、布局处理与 bias epilogue | Ada 实测；近似数值，不是无损替换 |
 | `blackwell/{fp8,mxfp8,fp4}_linear.py`、`blackwell/prequant.py` | NVFP4 W4A4、tensor FP8 (E4M3)、MXFP8 线性层及单趟 Triton 规则一 PreQuant | 已在 Jetson AGX Thor (`SM11.0`, `11.0a`, CUDA 13.2) 验证算子数值与合成计时 |

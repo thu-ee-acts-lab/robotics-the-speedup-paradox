@@ -2,7 +2,7 @@
 
 from contextlib import contextmanager
 
-from .patching import Patches
+from ..patching import Patches
 
 
 def selection_reason(weight_shape, stride, policy):
