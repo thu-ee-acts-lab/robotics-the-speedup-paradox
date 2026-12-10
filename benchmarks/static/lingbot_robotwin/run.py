@@ -1,11 +1,11 @@
-"""Offline LingBot + RoboTwin sync/paper_async evaluation in two local environments."""
+"""Run LingBot-VA on RoboTwin (sync or paper_async) across two local environments."""
 
-from datetime import datetime, timezone
+from __future__ import annotations
+
 import argparse
-import hashlib
-import importlib.metadata
-import importlib.util
+from datetime import datetime, timezone
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -19,257 +19,218 @@ import traceback
 ROOT = Path(__file__).resolve().parents[3]
 if str(ROOT / "src") not in sys.path:
     sys.path.insert(0, str(ROOT / "src"))
+
+from robotics_bench import summary as summaries  # noqa: E402
 from robotics_bench.protocols import case_run as common  # noqa: E402
 from robotics_bench.protocols import lingbot_runner as protocol  # noqa: E402
-from robotics_bench.provenance import file_hash  # noqa: E402
+from robotics_bench.protocols.video_recorder import EpisodeVideoRecorder  # noqa: E402
+
+RESOURCE_FLAGS = (
+    "lingbot_source",
+    "robotwin_source",
+    "checkpoint",
+    "model_python",
+)
 
 
-def load_file(path, name):
-    spec = importlib.util.spec_from_file_location(name, path)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
-
-
-def source_identity(root):
-    files = {
-        p.relative_to(root).as_posix(): file_hash(p)
-        for p in sorted(root.rglob("*.py"))
-        if ".git" not in p.parts
-    }
-    result = {"path": str(root), "python_files_sha256": files}
-    if (root / ".git").exists():
-        command = ["git", "-c", "safe.directory=" + str(root), "-C", str(root)]
-        try:
-            result["git_head"] = subprocess.check_output(
-                command + ["rev-parse", "HEAD"], text=True, timeout=15
-            ).strip()
-            result["git_dirty"] = bool(
-                subprocess.check_output(
-                    command + ["status", "--porcelain", "--untracked-files=no"],
-                    timeout=15,
-                )
-            )
-        except subprocess.SubprocessError as exc:
-            result["git_error"] = type(exc).__name__
-    return result
-
-
-def build_parser():
+def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
-    for name, variable in {
-        "lingbot-source": "ROBOTICS_LINGBOT_SOURCE",
-        "robotwin-source": "ROBOTICS_ROBOTWIN_SOURCE",
-        "checkpoint": "ROBOTICS_LINGBOT_CHECKPOINT",
-        "model-python": "ROBOTICS_LINGBOT_PYTHON",
-    }.items():
-        value = os.environ.get(variable)
+    for name in RESOURCE_FLAGS:
         parser.add_argument(
-            "--" + name,
+            "--" + name.replace("_", "-"),
             type=Path,
-            default=Path(value) if value else None,
-            required=not value,
-            help=f"Explicit local path; defaults to ${variable}",
+            required=True,
         )
+    parser.add_argument("--output-dir", type=Path, required=True)
+    parser.add_argument("--gpu", help="Physical GPU index")
     parser.add_argument("--task", default="adjust_bottle")
     parser.add_argument(
         "--task-config", choices=("demo_clean", "demo_randomized"), default="demo_clean"
     )
     parser.add_argument("--episodes", type=int, default=1)
-    parser.add_argument("--start-seed", type=int, default=10000)
-    parser.add_argument("--model-seed", type=int, default=0)
+    parser.add_argument("--seed", type=int, default=0, help="Model sampling seed")
+    parser.add_argument(
+        "--env-seed", type=int, default=10000, help="Starting RoboTwin episode seed"
+    )
     parser.add_argument("--max-steps", type=int)
     parser.add_argument("--max-initialization-attempts", type=int, default=32)
-    parser.add_argument(
-        "--schedule",
-        choices=("sync", "paper_async"),
-        default="sync",
-        help="Native sync or paper-style stale observations including KV/VAE history",
-    )
+    parser.add_argument("--schedule", choices=("sync", "paper_async"))
     parser.add_argument(
         "--overlap-actions",
         type=int,
         default=0,
-        help="n_prime in accepted control commands (0..16); sync requires zero",
+        help="n_prime in accepted control commands (0..16); sync requires 0",
     )
-    parser.add_argument("--gpu", help="Physical GPU index used by model and simulator")
     parser.add_argument(
         "--cpu-offload",
         action=argparse.BooleanOptionalAction,
         default=True,
     )
     parser.add_argument("--record-video", action="store_true")
-    parser.add_argument("--video-fps", type=int, default=15)
+    parser.add_argument("--video-fps", type=float, default=15.0)
     parser.add_argument("--startup-timeout", type=int, default=600)
-    parser.add_argument("--output-dir", type=Path, required=True)
     parser.add_argument("--dry-run", action="store_true")
     return parser
 
 
-def build_plan(args):
-    paper = protocol.paper_async_contract(args.schedule, args.overlap_actions)
-    if not args.task.isidentifier():
-        raise ValueError("task must be a Python identifier")
-    for name in (
-        "episodes",
-        "max_initialization_attempts",
-        "video_fps",
-        "startup_timeout",
-    ):
-        if getattr(args, name) < 1:
-            raise ValueError(f"{name} must be positive")
-    if args.start_seed < 0 or args.model_seed < 0:
-        raise ValueError("Seeds must be nonnegative")
+def _native_step_limit(robotwin_source: Path, task: str) -> int:
+    limit_file = robotwin_source / "task_config/_eval_step_limit.yml"
+    limits = dict(
+        re.findall(r"^([a-zA-Z0-9_]+):\s*(\d+)\s*$", limit_file.read_text(), re.M)
+    )
+    if task not in limits:
+        raise ValueError(f"Task {task!r} has no step limit in {limit_file}")
+    return int(limits[task])
+
+
+def build_plan(args: argparse.Namespace) -> dict:
     output = args.output_dir.expanduser()
     if output.exists() or output.is_symlink():
-        raise ValueError("Output directory already exists; choose a new directory")
-    if args.gpu is not None and not args.gpu.isdigit():
-        raise ValueError("This first RoboTwin case requires a physical GPU index")
+        raise ValueError(f"Output directory already exists: {output}")
     if not args.dry_run and args.gpu is None:
-        raise ValueError("Actual execution requires an explicit --gpu")
-    paths = {
-        name: getattr(args, name).expanduser().resolve()
-        for name in ("lingbot_source", "robotwin_source", "checkpoint")
-    }
-    # Keep the virtual-environment executable path, not its base symlink target.
-    paths["model_python"] = args.model_python.expanduser().absolute()
-    required = [
-        paths["lingbot_source"] / "wan_va/wan_va_server.py",
-        paths["lingbot_source"] / "evaluation/robotwin/msgpack_numpy.py",
-        paths["robotwin_source"] / "envs" / (args.task + ".py"),
-        paths["robotwin_source"] / "task_config" / (args.task_config + ".yml"),
-        paths["robotwin_source"] / "task_config/_eval_step_limit.yml",
-    ]
-    checkpoint = paths["checkpoint"]
-    required += [
-        checkpoint / folder / "config.json"
-        for folder in ("transformer", "vae", "text_encoder")
-    ]
-    required += [
-        checkpoint / "tokenizer/tokenizer_config.json",
-        checkpoint / "tokenizer/tokenizer.json",
-        checkpoint / "vae/diffusion_pytorch_model.safetensors",
-    ]
-    for folder in ("transformer", "text_encoder"):
-        indices = list((checkpoint / folder).glob("*.index.json"))
-        if len(indices) != 1:
-            raise ValueError(f"Expected one checkpoint index in {folder}")
-        required += indices
-        names = set(json.loads(indices[0].read_text())["weight_map"].values())
-        for name in names:
-            if Path(name).is_absolute() or ".." in Path(name).parts:
-                raise ValueError("Checkpoint shard path escapes its component")
-            required.append(checkpoint / folder / name)
-    for path in required:
-        if not path.is_file() or path.stat().st_size == 0:
-            raise ValueError(
-                f"Required local file is missing or empty: {path}; downloads are disabled"
-            )
-    for category in ("objects", "embodiments/aloha-agilex", "background_texture"):
-        if not (paths["robotwin_source"] / "assets" / category).is_dir():
-            raise ValueError(f"Missing local RoboTwin assets: {category}")
-    if not paths["model_python"].is_file() or not os.access(
-        paths["model_python"], os.X_OK
+        raise ValueError("Actual execution requires --gpu")
+    if not args.task.isidentifier():
+        raise ValueError("task must be a Python identifier")
+    if any(
+        getattr(args, k) < 1
+        for k in ("episodes", "max_initialization_attempts", "startup_timeout")
     ):
-        raise ValueError("Model Python is not an executable file")
-    limits = dict(
-        re.findall(
-            r"^([a-zA-Z0-9_]+):\s*(\d+)\s*$",
-            (paths["robotwin_source"] / "task_config/_eval_step_limit.yml").read_text(),
-            re.M,
+        raise ValueError(
+            "episodes, max_initialization_attempts, and startup_timeout must be >= 1"
         )
-    )
-    if args.task not in limits:
-        raise ValueError("Task has no declared native control-step budget")
-    native_limit = int(limits[args.task])
+    if args.seed < 0 or args.env_seed < 0:
+        raise ValueError("seed and env_seed must be >= 0")
+    if not math.isfinite(args.video_fps) or args.video_fps <= 0:
+        raise ValueError("video_fps must be finite and positive")
+
+    schedule = args.schedule or ("paper_async" if args.overlap_actions > 0 else "sync")
+    paper = protocol.paper_async_contract(schedule, args.overlap_actions)
+
+    paths = {}
+    for name in ("lingbot_source", "robotwin_source", "checkpoint"):
+        path = getattr(args, name).expanduser().resolve()
+        if not path.exists():
+            raise FileNotFoundError(
+                f"Missing required path --{name.replace('_', '-')}: {path}"
+            )
+        paths[name] = path
+    # Keep venv python path without dereferencing symlinks to base interpreter.
+    model_python = args.model_python.expanduser().absolute()
+    if not model_python.is_file() or not os.access(model_python, os.X_OK):
+        raise ValueError(f"model_python is not executable: {model_python}")
+    paths["model_python"] = model_python
+
+    native_limit = _native_step_limit(paths["robotwin_source"], args.task)
     max_steps = native_limit if args.max_steps is None else args.max_steps
     if not 0 < max_steps <= native_limit:
-        raise ValueError(
-            "max_steps must be positive and no larger than the native task budget"
-        )
+        raise ValueError(f"max_steps must be in 1..{native_limit}")
+
     options = {
-        name: getattr(args, name)
-        for name in (
-            "task",
-            "task_config",
-            "episodes",
-            "start_seed",
-            "model_seed",
-            "max_initialization_attempts",
-            "schedule",
-            "overlap_actions",
-            "cpu_offload",
-            "record_video",
-            "video_fps",
-            "startup_timeout",
-        )
-    }
-    options.update(
-        max_steps=max_steps,
-        frame_chunk_size=2,
-        action_per_frame=16,
-        keyframe_interval=4,
-        step_unit="robotwin_take_action_commands",
-    )
-    identity = {
-        "case": options,
-        "observation_protocol": paper,
-        "checkpoint_files": {
-            str(p.relative_to(checkpoint)): p.stat().st_size
-            for p in required
-            if p.is_relative_to(checkpoint)
-        },
-        "checkpoint_sha256": {
-            str(p.relative_to(checkpoint)): file_hash(p)
-            for p in required
-            if p.is_relative_to(checkpoint)
-        },
-        "entry_code_sha256": {
-            p.relative_to(ROOT).as_posix(): file_hash(p)
-            for p in [
-                Path(__file__),
-                ROOT / "src/robotics_bench/engines/lingbot.py",
-                ROOT / "src/robotics_bench/engines/lingbot_server.py",
-                ROOT / "src/robotics_bench/simulators/robotwin.py",
-                ROOT / "src/robotics_bench/protocols/lingbot_runner.py",
-                ROOT / "benchmarks/static/cosmos_libero/run.py",
-                ROOT / "benchmarks/static/pi05_libero/video_recorder.py",
-                ROOT / "tools/episode_statistics.py",
-                ROOT / "tools/summarize_experiment.py",
-            ]
-        },
-        "sources": {
-            name: source_identity(paths[name])
-            for name in ("lingbot_source", "robotwin_source")
-        },
+        "task": args.task,
+        "task_config": args.task_config,
+        "episodes": args.episodes,
+        "seed": args.seed,
+        "env_seed": args.env_seed,
+        "max_steps": max_steps,
+        "max_initialization_attempts": args.max_initialization_attempts,
+        "schedule": schedule,
+        "overlap_actions": args.overlap_actions,
+        "cpu_offload": args.cpu_offload,
+        "record_video": args.record_video,
+        "video_fps": args.video_fps,
+        "startup_timeout": args.startup_timeout,
+        "frame_chunk_size": 2,
+        "action_per_frame": 16,
+        "keyframe_interval": 4,
     }
     return {
-        "format": "lingbot-robotwin-run-v1",
         "case_id": "lingbot_robotwin",
-        "run_kind": "smoke" if args.episodes == 1 else "evaluation",
+        "output_dir": str(output.resolve()),
+        "gpu": args.gpu,
+        "resources": {k: str(v) for k, v in paths.items()},
         "options": options,
         "paper_async": paper,
-        "resources": {k: str(v) for k, v in paths.items()},
-        "gpu": args.gpu,
-        "output_dir": str(output.resolve()),
-        "identity": identity,
-        "case_fingerprint": hashlib.sha256(
-            json.dumps(identity, sort_keys=True).encode()
-        ).hexdigest(),
     }
 
 
-def free_port():
+def _free_port() -> int:
     with socket.socket() as connection:
         connection.bind(("127.0.0.1", 0))
         return connection.getsockname()[1]
 
 
-def execute(plan):
-    sys.path.insert(0, str(ROOT / "src"))
+def _make_video_recorder(
+    output: Path, max_episodes: int, fps: float
+) -> EpisodeVideoRecorder:
+    import imageio.v2 as imageio
+
+    return EpisodeVideoRecorder(
+        output,
+        max_episodes,
+        fps,
+        lambda path, frames, fps: imageio.mimsave(path, frames, fps=fps),
+    )
+
+
+def _event_logger(requests_file, task: str, seed: int):
+    def on_event(event: dict) -> None:
+        requests_file.write(
+            json.dumps({"task": task, "init_state_id": seed, **event}) + "\n"
+        )
+        requests_file.flush()
+
+    return on_event
+
+
+def _start_model_worker(
+    paths: dict[str, str], options: dict, output: Path, port: int, server_log
+) -> subprocess.Popen:
+    env = {
+        **os.environ,
+        "PYTHONPATH": str(ROOT / "src") + os.pathsep + os.environ.get("PYTHONPATH", ""),
+    }
+    command = [
+        paths["model_python"],
+        "-m",
+        "torch.distributed.run",
+        "--nproc_per_node=1",
+        f"--master_port={_free_port()}",
+        "--module",
+        "robotics_bench.engines.lingbot_server",
+        "--source",
+        paths["lingbot_source"],
+        "--checkpoint",
+        paths["checkpoint"],
+        "--port",
+        str(port),
+        "--seed",
+        str(options["seed"]),
+        "--output-dir",
+        str(output),
+        "--cpu-offload" if options["cpu_offload"] else "--no-cpu-offload",
+    ]
+    print("Starting LingBot model worker; details: server.log", flush=True)
+    worker = subprocess.Popen(
+        command,
+        cwd=ROOT,
+        env=env,
+        stdout=server_log,
+        stderr=subprocess.STDOUT,
+        start_new_session=True,
+    )
+    deadline = time.monotonic() + options["startup_timeout"]
+    while not (output / "server-ready.json").is_file():
+        if worker.poll() is not None:
+            raise RuntimeError("LingBot model worker exited; see server.log")
+        if time.monotonic() > deadline:
+            raise TimeoutError("LingBot model startup timed out")
+        time.sleep(0.5)
+    return worker
+
+
+def execute(plan: dict) -> None:
     from robotics_bench.engines.lingbot import LingBotEngine
     from robotics_bench.simulators.robotwin import RoboTwinSimulator
-    from robotics_bench.protocols.lingbot_runner import run_episode
 
     output = Path(plan["output_dir"])
     output.mkdir(parents=True, exist_ok=False)
@@ -281,7 +242,8 @@ def execute(plan):
     }
     common.write_json(output / "case-manifest.json", manifest)
     common.write_json(output / "paper-async.json", plan["paper_async"])
-    environment = {
+
+    env_overrides = {
         "CUDA_VISIBLE_DEVICES": plan["gpu"],
         "HF_HUB_OFFLINE": "1",
         "TRANSFORMERS_OFFLINE": "1",
@@ -289,80 +251,20 @@ def execute(plan):
         "TOKENIZERS_PARALLELISM": "false",
         "WANDB_MODE": "disabled",
     }
-    old = {key: os.environ.get(key) for key in environment}
-    rows, planned = [], []
+    saved_env = {key: os.environ.get(key) for key in env_overrides}
+    rows: list[dict] = []
+    planned: list[dict] = []
     worker = engine = simulator = None
+
     with (
         common.console_log(output / "run.log"),
         (output / "server.log").open("x") as server_log,
     ):
         try:
-            os.environ.update(environment)
-            port = free_port()
-            env = {
-                **os.environ,
-                "PYTHONPATH": str(ROOT / "src")
-                + os.pathsep
-                + os.environ.get("PYTHONPATH", ""),
-            }
-            command = [
-                paths["model_python"],
-                "-m",
-                "torch.distributed.run",
-                "--nproc_per_node=1",
-                "--master_port=" + str(free_port()),
-                "--module",
-                "robotics_bench.engines.lingbot_server",
-                "--source",
-                paths["lingbot_source"],
-                "--checkpoint",
-                paths["checkpoint"],
-                "--port",
-                str(port),
-                "--seed",
-                str(options["model_seed"]),
-                "--output-dir",
-                str(output),
-                "--cpu-offload" if options["cpu_offload"] else "--no-cpu-offload",
-            ]
-            print(
-                "Starting the offline LingBot model worker; details: server.log",
-                flush=True,
-            )
-            worker = subprocess.Popen(
-                command,
-                cwd=ROOT,
-                env=env,
-                stdout=server_log,
-                stderr=subprocess.STDOUT,
-                start_new_session=True,
-            )
-            deadline = time.monotonic() + options["startup_timeout"]
-            while not (output / "server-ready.json").is_file():
-                if worker.poll() is not None:
-                    raise RuntimeError(
-                        "LingBot model worker exited; see server.log and checkpoint-load.json"
-                    )
-                if time.monotonic() > deadline:
-                    raise TimeoutError("LingBot model startup timed out")
-                time.sleep(0.5)
-            if (
-                json.loads((output / "checkpoint-load.json").read_text())["status"]
-                != "passed"
-            ):
-                raise RuntimeError("LingBot checkpoint audit did not pass")
-            manifest["model_worker"] = json.loads(
-                (output / "checkpoint-load.json").read_text()
-            )
-            manifest["simulator_python"] = sys.executable
-            manifest["simulator_packages"] = {}
-            for package in ("torch", "numpy", "sapien", "mplib", "websockets"):
-                try:
-                    manifest["simulator_packages"][package] = (
-                        importlib.metadata.version(package)
-                    )
-                except importlib.metadata.PackageNotFoundError:
-                    manifest["simulator_packages"][package] = None
+            os.environ.update(env_overrides)
+            port = _free_port()
+            worker = _start_model_worker(paths, options, output, port, server_log)
+
             for _ in range(50):
                 try:
                     engine = LingBotEngine(paths["lingbot_source"], port)
@@ -371,6 +273,7 @@ def execute(plan):
                     time.sleep(0.1)
             if engine is None:
                 raise RuntimeError("LingBot WebSocket endpoint did not become ready")
+
             simulator = RoboTwinSimulator(
                 paths["robotwin_source"],
                 options["task"],
@@ -378,51 +281,28 @@ def execute(plan):
                 output_dir=output,
                 max_initialization_attempts=options["max_initialization_attempts"],
             )
-            from robotics_bench import summary
-            from robotics_bench.protocols.video_recorder import EpisodeVideoRecorder
-
-            video = None
-            if options["record_video"]:
-                import imageio.v2 as imageio
-
-                video = EpisodeVideoRecorder(
-                    output,
-                    options["episodes"],
-                    options["video_fps"],
-                    lambda path, frames, fps: imageio.mimsave(path, frames, fps=fps),
-                )
-            next_seed = options["start_seed"]
+            video = (
+                _make_video_recorder(output, options["episodes"], options["video_fps"])
+                if options["record_video"]
+                else None
+            )
+            next_seed = options["env_seed"]
             started = time.perf_counter()
             with (
                 (output / "episodes.jsonl").open("x") as ledger,
-                (output / "requests.jsonl").open("x") as requests,
+                (output / "requests.jsonl").open("x") as requests_file,
             ):
                 for index in range(options["episodes"]):
                     observation = simulator.prepare(next_seed, index)
                     seed = simulator.metadata["accepted_seed"]
-                    if options["max_steps"] > simulator.metadata["native_step_limit"]:
-                        raise RuntimeError("Native step budget differs from preflight")
                     planned.append({"task": options["task"], "init_state_id": seed})
                     manifest["planned_episodes"] = planned
                     common.write_json(output / "case-manifest.json", manifest)
                     on_frame = (
                         video.start_single(options["task"], seed) if video else None
                     )
-
-                    def on_event(event):
-                        requests.write(
-                            json.dumps(
-                                {
-                                    "task": options["task"],
-                                    "init_state_id": seed,
-                                    **event,
-                                }
-                            )
-                            + "\n"
-                        )
-                        requests.flush()
-
-                    row = run_episode(
+                    on_event = _event_logger(requests_file, options["task"], seed)
+                    row = protocol.run_episode(
                         engine,
                         simulator,
                         observation,
@@ -454,22 +334,25 @@ def execute(plan):
                         ),
                     )
                     print(
-                        f"Episode {index + 1}/{options['episodes']}: seed={seed} success={row['success']} commands={row['primitive_steps']}",
+                        f"Episode {index + 1}/{options['episodes']}: seed={seed} "
+                        f"success={row['success']} commands={row['primitive_steps']}",
                         flush=True,
                     )
+
             results = common.evaluation_results(rows)
             results["eval_s"] = time.perf_counter() - started
             if video:
-                results.update(video_paths=video.paths, video_metadata=video.records)
+                results["video_paths"] = video.paths
+                results["video_metadata"] = video.records
             common.write_json(output / "eval_results.json", results)
             common.write_json(
                 output / "coverage.json",
                 common.coverage_report(planned, rows, options["max_steps"], "passed"),
             )
-            report = summary.write_run_summary(
+            report = summaries.write_run_summary(
                 output, rows, max_steps=options["max_steps"]
             )
-            print(summary.markdown_report(report))
+            print(summaries.markdown_report(report))
             manifest["status"] = "completed"
         except BaseException as exc:
             manifest.update(status="failed", error=f"{type(exc).__name__}: {exc}")
@@ -486,13 +369,12 @@ def execute(plan):
             raise
         finally:
             for resource in (simulator, engine):
-                if resource:
+                if resource is not None:
                     try:
                         resource.close()
                     except Exception as exc:
                         manifest.setdefault("cleanup_errors", []).append(str(exc))
             if worker is not None and worker.poll() is None:
-                manifest["model_worker_shutdown"] = "case cleanup requested SIGTERM"
                 try:
                     os.killpg(worker.pid, signal.SIGTERM)
                 except ProcessLookupError:
@@ -502,7 +384,7 @@ def execute(plan):
                 except subprocess.TimeoutExpired:
                     os.killpg(worker.pid, signal.SIGKILL)
                     worker.wait()
-            for key, value in old.items():
+            for key, value in saved_env.items():
                 if value is None:
                     os.environ.pop(key, None)
                 else:
@@ -511,7 +393,7 @@ def execute(plan):
             common.write_json(output / "case-manifest.json", manifest)
 
 
-def main(argv=None):
+def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
     try:

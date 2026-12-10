@@ -1,77 +1,136 @@
-"""Run a matched synchronous Cosmos LIBERO quantization pilot in one process.
+"""Run a matched synchronous Cosmos LIBERO quantization pilot in one process."""
 
-This is a small task pilot, not a full-suite accuracy evaluation. Hardware policy
-time, actual simulator-host task time and estimated physical task time are kept
-separate. No smoothing, rotation, training or automatic resource download occurs.
-"""
+from __future__ import annotations
 
 import argparse
 from copy import deepcopy
 from datetime import datetime, timezone
-import hashlib
 import json
 import math
 import os
 from pathlib import Path
 from statistics import median
 import sys
-import subprocess
 import time
 
+import numpy as np
+import torch
+
 ROOT = Path(__file__).resolve().parents[3]
-sys.path.insert(0, str(ROOT / "src"))
-from robotics_bench.optimizations.config import TACTIC_IDS  # noqa: E402
+if str(ROOT / "src") not in sys.path:
+    sys.path.insert(0, str(ROOT / "src"))
+
+from robotics_bench.engines.cosmos import CosmosEngine  # noqa: E402
+from robotics_bench.optimizations.config import (  # noqa: E402
+    TACTIC_IDS,
+    OptimizationConfig,
+)
+from robotics_bench.optimizations.cosmos import optimize_cosmos  # noqa: E402
+from robotics_bench.profiling.task_report import (  # noqa: E402
+    failure_budget_time,
+    summarize,
+)
+from robotics_bench.protocols.static_runner import run_episode  # noqa: E402
+from robotics_bench.simulators.libero import LiberoSuite  # noqa: E402
+
+SUITE_STEP_LIMITS = {
+    "libero_spatial": 220,
+    "libero_object": 280,
+    "libero_goal": 300,
+    "libero_10": 520,
+}
+RESOURCE_FLAGS = (
+    "cosmos_source",
+    "checkpoint",
+    "dataset_stats",
+    "text_embeddings",
+    "vae_checkpoint",
+    "libero_config_dir",
+)
 
 
-def parser():
-    p = argparse.ArgumentParser(description=__doc__)
+def build_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    for name in RESOURCE_FLAGS:
+        p.add_argument("--" + name.replace("_", "-"), type=Path, required=True)
     p.add_argument("--gpu", type=int, required=True)
     p.add_argument("--output-dir", type=Path, required=True)
-    p.add_argument(
-        "--suite",
-        choices=("libero_object", "libero_spatial", "libero_goal", "libero_10"),
-        default="libero_object",
-    )
+    p.add_argument("--suite", choices=SUITE_STEP_LIMITS, default="libero_object")
     p.add_argument("--task-id", type=int, default=0)
     p.add_argument("--initial-states", type=int, nargs="+", default=[0, 1])
     p.add_argument("--seed", type=int, default=195)
     p.add_argument("--env-seed", type=int, default=0)
     p.add_argument("--steps", type=int, default=5)
     p.add_argument("--action-steps", type=int, default=16)
-    p.add_argument("--action-time-ms", type=float, default=50)
+    p.add_argument("--action-time-ms", type=float, default=50.0)
     p.add_argument("--repeats", type=int, default=9)
-    p.add_argument(
-        "--tiers",
-        type=int,
-        choices=range(11),
-        nargs="+",
-        help="After fixed precision, optionally select appendix tiers 0..10",
-    )
+    p.add_argument("--tiers", type=int, choices=range(11), nargs="+")
     p.add_argument("--integer-tactic", type=int, choices=TACTIC_IDS, default=1)
-    for name in (
-        "cosmos-source",
-        "checkpoint",
-        "dataset-stats",
-        "text-embeddings",
-        "vae-checkpoint",
-        "libero-config-dir",
-    ):
-        p.add_argument("--" + name, type=Path)
     return p
 
 
-def resource(args, name, variable):
-    value = getattr(args, name) or os.environ.get(variable)
-    if not value:
-        raise ValueError(f"Provide --{name.replace('_', '-')} or {variable}")
-    result = Path(value).expanduser().resolve()
-    if not result.exists():
-        raise FileNotFoundError(result)
-    return result
+class _ClockedSimulator:
+    def __init__(self, simulator) -> None:
+        self._simulator = simulator
+        self.started = 0.0
+
+    def reset(self, *args, **kwargs):
+        value = self._simulator.reset(*args, **kwargs)
+        self.started = time.perf_counter()
+        return value
+
+    def __getattr__(self, name: str):
+        return getattr(self._simulator, name)
 
 
-def main(argv=None):
-    args = parser().parse_args(argv)
+class _ClockedEngine:
+    def __init__(self, engine) -> None:
+        self._engine = engine
+        self.request_ms: list[float] = []
+
+    def reset(self, identity) -> None:
+        self.request_ms = []
+        self._engine.reset(identity)
+
+    def infer_chunk(self, *args):
+        start = time.perf_counter()
+        value = self._engine.infer_chunk(*args)
+        torch.cuda.synchronize()
+        self.request_ms.append((time.perf_counter() - start) * 1000)
+        return value
+
+
+def _fmt(value: float | None) -> str:
+    return "N/A" if value is None else f"{value:.4f}"
+
+
+def _build_configurations(
+    tiers: list[int] | None, integer_tactic: int
+) -> list[tuple[str, OptimizationConfig]]:
+    common = ("modulation", "gated_residual", "cuda_graph")
+    integer = (*common, "shared_quant", "activation_quant_fusion", "integer_pack_reuse")
+    configs = [
+        ("original", OptimizationConfig(scopes=("dit",))),
+        ("optimized-bf16", OptimizationConfig(common, scopes=("dit",))),
+    ]
+    if tiers is None:
+        configs += [
+            (p, OptimizationConfig(integer, p, ("dit",), integer_tactic))
+            for p in ("int8", "int4")
+        ]
+    else:
+        configs += [
+            (
+                "w8a8" if t == 0 else f"w4-t{t}",
+                OptimizationConfig(integer, "int8", ("dit",), integer_tactic, t),
+            )
+            for t in tiers
+        ]
+    return configs
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
     if (
         args.gpu < 0
         or args.steps < 1
@@ -80,26 +139,23 @@ def main(argv=None):
         or not math.isfinite(args.action_time_ms)
         or args.action_time_ms <= 0
     ):
-        raise ValueError("Invalid GPU, inference/action settings or repetitions")
+        raise ValueError("Invalid GPU, inference/action settings, or repeats")
     if (
         not args.initial_states
         or len(set(args.initial_states)) != len(args.initial_states)
         or min(args.initial_states) < 0
     ):
-        raise ValueError("Initial states must be unique nonnegative IDs")
+        raise ValueError("initial_states must be unique nonnegative IDs")
     if args.tiers is not None and len(set(args.tiers)) != len(args.tiers):
         raise ValueError("Duplicate tiers")
-    assets = {
-        name: resource(args, name, variable)
-        for name, variable in (
-            ("cosmos_source", "ROBOTICS_COSMOS_SOURCE"),
-            ("checkpoint", "ROBOTICS_COSMOS_CHECKPOINT"),
-            ("dataset_stats", "ROBOTICS_COSMOS_DATASET_STATS"),
-            ("text_embeddings", "ROBOTICS_COSMOS_TEXT_EMBEDDINGS"),
-            ("vae_checkpoint", "ROBOTICS_COSMOS_VAE_CHECKPOINT"),
-            ("libero_config_dir", "ROBOTICS_COSMOS_LIBERO_CONFIG_DIR"),
-        )
-    }
+
+    assets = {}
+    for name in RESOURCE_FLAGS:
+        path = getattr(args, name).expanduser().resolve()
+        if not path.exists():
+            raise FileNotFoundError(path)
+        assets[name] = path
+
     os.environ.update(
         CUDA_VISIBLE_DEVICES=str(args.gpu),
         MUJOCO_GL="egl",
@@ -111,48 +167,18 @@ def main(argv=None):
         TOKENIZERS_PARALLELISM="false",
         WANDB_MODE="disabled",
     )
-    import numpy as np
-    import torch
-    from robotics_bench.engines.cosmos import CosmosEngine
-    from robotics_bench.optimizations.config import OptimizationConfig
-    from robotics_bench.optimizations.cosmos import optimize_cosmos
-    from robotics_bench.profiling.task_report import summarize, failure_budget_time
-    from robotics_bench.protocols.static_runner import run_episode
-    from robotics_bench.simulators.libero import LiberoSuite
 
-    output = args.output_dir.resolve()
+    output = args.output_dir.expanduser().resolve()
     output.mkdir(parents=True, exist_ok=False)
     suite = LiberoSuite(args.suite)
     task = next((t for t in suite.tasks() if t["id"] == args.task_id), None)
     if task is None or max(args.initial_states) >= task["initial_states"]:
         raise ValueError("Task or initial-state selection is unavailable")
-    budget = {
-        "libero_spatial": 220,
-        "libero_object": 280,
-        "libero_goal": 300,
-        "libero_10": 520,
-    }[args.suite]
-    common = ("modulation", "gated_residual", "cuda_graph")
-    integer = (*common, "shared_quant", "activation_quant_fusion", "integer_pack_reuse")
-    configurations = [
-        ("original", OptimizationConfig(scopes=("dit",))),
-        ("optimized-bf16", OptimizationConfig(common, scopes=("dit",))),
-    ]
-    if args.tiers is None:
-        configurations += [
-            (p, OptimizationConfig(integer, p, ("dit",), args.integer_tactic))
-            for p in ("int8", "int4")
-        ]
-    else:
-        configurations += [
-            (
-                "w8a8" if t == 0 else f"w4-t{t}",
-                OptimizationConfig(integer, "int8", ("dit",), args.integer_tactic, t),
-            )
-            for t in args.tiers
-        ]
+    budget = SUITE_STEP_LIMITS[args.suite]
+    configurations = _build_configurations(args.tiers, args.integer_tactic)
+
     manifest = {
-        "format": "cosmos-libero-quantization-pilot-v1",
+        "case_id": "cosmos_libero_pilot",
         "status": "running",
         "suite": args.suite,
         "task": task,
@@ -166,25 +192,13 @@ def main(argv=None):
         "gpu": torch.cuda.get_device_name(0),
         "gpu_selector": args.gpu,
         "torch": torch.__version__,
-        "assets": {k: str(v) for k, v in assets.items()},
-        "time_definition": "Host task time excludes reset/settling and warmup. Paper sync finite task = sum(measured request policy times) + executed steps * declared action time; it is an estimate, not simulator wall time.",
+        "resources": {k: str(v) for k, v in assets.items()},
         "configurations": [{"id": name, **c.to_dict()} for name, c in configurations],
     }
-    manifest["git_head"] = subprocess.check_output(
-        ["git", "-C", str(ROOT), "rev-parse", "HEAD"], text=True
-    ).strip()
-    manifest["git_status"] = subprocess.check_output(
-        ["git", "-C", str(ROOT), "status", "--porcelain"], text=True
-    )
-    manifest["source_sha256"] = {
-        str(p.relative_to(ROOT)): hashlib.sha256(p.read_bytes()).hexdigest()
-        for p in (ROOT / "src").rglob("*")
-        if p.suffix in (".py", ".cu", ".cuh")
-    }
-    manifest["driver_sha256"] = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
     (output / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
+
     engine = simulator = None
-    runs = []
+    runs: list[dict] = []
     reference = None
     try:
         engine = CosmosEngine(
@@ -199,29 +213,9 @@ def main(argv=None):
         engine.configure_optimizations(OptimizationConfig(scopes=("dit",)))
         manifest["engine"] = deepcopy(engine.metadata)
         simulator = suite.make_simulator(args.task_id, env_seed=args.env_seed)
+        clocked_sim = _ClockedSimulator(simulator)
+        clocked_engine = _ClockedEngine(engine)
 
-        class ClockedSimulator:
-            def reset(self, *a, **k):
-                value = simulator.reset(*a, **k)
-                self.started = time.perf_counter()
-                return value
-
-            def __getattr__(self, name):
-                return getattr(simulator, name)
-
-        class ClockedEngine:
-            def reset(self, identity):
-                self.request_ms = []
-                engine.reset(identity)
-
-            def infer_chunk(self, *a):
-                start = time.perf_counter()
-                value = engine.infer_chunk(*a)
-                torch.cuda.synchronize()
-                self.request_ms.append((time.perf_counter() - start) * 1000)
-                return value
-
-        clocked_sim, clocked_engine = ClockedSimulator(), ClockedEngine()
         for name, configuration in configurations:
             destination = output / name
             destination.mkdir()
@@ -316,29 +310,25 @@ def main(argv=None):
                 (output / "summary.json").write_text(
                     json.dumps(summarize(runs), indent=2) + "\n"
                 )
+
         manifest["status"] = "completed"
         summary = summarize(runs)
         lines = [
-            "# Cosmos LIBERO quantization pilot",
-            "",
-            "Small matched pilot; not a full-suite success-rate estimate.",
+            "# Cosmos LIBERO Quantization Pilot",
             "",
             "| Configuration | Successes / episodes | Inference ms | Inference speedup | Mean steps (failure budget) | Mean steps (success) | Task speedup (success, paper model) |",
             "| --- | ---: | ---: | ---: | ---: | ---: | ---: |",
         ]
         for row in summary:
-
-            def number(value):
-                return "N/A" if value is None else f"{value:.4f}"
-
             lines.append(
-                f"| {row['id']} | {row['successes']}/{row['episodes']} | {number(row['inference_ms'])} | {number(row['speedup_inference'])} | {number(row['mean_control_steps_failure_budget'])} | {number(row['mean_control_steps_success'])} | {number(row['speedup_task_success_paper_model'])} |"
+                f"| {row['id']} | {row['successes']}/{row['episodes']} "
+                f"| {_fmt(row['inference_ms'])} | {_fmt(row['speedup_inference'])} "
+                f"| {_fmt(row['mean_control_steps_failure_budget'])} "
+                f"| {_fmt(row['mean_control_steps_success'])} "
+                f"| {_fmt(row['speedup_task_success_paper_model'])} |"
             )
-        lines += [
-            "",
-            "Paper task times use measured request inference plus declared physical action time. Host simulator time is recorded separately. Failed episodes are charged their full declared step budget in overall statistics.",
-        ]
         (output / "summary.md").write_text("\n".join(lines) + "\n")
+        return 0
     except BaseException as error:
         manifest.update(status="failed", error=repr(error))
         raise
@@ -351,4 +341,4 @@ def main(argv=None):
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

@@ -8,8 +8,9 @@ from types import ModuleType
 
 import pytest
 
+from robotics_bench.protocols import paper_async as _paper_async
+
 ROOT = Path(__file__).resolve().parents[1]
-CONTRACT = ROOT / "benchmarks/static/pi05_libero/paper_async.py"
 SPEEDUPS = ROOT / "tools/compare_speedups.py"
 
 
@@ -22,7 +23,7 @@ def load_file(path, name):
 
 
 def api():
-    return load_file(CONTRACT, "tested_paper_async")
+    return _paper_async
 
 
 def options(**changes):
