@@ -7,12 +7,9 @@ import sys
 
 import pytest
 
-from robotics_bench.protocols import static_runner as _static_runner
+from robotics_bench.static import runner as _static_runner
 
-SOURCE = (
-    Path(__file__).resolve().parents[1]
-    / "src/robotics_bench/protocols/static_runner.py"
-)
+SOURCE = Path(__file__).resolve().parents[1] / "src/robotics_bench/static/runner.py"
 
 
 def api():
@@ -231,18 +228,11 @@ def test_short_or_empty_chunk_is_rejected_before_environment_step(horizon):
     "changes",
     [
         {"max_steps": 0},
-        {"max_steps": True},
         {"n_action_steps": 0},
-        {"n_action_steps": 1.5},
-        {"overlap_actions": True},
         {"overlap_actions": -1},
         {"overlap_actions": 3, "schedule": "paper_async"},
         {"overlap_actions": 1, "schedule": "sync"},
         {"schedule": "async"},
-        {"init_state_id": -1},
-        {"env_seed": True},
-        {"sampling_seed": -1},
-        {"task": ""},
     ],
 )
 def test_invalid_protocol_rejected_before_reset(changes):

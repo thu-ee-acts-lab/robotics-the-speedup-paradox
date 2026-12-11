@@ -1,0 +1,354 @@
+"""Offline, two-process launcher for the native single-environment DOM case."""
+
+import argparse
+from collections import defaultdict
+from datetime import datetime, timezone
+import json
+import os
+from pathlib import Path
+import signal
+import subprocess
+import sys
+import time
+
+from robotics_bench.case_run import write_json
+from robotics_bench.statistics import summarize_episodes
+
+
+def read(path):
+    return json.loads(Path(path).read_text())
+
+
+def parser():
+    p = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    for name in (
+        "model-python",
+        "sim-python",
+        "checkpoint",
+        "scene-dir",
+        "object-dir",
+        "env-cfg",
+        "franka-usd",
+    ):
+        p.add_argument("--" + name, required=True)
+    p.add_argument("--output-dir", type=Path, required=True)
+    p.add_argument("--episodes", type=int, default=1)
+    p.add_argument("--seed", type=int, default=42)
+    p.add_argument(
+        "--num-steps", type=int, help="Override native flow refinement steps"
+    )
+    p.add_argument("--rotation", choices=("euler", "rotvec", "quat"), default="euler")
+    p.add_argument(
+        "--streaming", action="store_true", help="Enable native DynamicVLA streaming"
+    )
+    p.add_argument("--model-gpu", default="0")
+    p.add_argument("--sim-gpu", default="1")
+    p.add_argument("--img-port", type=int, default=3186)
+    p.add_argument("--act-port", type=int, default=3188)
+    p.add_argument(
+        "--record-video", action=argparse.BooleanOptionalAction, default=True
+    )
+    p.add_argument(
+        "--timeout",
+        type=float,
+        default=600,
+        help="Worker startup/no-message timeout in seconds",
+    )
+    p.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Validate local paths and print commands; no GPU or output writes",
+    )
+    return p
+
+
+def build_plan(args):
+    paths = {
+        key: str(Path(getattr(args, key)).expanduser().absolute())
+        for key in (
+            "model_python",
+            "sim_python",
+            "checkpoint",
+            "scene_dir",
+            "object_dir",
+            "env_cfg",
+            "franka_usd",
+        )
+    }
+    if args.img_port == args.act_port:
+        raise ValueError("Use two different ports")
+    config = read(Path(paths["checkpoint"]) / "config.json")
+    if args.streaming and config.get("chunk_size") != config.get("n_action_steps"):
+        raise ValueError("Native streaming requires chunk_size == n_action_steps")
+    read(paths["env_cfg"])
+    output = args.output_dir.expanduser().absolute()
+    if output.exists():
+        raise ValueError(f"Output directory already exists: {output}")
+    common = [
+        "--host",
+        "127.0.0.1",
+        "--img-port",
+        str(args.img_port),
+        "--act-port",
+        str(args.act_port),
+        "--output-dir",
+        str(output),
+    ]
+    launcher = [paths["sim_python"]]
+    if Path(paths["sim_python"]).name == "isaaclab.sh":
+        launcher.append("-p")
+    server = [
+        *launcher,
+        "-m",
+        "robotics_bench.dynamic.dynamicvla_dom.server",
+        *common,
+        "--scene-dir",
+        paths["scene_dir"],
+        "--object-dir",
+        paths["object_dir"],
+        "--env-cfg",
+        paths["env_cfg"],
+        "--franka-usd",
+        paths["franka_usd"],
+        "--seed",
+        str(args.seed),
+        "--episodes",
+        str(args.episodes),
+        "--device",
+        "cuda:0",
+        "--headless",
+        "--enable_cameras",
+    ]
+    if args.record_video:
+        server.append("--record-video")
+    client = [
+        paths["model_python"],
+        "-m",
+        "robotics_bench.dynamic.dynamicvla_dom.client",
+        *common,
+        "--checkpoint",
+        paths["checkpoint"],
+        "--device",
+        "cuda:0",
+        "--seed",
+        str(args.seed),
+        "--episodes",
+        str(args.episodes),
+        "--timeout",
+        str(args.timeout),
+        "--rotation",
+        args.rotation,
+    ]
+    if args.streaming:
+        client.append("--streaming")
+    if args.num_steps is not None:
+        client.extend(["--num-steps", str(args.num_steps)])
+    source = Path(__file__).resolve().parents[3]
+    env = {
+        "PYTHONPATH": str(source),
+        "HF_HUB_OFFLINE": "1",
+        "TRANSFORMERS_OFFLINE": "1",
+        "OMP_NUM_THREADS": "1",
+        "PYTHONUNBUFFERED": "1",
+    }
+    options = dict(
+        mode="native-streaming" if args.streaming else "native-non-streaming",
+        episodes=args.episodes,
+        seed=args.seed,
+        rotation=args.rotation,
+        num_steps=args.num_steps
+        if args.num_steps is not None
+        else config.get("num_steps"),
+        n_action_steps=config["n_action_steps"],
+        action_horizon=config["chunk_size"],
+        n_obs_steps=config["n_obs_steps"],
+        record_video=args.record_video,
+        model_gpu=args.model_gpu,
+        sim_gpu=args.sim_gpu,
+    )
+    return dict(
+        case_id="dynamicvla_dom",
+        status="planned",
+        options=options,
+        resources=paths,
+        output_dir=str(output),
+        commands=dict(server=server, client=client),
+        environments=dict(
+            client={**env, "CUDA_VISIBLE_DEVICES": args.model_gpu},
+            server={**env, "CUDA_VISIBLE_DEVICES": args.sim_gpu},
+        ),
+    )
+
+
+def lines(path):
+    return [
+        json.loads(line) for line in Path(path).read_text().splitlines() if line.strip()
+    ]
+
+
+def summarize(output, expected_episodes):
+    output = Path(output)
+    episodes = lines(output / "episodes.jsonl")
+    if len(episodes) != expected_episodes or {
+        row["episode_id"] for row in episodes
+    } != set(range(expected_episodes)):
+        raise ValueError("Incomplete episode coverage")
+    generated = defaultdict(int)
+    seen = set()
+    for event in lines(output / "requests.jsonl"):
+        if event.get("kind") != "chunk_generated":
+            continue
+        key = event["episode_id"], event["chunk_id"]
+        if key in seen or event["episode_id"] not in range(expected_episodes):
+            raise ValueError("Duplicate or unknown chunk event identity")
+        seen.add(key)
+        generated[event["episode_id"]] += 1
+    for row in episodes:
+        if "applied_chunk_ids" in row:
+            ids = row["applied_chunk_ids"]
+            if len(set(ids)) != len(ids) or row["applied_chunks"] != len(ids):
+                raise ValueError("Applied chunk ledger is inconsistent")
+            if any((row["episode_id"], chunk_id) not in seen for chunk_id in ids):
+                raise ValueError("Applied chunk has no matching model generation event")
+    budgets = {row["task"]: row["max_primitive_steps"] for row in episodes}
+    if any(row["max_primitive_steps"] != budgets[row["task"]] for row in episodes):
+        raise ValueError("Per-task episode budgets differ")
+    stats = summarize_episodes(episodes, task_max_steps=budgets)["overall"]
+    successful = [row for row in episodes if row["success"]]
+    result = {
+        **stats,
+        "mean_chunks_success": sum(generated[row["episode_id"]] for row in successful)
+        / len(successful)
+        if successful
+        else None,
+        "generated_chunks": sum(generated.values()),
+        "mean_applied_chunks_success": sum(row["applied_chunks"] for row in successful)
+        / len(successful)
+        if successful and all("applied_chunks" in row for row in successful)
+        else None,
+    }
+    write_json(output / "summary.json", result)
+    write_json(
+        output / "coverage.json",
+        dict(
+            status="passed",
+            expected_episodes=expected_episodes,
+            completed_episodes=len(episodes),
+            successes=stats["successes"],
+        ),
+    )
+
+    def fmt(value):
+        return "N/A" if value is None else f"{value:.6f}"
+
+    (output / "summary.md").write_text(
+        f"# DynamicVLA + DOM native evaluation\n\nEpisodes: {len(episodes)}\n\nSuccess rate: {stats['success_rate']:.6f}\n\nMean generated chunks (successful episodes): {fmt(result['mean_chunks_success'])}\n\nMean applied chunks (successful episodes): {fmt(result['mean_applied_chunks_success'])}\n\nMean control steps (failure budget): {fmt(stats['failure_penalized']['mean_control_steps'])}\n\nMean control steps (successful episodes): {fmt(stats['successful_episodes']['mean_control_steps'])}\n"
+    )
+    return result
+
+
+def stop(process):
+    # The owned process group may outlive its leader (streaming worker/manager).
+    try:
+        os.killpg(process.pid, signal.SIGTERM)
+    except ProcessLookupError:
+        pass
+    try:
+        process.wait(timeout=10)
+    except subprocess.TimeoutExpired:
+        pass
+    try:
+        os.killpg(process.pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+    process.wait()
+
+
+def execute(plan):
+    output = Path(plan["output_dir"])
+    output.mkdir(parents=True, exist_ok=False)
+    manifest = {
+        **plan,
+        "status": "running",
+        "started_at": datetime.now(timezone.utc).isoformat(),
+    }
+    write_json(output / "case-manifest.json", manifest)
+    processes = {}
+    streams = []
+    previous_sigterm = signal.getsignal(signal.SIGTERM)
+
+    def terminate(signum, frame):
+        raise KeyboardInterrupt("Launcher received SIGTERM")
+
+    signal.signal(signal.SIGTERM, terminate)
+    try:
+        for role in ("server", "client"):
+            stream = (output / f"{role}.log").open("x")
+            streams.append(stream)
+            env = {**os.environ, **plan["environments"][role]}
+            if role == "server" and Path(plan["resources"]["sim_python"]).name in (
+                "isaaclab.sh",
+                "python.sh",
+            ):
+                for key in ("CONDA_PREFIX", "CONDA_DEFAULT_ENV", "PYTHONHOME"):
+                    env.pop(key, None)
+            processes[role] = subprocess.Popen(
+                plan["commands"][role],
+                stdout=stream,
+                stderr=subprocess.STDOUT,
+                env=env,
+                start_new_session=True,
+            )
+        while any(process.poll() is None for process in processes.values()):
+            for role, process in processes.items():
+                status_path = output / f"{role}-status.json"
+                if status_path.exists() and read(status_path).get("status") == "failed":
+                    raise RuntimeError(
+                        f"{role} reported failure: {read(status_path).get('error')}"
+                    )
+                if process.poll() not in (None, 0):
+                    raise RuntimeError(
+                        f"{role} exited with {process.returncode}; see {output / (role + '.log')}"
+                    )
+            time.sleep(0.5)
+        for role, process in processes.items():
+            if process.returncode != 0:
+                raise RuntimeError(
+                    f"{role} exited with {process.returncode}; inspect worker log"
+                )
+        if read(output / "client-status.json")["status"] != "completed":
+            raise RuntimeError("Client did not complete")
+        if read(output / "server-status.json")["status"] != "completed":
+            raise RuntimeError("Server did not complete")
+        summarize(output, plan["options"]["episodes"])
+        manifest["status"] = "completed"
+    except BaseException as error:
+        manifest.update(status="failed", error=str(error))
+        raise
+    finally:
+        for process in processes.values():
+            stop(process)
+        for stream in streams:
+            stream.close()
+        manifest["finished_at"] = datetime.now(timezone.utc).isoformat()
+        write_json(output / "case-manifest.json", manifest)
+        signal.signal(signal.SIGTERM, previous_sigterm)
+
+
+def main(argv=None):
+    args = parser().parse_args(argv)
+    try:
+        plan = build_plan(args)
+        if args.dry_run:
+            print(json.dumps(plan, indent=2))
+        else:
+            execute(plan)
+            print(f"Completed: {plan['output_dir']}")
+        return 0
+    except (ValueError, OSError, RuntimeError) as error:
+        print(f"ERROR: {error}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

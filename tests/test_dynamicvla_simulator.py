@@ -5,7 +5,7 @@ import sys
 
 import numpy as np
 
-from robotics_bench.dynamicvla_dom.server import (
+from robotics_bench.dynamic.dynamicvla_dom.server import (
     select_action,
     terminal_ack,
     wait_for_ack,
@@ -22,7 +22,9 @@ def packet(episode=3, index=4, x=1.0):
 
 def test_import_and_hold_are_cpu_only():
     before = set(sys.modules)
-    importlib.reload(importlib.import_module("robotics_bench.dynamicvla_dom.server"))
+    importlib.reload(
+        importlib.import_module("robotics_bench.dynamic.dynamicvla_dom.server")
+    )
     assert not any(
         name.startswith(("isaaclab", "omni")) for name in set(sys.modules) - before
     )
@@ -59,7 +61,7 @@ def test_ack_must_name_current_episode():
 
 
 def test_terminal_is_republished_until_matching_ack(monkeypatch):
-    from robotics_bench.dynamicvla_dom import server
+    from robotics_bench.dynamic.dynamicvla_dom import server
 
     class Socket:
         messages = []
@@ -101,8 +103,8 @@ def test_scene_reconstruction_handles_multiple_objects_and_cameras(monkeypatch):
     import os
     from pathlib import Path
     from types import SimpleNamespace
-    from robotics_bench.dynamicvla_dom import native
-    from robotics_bench.dynamicvla_dom.native import configs
+    from robotics_bench.dynamic.dynamicvla_dom import native
+    from robotics_bench.dynamic.dynamicvla_dom.native import configs
 
     path = Path(native.__file__).parent / "environment.py"
     tree = ast.parse(path.read_text())
@@ -188,7 +190,7 @@ def test_scene_reconstruction_handles_multiple_objects_and_cameras(monkeypatch):
 
 
 def test_native_dropping_is_failure_not_exhausted_time_budget():
-    from robotics_bench.dynamicvla_dom.server import termination_reason
+    from robotics_bench.dynamic.dynamicvla_dom.server import termination_reason
 
     assert termination_reason(False, ["object_dropping"]) == "native_failure"
     assert termination_reason(False, ["container_dropping"]) == "native_failure"

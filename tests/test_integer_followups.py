@@ -1,7 +1,13 @@
 """Constant condition reuse and finite failure-budget completion."""
 
 import importlib
+import importlib.util
 from pathlib import Path
+
+_TASK_REPORT_PATH = (
+    Path(__file__).resolve().parents[1]
+    / "benchmarks/static/cosmos_libero/task_report.py"
+)
 
 
 def test_registered_constants_reuse_projection_but_other_inputs_do_not():
@@ -41,7 +47,12 @@ def test_registered_constants_reuse_projection_but_other_inputs_do_not():
 
 
 def test_budget_completion_preserves_observed_time_and_only_fills_missing_work():
-    from robotics_bench.profiling import task_report as module
+    spec = importlib.util.spec_from_file_location(
+        "cosmos_task_report", _TASK_REPORT_PATH
+    )
+    assert spec and spec.loader
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
 
     assert hasattr(module, "failure_budget_time"), "Budget completion helper is missing"
     completed = {

@@ -16,17 +16,17 @@ if str(ROOT / "src") not in sys.path:
     sys.path.insert(0, str(ROOT / "src"))
 
 from robotics_bench import summary as summaries  # noqa: E402
-from robotics_bench.engines.cosmos import resolve_cosmos_assets  # noqa: E402
+from robotics_bench.static.engines.cosmos import resolve_cosmos_assets  # noqa: E402
 from robotics_bench.optimizations.entry import (  # noqa: E402
     add_arguments,
     configuration,
     from_dict,
 )
-from robotics_bench.protocols import case_run as shared  # noqa: E402
-from robotics_bench.protocols.paper_async import paper_async_contract  # noqa: E402
-from robotics_bench.protocols.static_runner import run_episode  # noqa: E402
-from robotics_bench.protocols.video_recorder import EpisodeVideoRecorder  # noqa: E402
-from robotics_bench.simulators.robocasa import TASK_MAX_STEPS  # noqa: E402
+from robotics_bench.static.paper_async import paper_async_contract  # noqa: E402
+from robotics_bench.static.runner import run_episode  # noqa: E402
+from robotics_bench import case_run as shared  # noqa: E402
+from robotics_bench.static.video_recorder import make_imageio_recorder  # noqa: E402
+from robotics_bench.static.simulators.robocasa import TASK_MAX_STEPS  # noqa: E402
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -154,19 +154,6 @@ def check_reference(reference: str | Path, index: int, actual: dict) -> None:
         raise RuntimeError(f"Episode initialization differs from reference: {mismatch}")
 
 
-def _make_video_recorder(
-    output: Path, max_episodes: int, fps: float
-) -> EpisodeVideoRecorder:
-    import imageio.v2 as imageio
-
-    return EpisodeVideoRecorder(
-        output,
-        max_episodes,
-        fps,
-        lambda path, frames, fps: imageio.mimsave(path, frames, fps=fps),
-    )
-
-
 def _request_handler(
     requests_file,
     simulator,
@@ -187,8 +174,8 @@ def _request_handler(
 
 
 def execute(plan: dict) -> None:
-    from robotics_bench.engines.cosmos import CosmosEngine
-    from robotics_bench.simulators.robocasa import NativeRoboCasaSimulator
+    from robotics_bench.static.engines.cosmos import CosmosEngine
+    from robotics_bench.static.simulators.robocasa import NativeRoboCasaSimulator
 
     output = Path(plan["output_dir"])
     output.mkdir(parents=True, exist_ok=False)
@@ -260,7 +247,7 @@ def execute(plan: dict) -> None:
                 style_id=opts["style_id"],
             )
             video = (
-                _make_video_recorder(output, opts["episodes"], opts["video_fps"])
+                make_imageio_recorder(output, opts["episodes"], opts["video_fps"])
                 if opts["record_video"]
                 else None
             )

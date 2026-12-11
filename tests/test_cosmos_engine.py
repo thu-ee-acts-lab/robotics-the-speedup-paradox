@@ -15,14 +15,14 @@ import pytest
 
 
 def engine_api():
-    return importlib.import_module("robotics_bench.engines.cosmos")
+    return importlib.import_module("robotics_bench.static.engines.cosmos")
 
 
 def test_module_import_does_not_load_optional_dependencies():
     source = Path(__file__).resolve().parents[1] / "src"
     code = (
         "import sys; sys.path.insert(0, sys.argv[1]); "
-        "import robotics_bench.engines.cosmos; "
+        "import robotics_bench.static.engines.cosmos; "
         "assert not any(k in sys.modules for k in "
         "('torch', 'numpy', 'cosmos_policy', 'libero'))"
     )

@@ -15,14 +15,16 @@ import sys
 import time
 import traceback
 
-ROOT = Path(__file__).resolve().parents[3]
-if str(ROOT / "src") not in sys.path:
-    sys.path.insert(0, str(ROOT / "src"))
+CASE_DIR = Path(__file__).resolve().parent
+ROOT = CASE_DIR.parents[2]
+for _path in (str(ROOT / "src"), str(CASE_DIR)):
+    if _path not in sys.path:
+        sys.path.insert(0, _path)
 
+import lingbot_runner as protocol  # noqa: E402
 from robotics_bench import summary as summaries  # noqa: E402
-from robotics_bench.protocols import case_run as common  # noqa: E402
-from robotics_bench.protocols import lingbot_runner as protocol  # noqa: E402
-from robotics_bench.protocols.video_recorder import EpisodeVideoRecorder  # noqa: E402
+from robotics_bench import case_run as common  # noqa: E402
+from robotics_bench.static.video_recorder import make_imageio_recorder  # noqa: E402
 
 RESOURCE_FLAGS = (
     "lingbot_source",
@@ -90,7 +92,7 @@ def build_plan(args: argparse.Namespace) -> dict:
         raise ValueError("Actual execution requires --gpu")
 
     schedule = args.schedule or ("paper_async" if args.overlap_actions > 0 else "sync")
-    paper = protocol.paper_async_contract(schedule, args.overlap_actions)
+    paper = protocol.schedule_metadata(schedule, args.overlap_actions)
 
     paths = {
         name: getattr(args, name).expanduser().resolve()
@@ -136,19 +138,6 @@ def _free_port() -> int:
         return connection.getsockname()[1]
 
 
-def _make_video_recorder(
-    output: Path, max_episodes: int, fps: float
-) -> EpisodeVideoRecorder:
-    import imageio.v2 as imageio
-
-    return EpisodeVideoRecorder(
-        output,
-        max_episodes,
-        fps,
-        lambda path, frames, fps: imageio.mimsave(path, frames, fps=fps),
-    )
-
-
 def _event_logger(requests_file, task: str, seed: int):
     def on_event(event: dict) -> None:
         requests_file.write(
@@ -173,7 +162,7 @@ def _start_model_worker(
         "--nproc_per_node=1",
         f"--master_port={_free_port()}",
         "--module",
-        "robotics_bench.engines.lingbot_server",
+        "robotics_bench.static.engines.lingbot_server",
         "--source",
         paths["lingbot_source"],
         "--checkpoint",
@@ -206,8 +195,8 @@ def _start_model_worker(
 
 
 def execute(plan: dict) -> None:
-    from robotics_bench.engines.lingbot import LingBotEngine
-    from robotics_bench.simulators.robotwin import RoboTwinSimulator
+    from robotics_bench.static.engines.lingbot import LingBotEngine
+    from robotics_bench.static.simulators.robotwin import RoboTwinSimulator
 
     output = Path(plan["output_dir"])
     output.mkdir(parents=True, exist_ok=False)
@@ -259,7 +248,7 @@ def execute(plan: dict) -> None:
                 max_initialization_attempts=options["max_initialization_attempts"],
             )
             video = (
-                _make_video_recorder(output, options["episodes"], options["video_fps"])
+                make_imageio_recorder(output, options["episodes"], options["video_fps"])
                 if options["record_video"]
                 else None
             )

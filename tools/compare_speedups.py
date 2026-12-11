@@ -9,15 +9,23 @@ import sys
 _SRC = str(Path(__file__).resolve().parents[1] / "src")
 if _SRC not in sys.path:
     sys.path.insert(0, _SRC)
-from robotics_bench.protocols.paper_async import (  # noqa: E402
+from robotics_bench.static.paper_async import (  # noqa: E402
     chunk_timing as chunk_timing,
     integer_at_least as _integer,
     nonempty_text as _text,
     positive_float as _positive,
     positive_product as _product,
-    positive_ratio as _ratio,
-    required_field as _required,
 )
+
+
+def _required(mapping: dict, key: str, context: str):
+    if key not in mapping:
+        raise ValueError(f"{context}.{key} is required")
+    return mapping[key]
+
+
+def _ratio(numerator: float, denominator: float, name: str) -> float:
+    return _positive(numerator / denominator, name)
 
 
 def _validate(payload) -> tuple[dict, list[dict], dict]:
