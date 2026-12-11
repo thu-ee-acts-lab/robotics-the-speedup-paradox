@@ -16,7 +16,7 @@ Yujin Wang, Junli Chen, Yixuan Li, Shunan Dong, Huazhong Yang, Yongpan Liu, Hong
 
 从下表选择 case，准备对应的模型与模拟器环境，再运行基线和待评估的优化方案。各指南提供资源、命令和验证记录；[许可与来源](THIRD_PARTY_NOTICES.md)单独维护。
 
-[研究概览](#overview) · [支持的任务](#cases) · [快速开始](#quickstart) · [项目架构](#architecture) · [指标与输出](#metrics) · [贡献者](#contributors)
+[研究概览](#overview) · [支持的任务](#cases) · [论文实验模块](#experiments) · [快速开始](#quickstart) · [项目架构](#architecture) · [指标与输出](#metrics) · [贡献者](#contributors)
 
 <a id="overview"></a>
 
@@ -61,6 +61,37 @@ Yujin Wang, Junli Chen, Yixuan Li, Shunan Dong, Huazhong Yang, Yongpan Liu, Hong
 
 优化按引擎支持范围显式启用。具体模块、硬件后端和验证范围见[推理优化入口](benchmarks/inference/README.md)、[Cosmos 量化指南](docs/cosmos-quantization.md)及[算子说明](src/robotics_kernels/README.md)。
 
+<a id="experiments"></a>
+
+## 论文主要实验模块与实现说明
+
+本仓将论文的五大核心实验模块分别落到独立解耦的子系统中，便于逐项复现与消融：
+
+### 1. 推理优化与跨硬件算子后端（无损 BF16 + INT8/INT4 + FP8/NVFP4）
+- **实现架构**：原始 BF16 模型定义独立维护在 [`src/robotics_bench/models/`](src/robotics_bench/models/)（`cosmos`、`pi05`、`psi0`、`pir2`、`dynamicvla`），严禁反向导入优化层；[`src/robotics_bench/optimizations/`](src/robotics_bench/optimizations/) 通过可回滚上下文管理器（`Patches`）单向注入优化，退出即恢复原模型。
+- **优化阶梯**：
+  - **无损 BF16**：兄弟线性层合并打包、跨架构 Triton 融合算子（Attention/RoPE/Norm/Modulation/SwiGLU，见 [`src/robotics_kernels/common/`](src/robotics_kernels/common/)）、Cosmos 精确前缀 WanVAE 加速、分阶段 CUDA Graph 捕获。
+  - **有损量化**：Ampere/Ada 对称 CUTLASS INT8/INT4（[`src/robotics_kernels/ampere_ada/`](src/robotics_kernels/ampere_ada/)）与 Blackwell/Thor FP8 E4M3、MXFP8、NVFP4 W4A4（[`src/robotics_kernels/blackwell/`](src/robotics_kernels/blackwell/)），配套 `norm`/`modulation`/`SwiGLU` 边界 PreQuant 融合以及 Cosmos DiT 渐进式 W4/W8 分档（`--quant-tier 0..10`，[`optimizations/cosmos/progressive.py`](src/robotics_bench/optimizations/cosmos/progressive.py)）。
+- **入口与档案**：[`benchmarks/inference/run.py`](benchmarks/inference/run.py)（真实观测计时与数值对齐）、[`benchmarks/inference/bench_synthetic.py`](benchmarks/inference/bench_synthetic.py)（零权重跨设备三协议基准）、[`tools/build_blackwell.py`](tools/build_blackwell.py)、[跨设备基准档案](docs/cross-device-inference-benchmarks.md)、[Ψ₀ 无损优化地图](docs/psi0-lossless-optimization.md)、[πR² 无损优化地图](docs/pir2-lossless-optimization.md)。
+
+### 2. 静态闭环异步与量化（`sync` vs `paper_async`）
+- **实现架构**：将观测陈旧度（staleness）与宿主墙钟解耦。[`src/robotics_bench/static/runner.py`](src/robotics_bench/static/runner.py) 的 `run_episode()` 维护长度为 `overlap_actions + 1`（$n'+1$）的历史观测队列，在每个推理边界向 `engine.infer_chunk()` 喂入 $t-n'$ 同帧快照（图像与本体状态对齐）；[`src/robotics_bench/static/paper_async.py`](src/robotics_bench/static/paper_async.py) 按论文稳态周期公式 $T_{\text{cycle}} = n T_{\text{act}} + \max(0, T_{\text{inf}} - n' T_{\text{act}})$ 估算周期，不以宿主耗时替代论文周期。
+- **LingBot-VA＋RoboTwin**：有状态流式 KV/VAE 使用 case 内专属 runner [`benchmarks/static/lingbot_robotwin/lingbot_runner.py`](benchmarks/static/lingbot_robotwin/lingbot_runner.py)（首块 16 条指令、后续 32 条、每 4 条按 `max(0, k−n′)` 采样延迟观测更新缓存，保留原始预测动作条件）。
+- **代码分布**：引擎 [`src/robotics_bench/static/engines/`](src/robotics_bench/static/engines/)（`cosmos.py`、`lingbot.py`、`lingbot_server.py`）、仿真器适配 [`src/robotics_bench/static/simulators/`](src/robotics_bench/static/simulators/)（`libero.py`、`libero_lerobot.py`、`robocasa.py`、`robotwin.py`）、录屏 [`src/robotics_bench/static/video_recorder.py`](src/robotics_bench/static/video_recorder.py) 与 [`benchmarks/static/`](benchmarks/static/) 纯 CLI 入口。
+
+### 3. 动态虚拟延迟控制与 §4.5 预测选点（KINETIX）
+- **实现架构**：[`src/robotics_bench/dynamic/kinetix/`](src/robotics_bench/dynamic/kinetix/) 完整自包含 JAX/Flax RTC flow policy、KINETIX、Jax2D 物理内核与 12 个关卡 JSON（零外部仿真包依赖）。固定在原生物理网格（`physics_dt = 1/60 s`、`frame_skip = 2`、`control_dt = 33.33 ms`、`execute_horizon = 4`、`action_horizon = 8`）上按配对 seed 运行，无初始 prefetch、保留旧动作队列尾部。
+- **粗粒度 vs 细粒度延迟协议**（[`protocol.py`](src/robotics_bench/dynamic/kinetix/protocol.py) 与 [`environment.py`](src/robotics_bench/dynamic/kinetix/environment.py)）：
+  - `--mapping coarse`：将延迟四舍五入至整控制步（`33.33 ms`），全程走原生 `step_env` 无混合。
+  - `--mapping fine`（默认）：保留连续分数延迟，在最多一个过渡物理步上按处理后执行器指令混合新旧动作，新旧候选共享同源控制噪声。
+- **§4.5 Predictive TISED 流程**：[`benchmarks/dynamic/kinetix/studies/latency_study.py`](benchmarks/dynamic/kinetix/studies/latency_study.py) 与 [`analyze_latency_study.py`](benchmarks/dynamic/kinetix/studies/analyze_latency_study.py) 执行 512 配对 seed 的“规划 → 校准 → 冻结预测 → 留出验证”闭环，覆盖 4 档硬件延迟档案（`local_ada`、`rtx3090`、`agx15`、`agx30`，见[硬件延迟档案](docs/kinetix-hardware-latencies.md)与[§4.5 研究指南](docs/kinetix-latency-study.md)）。
+
+### 4. 连续物理下的原生流式控制（DynamicVLA＋DOM）
+- **实现架构**：[`src/robotics_bench/dynamic/dynamicvla_dom/`](src/robotics_bench/dynamic/dynamicvla_dom/) 采用双进程 ZMQ 通信，隔离 PyTorch 模型客户端（[`client.py`](src/robotics_bench/dynamic/dynamicvla_dom/client.py) + [`engine.py`](src/robotics_bench/dynamic/dynamicvla_dom/engine.py)）与 Isaac Sim 仿真服务端（[`server.py`](src/robotics_bench/dynamic/dynamicvla_dom/server.py) + `native/`）。模型推理期间世界按 `0.04 s` 物理步以 hold-last 持续推进；消息携带 `(episode_id, observation_index)` 拒绝跨回合过期动作，并分别统计生成 chunk、实际应用 chunk 与控制步数。
+
+### 5. TISED 多层级加速比分解与失败惩罚统计
+- **实现架构**：[`src/robotics_bench/statistics.py`](src/robotics_bench/statistics.py) 与 [`src/robotics_bench/summary.py`](src/robotics_bench/summary.py) 统一计算成功率、失败按预算惩罚的控制步数以及仅成功回合均值；[`tools/compare_speedups.py`](tools/compare_speedups.py) 相对固定 baseline 分别计算单次推理加速比、稳态 chunk 周期加速比、估算任务加速比与实测成功条件任务加速比（详见[加速比协议](docs/protocols/speedup-metrics.md)）。
+
 <a id="quickstart"></a>
 
 ## 快速开始
@@ -96,18 +127,23 @@ python tools/compare_speedups.py --input examples/speedups/synthetic.json --mark
 
 #### A. 静态异步 + 量化（Cosmos＋LIBERO / RoboCasa）
 
-对比 `sync` 与 `paper_async`（`n′=2`）及渐进 DiT 量化（`--precision int8` / `int4`，`--quant-tier 0..10`；T0 全部 W8A8，T5 为 46 层 W4A4，T10 全部 280 层 W4A4）：
+对比 `sync` 与 `paper_async`（`n′=2`）及渐进 DiT 量化（`--precision int8` / `int4`，`--quant-tier 0..10`；T0 全部 W8A8，T5 为 46 层 W4A4，T10 全部 280 层 W4A4）。所有路径均通过显式命令行参数传入（可先运行 `tools/prepare_resources.py --case cosmos_libero` 获取本机路径）：
 
 ```bash
-source .local/cosmos-libero.env
 # 同步 BF16 基线（首次可先加 --dry-run 预检）
 bash benchmarks/static/cosmos_libero/run.sh \
+  --cosmos-source /path/to/cosmos-policy \
+  --checkpoint /path/to/Cosmos-Policy-LIBERO-Predict2-2B.pt \
+  --vae-checkpoint /path/to/tokenizer.pth \
   --suite libero_object --task-ids 0 --episodes 2 \
   --seed 195 --env-seed 0 --n-action-steps 16 --num-inference-steps 5 \
   --schedule sync --gpu 0 --output-dir runs/static/cosmos_libero/sync-bf16
 
 # 组合 paper_async (n'=2) + 渐进 T5 量化
 bash benchmarks/static/cosmos_libero/run.sh \
+  --cosmos-source /path/to/cosmos-policy \
+  --checkpoint /path/to/Cosmos-Policy-LIBERO-Predict2-2B.pt \
+  --vae-checkpoint /path/to/tokenizer.pth \
   --suite libero_object --task-ids 0 --episodes 2 \
   --seed 195 --env-seed 0 --n-action-steps 16 --num-inference-steps 5 \
   --precision int8 --quant-scope dit --quant-tier 5 --integer-tactic 1 \
@@ -115,22 +151,27 @@ bash benchmarks/static/cosmos_libero/run.sh \
   --output-dir runs/static/cosmos_libero/async-n2-t5
 ```
 
-三相机厨房任务（`H=32`）使用 `benchmarks/static/cosmos_robocasa/run.sh --task TurnOffMicrowave --layout-id 1 --style-id 1 --schedule paper_async --overlap-actions 2 --reference-run <sync-dir>`，复用同一套 `--precision` / `--quant-tier` 参数。
+三相机厨房任务（`H=32`）使用 `benchmarks/static/cosmos_robocasa/run.sh`，传入 `--robocasa-source`、`--controller-config`、`--task TurnOffMicrowave --layout-id 1 --style-id 1 --schedule paper_async --overlap-actions 2 --reference-run <sync-dir>`，复用同一套 `--precision` / `--quant-tier` 参数。
 
 #### B. 静态异步（π0.5＋LIBERO）
 
 对比同步基线与 `paper_async`（`n′=2`，默认 `n=5`）：
 
 ```bash
-source .local/pi05-libero.env
 # 同步基线
 bash benchmarks/static/pi05_libero/run.sh \
+  --sim-source /path/to/vlash-sim \
+  --checkpoint /path/to/pi05_libero_finetuned_v044 \
+  --tokenizer /path/to/paligemma-3b-pt-224 \
   --suite libero_object --episodes 10 --batch-size 1 --seed 42 \
   --n-action-steps 5 --num-inference-steps 10 \
   --schedule sync --gpu 0 --output-dir runs/static/pi05_libero/sync
 
 # 论文异步 (n'=2)
 bash benchmarks/static/pi05_libero/run.sh \
+  --sim-source /path/to/vlash-sim \
+  --checkpoint /path/to/pi05_libero_finetuned_v044 \
+  --tokenizer /path/to/paligemma-3b-pt-224 \
   --suite libero_object --episodes 10 --batch-size 1 --seed 42 \
   --n-action-steps 5 --num-inference-steps 10 \
   --schedule paper_async --overlap-actions 2 --gpu 0 \
@@ -142,27 +183,38 @@ bash benchmarks/static/pi05_libero/run.sh \
 仓内原生 JAX/Jax2D 零外部仿真依赖——单卡直接运行 `flow-steps × latency` 网格，并执行 §4.5 预测器（规划 → 校准 → 冻结预测）：
 
 ```bash
-source .local/kinetix.env
 # 单卡质量–延迟网格（fine：在原生物理网格上近似分数延迟）
 bash benchmarks/dynamic/kinetix/run.sh \
+  --policy-dir /path/to/rtc-policies \
   --levels catapult --flow-steps 1,3,5 --latencies-ms 0,25,50 \
-  --mapping fine --episodes 16 --start-seed 0 --gpu 0 \
+  --mapping fine --episodes 16 --seed 0 --gpu 0 \
   --output-dir runs/dynamic/kinetix/grid
 
 # §4.5 Predictive TISED：生成计划 -> 运行校准 -> 冻结预测
-python benchmarks/dynamic/kinetix/latency_study.py plan \
+python benchmarks/dynamic/kinetix/studies/latency_study.py plan \
   --quality-run runs/dynamic/kinetix/quality-0ms \
-  --policy-dir "$ROBOTICS_KINETIX_POLICY_DIR" \
+  --policy-dir /path/to/rtc-policies \
   --tasks catapult,trampoline,mjc_half_cheetah,mjc_walker \
   --episodes 512 --start-seed 0 --output-dir runs/dynamic/kinetix/study
-python benchmarks/dynamic/kinetix/latency_study.py run \
+python benchmarks/dynamic/kinetix/studies/latency_study.py run \
   --study-dir runs/dynamic/kinetix/study --phase calibration \
-  --python "$ROBOTICS_KINETIX_PYTHON" --gpus 0
-python benchmarks/dynamic/kinetix/analyze_latency_study.py freeze \
+  --python /path/to/kinetix-env/bin/python --gpus 0
+python benchmarks/dynamic/kinetix/studies/analyze_latency_study.py freeze \
   --study-dir runs/dynamic/kinetix/study
 ```
 
-完整多步实操、硬件计时及 DynamicVLA＋DOM 流式实验见 [实验实操](docs/hands-on.md) 与 [§4.5 预测器](docs/kinetix-latency-study.md)。
+#### D. 零权重跨设备推理加速测试（Ada / Orin / Thor）
+
+无需下载权重和仿真器，直接测量 `original` / `lossless` / `lossy` 三协议端到端延迟（`--precisions auto` 在 Ampere/Ada 自动测 `int8`/`int4`，在 Blackwell/Thor 自动测 `fp8`/`fp4`）：
+
+```bash
+python benchmarks/inference/bench_synthetic.py \
+  --model psi0 --protocols original lossless lossy --precisions auto \
+  --gpu 0 --warmup 3 --repeats 10 --profile \
+  --output-dir runs/hw-bench/psi0
+```
+
+DynamicVLA＋DOM 双进程流式运行与更多多步实操见 [DynamicVLA＋DOM 指南](benchmarks/dynamic/dynamicvla_dom/README.md)、[实验实操](docs/hands-on.md) 与 [§4.5 预测器](docs/kinetix-latency-study.md)。
 
 <a id="architecture"></a>
 
@@ -184,7 +236,7 @@ robotics-the-speedup-paradox/
 │   │   ├── statistics.py          # 回合统计与失败预算惩罚
 │   │   └── summary.py             # 离线实验日志汇总
 │   └── robotics_kernels/          # 独立 BF16、INT、FP8、FP4 算子及硬件后端
-├── tools/                         # 资源准备、加速比与轨迹分析
+├── tools/                         # 资源准备、加速比计算、实验汇总与 Blackwell 算子编译
 ├── examples/                      # 小型合成输入与使用示例
 ├── docs/                          # 环境、架构与实验协议
 └── .github/                       # CPU CI、Issue 和 PR 模板
@@ -266,7 +318,7 @@ KINETIX 和 DOM 使用各自入口提供的汇总。生成的实验数据、视�
 
 ## 贡献、许可与致谢
 
-欢迎通过 [Issues](https://github.com/thu-ee-acts-lab/robotics-the-speedup-paradox/issues) 反馈问题，或按[贡献指南](CONTRIBUTING.md)提交 PR。公共 CI 运行 CPU 行为与格式检查；GPU、模型资源与模拟器验收按具体 case 单独完成。
+欢迎通过 [Issues](https://github.com/thu-ee-acts-lab/robotics-the-speedup-paradox/issues) 反馈问题，或按[贡献指南](CONTRIBUTING.md)提交 PR。公共 CI 运行 `ruff` 与 `compileall` 静态检查；GPU、模型资源与模拟器验收按具体 case 单独完成。
 
 本项目自有代码采用 [MIT 许可证](LICENSE)。第三方源码保留各自许可，其中 DynamicVLA/DOM 派生代码受 S-Lab 非商业条款约束；权重与数据的许可分别适用。来源、版本和移植边界见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) 及各模块的 `PROVENANCE.json`。
 
