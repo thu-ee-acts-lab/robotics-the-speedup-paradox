@@ -6,7 +6,6 @@ import argparse
 from copy import deepcopy
 from datetime import datetime, timezone
 import json
-import math
 import os
 from pathlib import Path
 from statistics import median
@@ -123,40 +122,16 @@ def _build_configurations(
 
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
-    if (
-        args.gpu < 0
-        or args.steps < 1
-        or not 1 <= args.action_steps <= 16
-        or args.repeats < 3
-        or not math.isfinite(args.action_time_ms)
-        or args.action_time_ms <= 0
-    ):
-        raise ValueError("Invalid GPU, inference/action settings, or repeats")
-    if (
-        not args.initial_states
-        or len(set(args.initial_states)) != len(args.initial_states)
-        or min(args.initial_states) < 0
-    ):
-        raise ValueError("initial_states must be unique nonnegative IDs")
-    if args.tiers is not None and len(set(args.tiers)) != len(args.tiers):
-        raise ValueError("Duplicate tiers")
-
-    cosmos_source = args.cosmos_source.expanduser().resolve()
-    vae_checkpoint = args.vae_checkpoint.expanduser().resolve()
-    libero_config_dir = args.libero_config_dir.expanduser().resolve()
-    for path in (cosmos_source, vae_checkpoint, libero_config_dir):
-        if not path.exists():
-            raise FileNotFoundError(path)
     checkpoint, dataset_stats, text_embeddings = resolve_cosmos_assets(
         args.checkpoint, args.dataset_stats, args.text_embeddings
     )
     assets = {
-        "cosmos_source": cosmos_source,
+        "cosmos_source": args.cosmos_source.expanduser().resolve(),
         "checkpoint": checkpoint,
         "dataset_stats": dataset_stats,
         "text_embeddings": text_embeddings,
-        "vae_checkpoint": vae_checkpoint,
-        "libero_config_dir": libero_config_dir,
+        "vae_checkpoint": args.vae_checkpoint.expanduser().resolve(),
+        "libero_config_dir": args.libero_config_dir.expanduser().resolve(),
     }
 
     os.environ.update(

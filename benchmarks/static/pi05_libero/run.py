@@ -7,7 +7,6 @@ from contextlib import nullcontext
 from datetime import datetime, timezone
 import importlib
 import json
-import math
 import os
 from pathlib import Path
 import sys
@@ -69,19 +68,6 @@ def build_plan(args: argparse.Namespace) -> dict:
         raise ValueError(f"Output directory already exists: {output}")
     if not args.dry_run and args.gpu is None:
         raise ValueError("Actual execution requires --gpu")
-    if any(
-        getattr(args, k) < 1
-        for k in ("episodes", "batch_size", "n_action_steps", "num_inference_steps")
-    ):
-        raise ValueError(
-            "episodes, batch_size, n_action_steps, and num_inference_steps must be >= 1"
-        )
-    if args.batch_size > args.episodes:
-        raise ValueError("batch_size must not exceed episodes")
-    if args.overlap_actions < 0 or args.seed < 0 or args.env_seed < 0:
-        raise ValueError("overlap_actions, seed, and env_seed must be >= 0")
-    if not math.isfinite(args.video_fps) or args.video_fps <= 0:
-        raise ValueError("video_fps must be finite and positive")
 
     optimization = configuration(args)
     if (
@@ -89,14 +75,10 @@ def build_plan(args: argparse.Namespace) -> dict:
     ) and args.compile_model:
         raise ValueError("Owned optimizations require --no-compile-model")
 
-    resources = {}
-    for name in ("sim_source", "checkpoint", "tokenizer", "libero_config_dir"):
-        path = getattr(args, name).expanduser().resolve()
-        if not path.exists():
-            raise FileNotFoundError(
-                f"Missing required path --{name.replace('_', '-')}: {path}"
-            )
-        resources[name] = str(path)
+    resources = {
+        name: str(getattr(args, name).expanduser().resolve())
+        for name in ("sim_source", "checkpoint", "tokenizer", "libero_config_dir")
+    }
 
     schedule = args.schedule or ("paper_async" if args.overlap_actions > 0 else "sync")
     options = {

@@ -5,7 +5,6 @@ from __future__ import annotations
 import argparse
 from datetime import datetime, timezone
 import json
-import math
 import os
 from pathlib import Path
 import sys
@@ -78,54 +77,25 @@ def build_plan(args: argparse.Namespace) -> dict:
         raise ValueError(f"Output directory already exists: {output}")
     if not args.dry_run and args.gpu is None:
         raise ValueError("Actual execution requires --gpu")
-    if args.episodes < 1 or args.num_inference_steps < 1:
-        raise ValueError("episodes and num_inference_steps must be >= 1")
-    if not 1 <= args.n_action_steps <= 32:
-        raise ValueError("n_action_steps must be in 1..32")
-    if any(
-        getattr(args, k) < 0
-        for k in ("layout_id", "style_id", "seed", "env_seed", "overlap_actions")
-    ):
-        raise ValueError("layout_id, style_id, seeds, and overlap_actions must be >= 0")
-    if not math.isfinite(args.video_fps) or args.video_fps <= 0:
-        raise ValueError("video_fps must be finite and positive")
 
     max_steps = (
         args.max_steps if args.max_steps is not None else TASK_MAX_STEPS[args.task]
     )
-    if max_steps < 1:
-        raise ValueError("max_steps must be >= 1")
-
-    cosmos_source = args.cosmos_source.expanduser().resolve()
-    robocasa_source = args.robocasa_source.expanduser().resolve()
-    vae_checkpoint = args.vae_checkpoint.expanduser().resolve()
-    controller_config = args.controller_config.expanduser().resolve()
-    for flag, path in (
-        ("--cosmos-source", cosmos_source),
-        ("--robocasa-source", robocasa_source),
-        ("--vae-checkpoint", vae_checkpoint),
-        ("--controller-config", controller_config),
-    ):
-        if not path.exists():
-            raise FileNotFoundError(f"Missing required path {flag}: {path}")
     checkpoint, dataset_stats, text_embeddings = resolve_cosmos_assets(
         args.checkpoint, args.dataset_stats, args.text_embeddings
     )
     resources = {
-        "cosmos_source": str(cosmos_source),
-        "robocasa_source": str(robocasa_source),
+        "cosmos_source": str(args.cosmos_source.expanduser().resolve()),
+        "robocasa_source": str(args.robocasa_source.expanduser().resolve()),
         "checkpoint": str(checkpoint),
         "dataset_stats": str(dataset_stats),
         "text_embeddings": str(text_embeddings),
-        "vae_checkpoint": str(vae_checkpoint),
-        "controller_config": str(controller_config),
+        "vae_checkpoint": str(args.vae_checkpoint.expanduser().resolve()),
+        "controller_config": str(args.controller_config.expanduser().resolve()),
     }
-
     reference = (
         args.reference_run.expanduser().resolve() if args.reference_run else None
     )
-    if reference is not None and not (reference / "case-manifest.json").is_file():
-        raise FileNotFoundError(f"Missing reference manifest: {reference}")
 
     schedule = args.schedule or ("paper_async" if args.overlap_actions > 0 else "sync")
     options = {

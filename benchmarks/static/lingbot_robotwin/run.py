@@ -5,7 +5,6 @@ from __future__ import annotations
 import argparse
 from datetime import datetime, timezone
 import json
-import math
 import os
 from pathlib import Path
 import re
@@ -89,41 +88,19 @@ def build_plan(args: argparse.Namespace) -> dict:
         raise ValueError(f"Output directory already exists: {output}")
     if not args.dry_run and args.gpu is None:
         raise ValueError("Actual execution requires --gpu")
-    if not args.task.isidentifier():
-        raise ValueError("task must be a Python identifier")
-    if any(
-        getattr(args, k) < 1
-        for k in ("episodes", "max_initialization_attempts", "startup_timeout")
-    ):
-        raise ValueError(
-            "episodes, max_initialization_attempts, and startup_timeout must be >= 1"
-        )
-    if args.seed < 0 or args.env_seed < 0:
-        raise ValueError("seed and env_seed must be >= 0")
-    if not math.isfinite(args.video_fps) or args.video_fps <= 0:
-        raise ValueError("video_fps must be finite and positive")
 
     schedule = args.schedule or ("paper_async" if args.overlap_actions > 0 else "sync")
     paper = protocol.paper_async_contract(schedule, args.overlap_actions)
 
-    paths = {}
-    for name in ("lingbot_source", "robotwin_source", "checkpoint"):
-        path = getattr(args, name).expanduser().resolve()
-        if not path.exists():
-            raise FileNotFoundError(
-                f"Missing required path --{name.replace('_', '-')}: {path}"
-            )
-        paths[name] = path
+    paths = {
+        name: getattr(args, name).expanduser().resolve()
+        for name in ("lingbot_source", "robotwin_source", "checkpoint")
+    }
     # Keep venv python path without dereferencing symlinks to base interpreter.
-    model_python = args.model_python.expanduser().absolute()
-    if not model_python.is_file() or not os.access(model_python, os.X_OK):
-        raise ValueError(f"model_python is not executable: {model_python}")
-    paths["model_python"] = model_python
+    paths["model_python"] = args.model_python.expanduser().absolute()
 
     native_limit = _native_step_limit(paths["robotwin_source"], args.task)
     max_steps = native_limit if args.max_steps is None else args.max_steps
-    if not 0 < max_steps <= native_limit:
-        raise ValueError(f"max_steps must be in 1..{native_limit}")
 
     options = {
         "task": args.task,

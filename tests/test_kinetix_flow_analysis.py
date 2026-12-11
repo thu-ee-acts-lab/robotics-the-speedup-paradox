@@ -9,7 +9,7 @@ import pytest
 def module():
     path = (
         Path(__file__).resolve().parents[1]
-        / "benchmarks/dynamic/kinetix/analyze_flow_quality.py"
+        / "benchmarks/dynamic/kinetix/studies/analyze_flow_quality.py"
     )
     spec = importlib.util.spec_from_file_location("flow_analysis_test", path)
     result = importlib.util.module_from_spec(spec)

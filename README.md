@@ -93,8 +93,8 @@ Each case binds its own Python/simulator environment and local resource paths vi
 | **Cosmos + RoboCasa** (static async + quant, 3-cam `H=32`) | Upstream Cosmos container + RoboCasa fork (`robosuite 1.5.1`) | `python tools/prepare_resources.py --case cosmos_robocasa` + kitchen assets; pass resource paths via CLI flags | `benchmarks/static/cosmos_robocasa/run.sh` |
 | **π0.5 + LIBERO** (static async) | LeRobot / VLASH evaluator env + LIBERO assets | `python tools/prepare_resources.py --case pi05_libero`; pass resource paths via CLI flags | `benchmarks/static/pi05_libero/run.sh` |
 | **LingBot-VA + RoboTwin** (static async + KV/VAE history) | Separate LingBot model worker env + RoboTwin dual-arm simulator env | Local checkpoint & RoboTwin assets; pass resource paths via CLI flags | `benchmarks/static/lingbot_robotwin/run.sh` |
-| **KINETIX** (dynamic quality–latency & §4.5 predictor) | **Zero external simulator deps** (owned JAX/Flax, KINETIX & Jax2D in `src/robotics_bench/kinetix/`); install JAX GPU stack | RTC checkpoint; `benchmarks/dynamic/kinetix/paths.env.example` → `.local/kinetix.env` | `benchmarks/dynamic/kinetix/run.sh` |
-| **DynamicVLA + DOM** (dynamic native streaming) | Separate DynamicVLA model env + Isaac Sim / Isaac Lab (`python.sh`) | Checkpoint + DOM USD scenes/objects; `benchmarks/dynamic/dynamicvla_dom/paths.env.example` → `.local/dynamicvla-dom.env` | `benchmarks/dynamic/dynamicvla_dom/run.sh` |
+| **KINETIX** (dynamic quality–latency & §4.5 predictor) | **Zero external simulator deps** (owned JAX/Flax, KINETIX & Jax2D in `src/robotics_bench/kinetix/`); install JAX GPU stack | RTC checkpoint; pass `--policy-dir` via CLI | `benchmarks/dynamic/kinetix/run.sh` |
+| **DynamicVLA + DOM** (dynamic native streaming) | Separate DynamicVLA model env + Isaac Sim / Isaac Lab (`python.sh`) | Checkpoint + DOM USD scenes/objects; pass resource paths via CLI | `benchmarks/dynamic/dynamicvla_dom/run.sh` |
 
 #### A. Static async + quantization (Cosmos + LIBERO / RoboCasa)
 
@@ -152,15 +152,15 @@ bash benchmarks/dynamic/kinetix/run.sh \
   --output-dir runs/dynamic/kinetix/grid
 
 # §4.5 Predictive TISED: plan -> run calibration/verification -> freeze predictions
-python benchmarks/dynamic/kinetix/latency_study.py plan \
+python benchmarks/dynamic/kinetix/studies/latency_study.py plan \
   --quality-run runs/dynamic/kinetix/quality-0ms \
   --policy-dir "$ROBOTICS_KINETIX_POLICY_DIR" \
   --tasks catapult,trampoline,mjc_half_cheetah,mjc_walker \
   --episodes 512 --start-seed 0 --output-dir runs/dynamic/kinetix/study
-python benchmarks/dynamic/kinetix/latency_study.py run \
+python benchmarks/dynamic/kinetix/studies/latency_study.py run \
   --study-dir runs/dynamic/kinetix/study --phase calibration \
   --python "$ROBOTICS_KINETIX_PYTHON" --gpus 0
-python benchmarks/dynamic/kinetix/analyze_latency_study.py freeze \
+python benchmarks/dynamic/kinetix/studies/analyze_latency_study.py freeze \
   --study-dir runs/dynamic/kinetix/study
 ```
 

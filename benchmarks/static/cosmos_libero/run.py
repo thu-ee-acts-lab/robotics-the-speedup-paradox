@@ -5,10 +5,8 @@ from __future__ import annotations
 import argparse
 from datetime import datetime, timezone
 import json
-import math
 import os
 from pathlib import Path
-import re
 import sys
 import time
 import traceback
@@ -78,12 +76,7 @@ def build_parser() -> argparse.ArgumentParser:
 def _parse_task_ids(value: str) -> list[int] | None:
     if value == "all":
         return None
-    if not re.fullmatch(r"[0-9]+(?:\s*,\s*[0-9]+)*", value):
-        raise ValueError("task_ids must be comma-separated IDs or all")
-    ids = [int(item) for item in value.split(",")]
-    if len(set(ids)) != len(ids) or any(task >= 10 for task in ids):
-        raise ValueError("task_ids must be unique IDs in 0..9")
-    return ids
+    return [int(item) for item in value.split(",")]
 
 
 def allocate_episodes(
@@ -92,10 +85,6 @@ def allocate_episodes(
     """Distribute the episode budget across selected tasks without repeating states."""
     available = {task["id"]: task for task in tasks}
     ids = list(available) if selected_ids is None else list(selected_ids)
-    if not ids or len(set(ids)) != len(ids) or any(k not in available for k in ids):
-        raise ValueError("Task selection contains missing or duplicate task IDs")
-    if count < 1:
-        raise ValueError("episodes must be >= 1")
     capacities = {k: available[k]["initial_states"] for k in ids}
     if count > sum(capacities.values()):
         raise ValueError("Requested episodes exceed available selected initial states")
@@ -124,42 +113,21 @@ def build_plan(args: argparse.Namespace) -> dict:
         raise ValueError(f"Output directory already exists: {output}")
     if not args.dry_run and args.gpu is None:
         raise ValueError("Actual execution requires --gpu")
-    if args.episodes < 1 or args.num_inference_steps < 1:
-        raise ValueError("episodes and num_inference_steps must be >= 1")
-    if not 1 <= args.n_action_steps <= 16:
-        raise ValueError("n_action_steps must be in 1..16")
-    if args.overlap_actions < 0 or args.seed < 0 or args.env_seed < 0:
-        raise ValueError("overlap_actions, seed, and env_seed must be >= 0")
-    if not math.isfinite(args.video_fps) or args.video_fps <= 0:
-        raise ValueError("video_fps must be finite and positive")
 
     max_steps = (
         args.max_steps if args.max_steps is not None else SUITE_STEP_LIMITS[args.suite]
     )
-    if max_steps < 1:
-        raise ValueError("max_steps must be >= 1")
-
     schedule = args.schedule or ("paper_async" if args.overlap_actions > 0 else "sync")
-    cosmos_source = args.cosmos_source.expanduser().resolve()
-    vae_checkpoint = args.vae_checkpoint.expanduser().resolve()
-    libero_config_dir = args.libero_config_dir.expanduser().resolve()
-    for flag, path in (
-        ("--cosmos-source", cosmos_source),
-        ("--vae-checkpoint", vae_checkpoint),
-        ("--libero-config-dir", libero_config_dir),
-    ):
-        if not path.exists():
-            raise FileNotFoundError(f"Missing required path {flag}: {path}")
     checkpoint, dataset_stats, text_embeddings = resolve_cosmos_assets(
         args.checkpoint, args.dataset_stats, args.text_embeddings
     )
     resources = {
-        "cosmos_source": str(cosmos_source),
+        "cosmos_source": str(args.cosmos_source.expanduser().resolve()),
         "checkpoint": str(checkpoint),
         "dataset_stats": str(dataset_stats),
         "text_embeddings": str(text_embeddings),
-        "vae_checkpoint": str(vae_checkpoint),
-        "libero_config_dir": str(libero_config_dir),
+        "vae_checkpoint": str(args.vae_checkpoint.expanduser().resolve()),
+        "libero_config_dir": str(args.libero_config_dir.expanduser().resolve()),
     }
 
     options = {

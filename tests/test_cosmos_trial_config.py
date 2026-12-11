@@ -113,7 +113,7 @@ def test_cosmos_libero_rejects_existing_output_and_missing_paths(tmp_path):
         mod.build_plan(mod.build_parser().parse_args(argv))
 
     (tmp_path / "out").rmdir()
-    (tmp_path / "vae.pt").unlink()
+    (tmp_path / "model.pt").unlink()
     with pytest.raises(FileNotFoundError):
         mod.build_plan(mod.build_parser().parse_args(argv))
 
