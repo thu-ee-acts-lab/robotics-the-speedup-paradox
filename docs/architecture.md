@@ -64,7 +64,7 @@ KINETIX 每次读取 symbolic 观测并预测 8 条动作，执行前 4 条后�
 
 | 文件或目录 | 职责 |
 | --- | --- |
-| [资源工具](../tools/prepare_resources.py) | 下载计划、本地复用、版本和文件检查、生成env配置 |
+| [资源工具](../tools/prepare_resources.py) | 下载计划、本地复用、版本和文件检查、输出 CLI 参数 |
 | [π0.5入口](../benchmarks/static/pi05_libero/run.py) | 参数解析、纯命令行运行计划与外部evaluator调用 |
 | [π0.5环境适配](../src/robotics_bench/static/simulators/libero_lerobot.py) | 指定初态、reset顺序和终止后的行为 |
 | [Cosmos LIBERO入口](../benchmarks/static/cosmos_libero/run.py) | 单环境运行生命周期、任务分配、纯命令行预检及报告 |
@@ -78,8 +78,8 @@ KINETIX 每次读取 symbolic 观测并预测 8 条动作，执行前 4 条后�
 | [RoboCasa adapter](../src/robotics_bench/static/simulators/robocasa.py) | 场景初始化、动态语言、三相机、控制器动作映射 |
 | [静态runner](../src/robotics_bench/static/runner.py) | 历史快照、请求触发、执行动作前缀、计数与终止 |
 | [公共工具 / 视频记录](../src/robotics_bench/case_run.py) | 跨 case 复用的 JSON/日志/EGL 工具与静态 episode 录像记录器 |
-| [统计核心](../tools/episode_statistics.py) / [汇总入口](../tools/summarize_experiment.py) | 失败预算、仅成功统计、任务加权、结果输出 |
-| [加速比工具](../tools/compare_speedups.py) / [轨迹工具](../tools/embodied/README.md) | 声明时间域下的baseline比较、轨迹及导数指标 |
+| [统计核心](../src/robotics_bench/statistics.py) / [汇总入口](../tools/summarize_experiment.py) | 失败预算、仅成功统计、任务加权、结果输出 |
+| [加速比工具](../tools/compare_speedups.py) | 声明时间域下的 baseline 比较与稳态周期估算 |
 
 阅读代码时，先看 case 的 README 和配置，再看入口、模型引擎和模拟器，最后看 runner 与统计。模型执行层与优化层保持单向依赖（优化层注入模型），推理引擎与仿真器通过最小观测/动作接口解耦。
 
