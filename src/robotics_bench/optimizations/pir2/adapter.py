@@ -31,19 +31,34 @@ from ..helpers import (
 )
 from ..patching import Patches
 
-
-def _with_leading_shape(packed, shape: tuple[int, ...]):
-    return packed.with_leading_shape(shape)
+try:
+    from robotics_kernels.ampere_ada.integer import (
+        prepare_activation as _prepare_int_activation,
+    )
+    from robotics_kernels.ampere_ada.prequant import (
+        prepare_norm_modulation as _prepare_int_norm_modulation,
+    )
+    from robotics_kernels.blackwell.prequant import (
+        prepare_fp_activation as _prepare_fp_activation,
+        prepare_norm_modulation as _prepare_fp_norm_modulation,
+    )
+    from robotics_kernels.common import (
+        attention as _attn_kernels_mod,
+        fused as _fused_kernels_mod,
+    )
+except ImportError:  # triton is optional on CPU-only environments
+    _attn_kernels_mod = None
+    _fused_kernels_mod = None
+    _prepare_fp_activation = None
+    _prepare_fp_norm_modulation = None
+    _prepare_int_activation = None
+    _prepare_int_norm_modulation = None
 
 
 def _prepare_raw_activation(x: torch.Tensor, quant_spec):
     if isinstance(quant_spec, str):
-        from robotics_kernels.blackwell.prequant import prepare_fp_activation
-
-        return prepare_fp_activation(x, quant_spec)
-    from robotics_kernels.ampere_ada.integer import prepare_activation
-
-    return prepare_activation(x, quant_spec)
+        return _prepare_fp_activation(x, quant_spec)
+    return _prepare_int_activation(x, quant_spec)
 
 
 def _apply_rope_ref(q, k, cos, sin):
@@ -53,233 +68,282 @@ def _apply_rope_ref(q, k, cos, sin):
     return (q * cos) + (q_rot * sin), (k * cos) + (k_rot * sin)
 
 
-@contextmanager
-def optimize_pir2(model, config: OptimizationConfig):
-    """Apply opt-in lossless BF16 and/or quantized optimizations to a PiR2Model."""
-    config.validate_for_model("pir2")
-    if set(config.enabled) - set(MODEL_SWITCHES["pir2"]):
-        raise ValueError("Unsupported piR2 optimization switch")
-    if model.training:
-        raise ValueError("piR2 optimizations are inference-only")
+class _PiR2Runtime:
+    """Stateful execution runtime holding packed views, caches, and graphs for piR2."""
 
-    enabled = config.enabled
-    use_proj = "projection_fusion" in enabled
-    use_cache = "condition_cache" in enabled
-    use_rope = "rope" in enabled
-    use_mod = "modulation" in enabled
-    use_graph = "cuda_graph" in enabled
-    use_rmsnorm_q = "rmsnorm_quant" in enabled
-    use_mod_q = "modulation_quant" in enabled
-    use_act_q = "activation_quant_fusion" in enabled
-    pack_reuse = "integer_pack_reuse" in enabled
-    biasless = "integer_biasless" in enabled
+    def __init__(self, model, config: OptimizationConfig):
+        self.model = model
+        self.config = config
+        enabled = config.enabled
+        self.use_proj = "projection_fusion" in enabled
+        self.use_cache = "condition_cache" in enabled
+        self.use_rope = "rope" in enabled
+        self.use_mod = "modulation" in enabled
+        self.use_graph = "cuda_graph" in enabled
+        self.use_rmsnorm_q = "rmsnorm_quant" in enabled
+        self.use_mod_q = "modulation_quant" in enabled
+        self.use_act_q = "activation_quant_fusion" in enabled
+        self.pack_reuse = "integer_pack_reuse" in enabled
+        self.biasless = "integer_biasless" in enabled
 
-    quant_spec = resolve_quant_spec(config.precision)
-    scopes = set(config.scopes) if quant_spec is not None else set()
-    quant_vision = "vision" in scopes and quant_spec is not None
-    quant_text = "text" in scopes and quant_spec is not None
-    quant_dit = "dit" in scopes and quant_spec is not None
-    pq = _prequant_module(config.precision) if quant_spec is not None else None
-
-    patches = Patches()
-    is_cuda_bf16 = next(model.parameters()).is_cuda and (
-        next(model.parameters()).dtype == torch.bfloat16
-    )
-
-    fused_kernels = None
-    attn_kernels = None
-    if is_cuda_bf16 and (use_proj or use_rope or use_mod):
-        from robotics_kernels.common import (
-            attention as attn_kernels,
-            fused as fused_kernels,
+        self.quant_spec = resolve_quant_spec(config.precision)
+        scopes = set(config.scopes) if self.quant_spec is not None else set()
+        self.quant_vision = "vision" in scopes and self.quant_spec is not None
+        self.quant_text = "text" in scopes and self.quant_spec is not None
+        self.quant_dit = "dit" in scopes and self.quant_spec is not None
+        self.pq = (
+            _prequant_module(config.precision) if self.quant_spec is not None else None
+        )
+        self.is_cuda_bf16 = next(model.parameters()).is_cuda and (
+            next(model.parameters()).dtype == torch.bfloat16
         )
 
-    q_kw = (
-        dict(
-            precision=config.precision,
-            tactic=config.tactic,
-            pack_reuse=pack_reuse,
-            biasless=biasless,
+        use_triton = self.is_cuda_bf16 and (
+            self.use_proj or self.use_rope or self.use_mod
         )
-        if quant_spec is not None
-        else None
-    )
+        self.fused_kernels = _fused_kernels_mod if use_triton else None
+        self.attn_kernels = _attn_kernels_mod if use_triton else None
+        self.q_kw = (
+            dict(
+                precision=config.precision,
+                tactic=config.tactic,
+                pack_reuse=self.pack_reuse,
+                biasless=self.biasless,
+            )
+            if self.quant_spec is not None
+            else None
+        )
 
-    def _maybe_q(mod: nn.Linear, do_q: bool, role: str, name: str):
-        if do_q and q_kw is not None:
-            return _quantize_linear(mod, role=role, target_name=name, **q_kw)
+        self._build_linears()
+
+        self.meta_cache: OrderedDict = OrderedDict()
+        self.derived_cache: dict = {"sig": None, "value": None}
+        self.emb_slices: dict[int, dict] = {}
+        self.stream_tables: dict = {}
+        self.vision_graphs: OrderedDict = OrderedDict()
+        self.lang_graphs: OrderedDict = OrderedDict()
+        self.derived_graphs = StageGraphCache(warmup=3)
+        self.dit_graphs: OrderedDict = OrderedDict()
+
+        self.report = {
+            "model": "pir2",
+            "precision": config.precision,
+            "scopes": list(scopes),
+            "switches": list(config.switches),
+            "tactic": config.tactic if config.precision in ("int8", "int4") else None,
+            "triton_active": self.fused_kernels is not None,
+            "quantized_counts": {
+                "vision": (
+                    len(self.vis_linears) * 4 + (1 + len(self.ds_merger_linears)) * 2
+                )
+                if self.quant_vision
+                else 0,
+                "text": len(self.text_linears) * 4 if self.quant_text else 0,
+                "dit": (len(self.vlsa_linears) * 4 + len(self.dit_linears) * 5 + 1)
+                if self.quant_dit
+                else 0,
+            },
+            "derived_hits": 0,
+            "derived_misses": 0,
+            "graph_captures": 0,
+            "graph_replays": 0,
+        }
+
+    def _maybe_q(self, mod: nn.Linear, do_q: bool, role: str, name: str):
+        if do_q and self.q_kw is not None:
+            return _quantize_linear(mod, role=role, target_name=name, **self.q_kw)
         return mod
 
-    # 1. Build packed / quantized linear views without mutating original weights
-    vis_linears = []
-    for i, blk in enumerate(model.visual.blocks):
-        vis_linears.append(
+    def _build_linears(self) -> None:
+        model = self.model
+        self.vis_linears = [
             (
-                _maybe_q(blk.attn.qkv, quant_vision, "attn_qkv", f"vis.{i}.qkv"),
-                _maybe_q(blk.attn.proj, quant_vision, "attn_o", f"vis.{i}.proj"),
-                _maybe_q(
-                    blk.mlp.linear_fc1, quant_vision, "mlp_gate_up", f"vis.{i}.fc1"
+                self._maybe_q(
+                    blk.attn.qkv, self.quant_vision, "attn_qkv", f"vis.{i}.qkv"
                 ),
-                _maybe_q(blk.mlp.linear_fc2, quant_vision, "mlp_down", f"vis.{i}.fc2"),
+                self._maybe_q(
+                    blk.attn.proj, self.quant_vision, "attn_o", f"vis.{i}.proj"
+                ),
+                self._maybe_q(
+                    blk.mlp.linear_fc1, self.quant_vision, "mlp_gate_up", f"vis.{i}.fc1"
+                ),
+                self._maybe_q(
+                    blk.mlp.linear_fc2, self.quant_vision, "mlp_down", f"vis.{i}.fc2"
+                ),
             )
-        )
-
-    vis_merger_linears = (
-        _maybe_q(
-            model.visual.merger.linear_fc1,
-            quant_vision,
-            "mlp_gate_up",
-            "vis.merger.fc1",
-        ),
-        _maybe_q(
-            model.visual.merger.linear_fc2, quant_vision, "mlp_down", "vis.merger.fc2"
-        ),
-    )
-    ds_merger_linears = [
-        (
-            _maybe_q(
-                m.linear_fc1, quant_vision, "mlp_gate_up", f"vis.ds_merger.{k}.fc1"
-            ),
-            _maybe_q(m.linear_fc2, quant_vision, "mlp_down", f"vis.ds_merger.{k}.fc2"),
-        )
-        for k, m in enumerate(model.visual.deepstack_merger_list)
-    ]
-
-    text_linears = []
-    for j, layer in enumerate(model.language_model.layers):
-        attn = layer.self_attn
-        mlp = layer.mlp
-        if use_proj:
-            qkv_mod = _maybe_q(
-                _pack_linear_module((attn.q_proj, attn.k_proj, attn.v_proj)),
-                quant_text,
-                "attn_qkv",
-                f"lang.{j}.qkv",
-            )
-            gu_mod = _maybe_q(
-                _pack_linear_module((mlp.gate_proj, mlp.up_proj)),
-                quant_text,
+            for i, blk in enumerate(model.visual.blocks)
+        ]
+        self.vis_merger_linears = (
+            self._maybe_q(
+                model.visual.merger.linear_fc1,
+                self.quant_vision,
                 "mlp_gate_up",
-                f"lang.{j}.gate_up",
+                "vis.merger.fc1",
+            ),
+            self._maybe_q(
+                model.visual.merger.linear_fc2,
+                self.quant_vision,
+                "mlp_down",
+                "vis.merger.fc2",
+            ),
+        )
+        self.ds_merger_linears = [
+            (
+                self._maybe_q(
+                    m.linear_fc1,
+                    self.quant_vision,
+                    "mlp_gate_up",
+                    f"vis.ds_merger.{k}.fc1",
+                ),
+                self._maybe_q(
+                    m.linear_fc2,
+                    self.quant_vision,
+                    "mlp_down",
+                    f"vis.ds_merger.{k}.fc2",
+                ),
             )
-        else:
+            for k, m in enumerate(model.visual.deepstack_merger_list)
+        ]
+
+        self.text_linears = []
+        for j, layer in enumerate(model.language_model.layers):
+            attn, mlp = layer.self_attn, layer.mlp
+            if self.use_proj:
+                qkv_mod = self._maybe_q(
+                    _pack_linear_module((attn.q_proj, attn.k_proj, attn.v_proj)),
+                    self.quant_text,
+                    "attn_qkv",
+                    f"lang.{j}.qkv",
+                )
+                gu_mod = self._maybe_q(
+                    _pack_linear_module((mlp.gate_proj, mlp.up_proj)),
+                    self.quant_text,
+                    "mlp_gate_up",
+                    f"lang.{j}.gate_up",
+                )
+            else:
+                qkv_mod = (
+                    self._maybe_q(
+                        attn.q_proj, self.quant_text, "attn_qkv", f"lang.{j}.q"
+                    ),
+                    self._maybe_q(
+                        attn.k_proj, self.quant_text, "attn_qkv", f"lang.{j}.k"
+                    ),
+                    self._maybe_q(
+                        attn.v_proj, self.quant_text, "attn_qkv", f"lang.{j}.v"
+                    ),
+                )
+                gu_mod = (
+                    self._maybe_q(
+                        mlp.gate_proj, self.quant_text, "mlp_gate_up", f"lang.{j}.gate"
+                    ),
+                    self._maybe_q(
+                        mlp.up_proj, self.quant_text, "mlp_gate_up", f"lang.{j}.up"
+                    ),
+                )
+            o_mod = self._maybe_q(attn.o_proj, self.quant_text, "attn_o", f"lang.{j}.o")
+            down_mod = self._maybe_q(
+                mlp.down_proj, self.quant_text, "mlp_down", f"lang.{j}.down"
+            )
+            self.text_linears.append((qkv_mod, o_mod, gu_mod, down_mod))
+
+        self.vlsa_linears = []
+        for i, blk in enumerate(model.vl_self_attention):
             qkv_mod = (
-                _maybe_q(attn.q_proj, quant_text, "attn_qkv", f"lang.{j}.q"),
-                _maybe_q(attn.k_proj, quant_text, "attn_qkv", f"lang.{j}.k"),
-                _maybe_q(attn.v_proj, quant_text, "attn_qkv", f"lang.{j}.v"),
-            )
-            gu_mod = (
-                _maybe_q(mlp.gate_proj, quant_text, "mlp_gate_up", f"lang.{j}.gate"),
-                _maybe_q(mlp.up_proj, quant_text, "mlp_gate_up", f"lang.{j}.up"),
-            )
-        o_mod = _maybe_q(attn.o_proj, quant_text, "attn_o", f"lang.{j}.o")
-        down_mod = _maybe_q(mlp.down_proj, quant_text, "mlp_down", f"lang.{j}.down")
-        text_linears.append((qkv_mod, o_mod, gu_mod, down_mod))
-
-    vlsa_linears = []
-    for i, blk in enumerate(model.vl_self_attention):
-        qkv_mod = (
-            _maybe_q(
-                _pack_linear_module((blk.to_q, blk.to_k, blk.to_v)),
-                quant_dit,
-                "dit_qkv",
-                f"vlsa.{i}.qkv",
-            )
-            if use_proj
-            else (
-                _maybe_q(blk.to_q, quant_dit, "dit_qkv", f"vlsa.{i}.q"),
-                _maybe_q(blk.to_k, quant_dit, "dit_qkv", f"vlsa.{i}.k"),
-                _maybe_q(blk.to_v, quant_dit, "dit_qkv", f"vlsa.{i}.v"),
-            )
-        )
-        vlsa_linears.append(
-            (
-                qkv_mod,
-                _maybe_q(blk.to_out, quant_dit, "dit_o", f"vlsa.{i}.out"),
-                _maybe_q(blk.ff_in, quant_dit, "dit_fc1", f"vlsa.{i}.ff_in"),
-                _maybe_q(blk.ff_out, quant_dit, "dit_fc2", f"vlsa.{i}.ff_out"),
-            )
-        )
-
-    dit_linears = []
-    for idx, blk in enumerate(model.dit.transformer_blocks):
-        if blk.is_cross:
-            q_mod = _maybe_q(blk.to_q, quant_dit, "dit_qkv", f"dit.{idx}.q")
-            kv_mod = (
-                _maybe_q(
-                    _pack_linear_module((blk.to_k, blk.to_v)),
-                    quant_dit,
-                    "dit_qkv",
-                    f"dit.{idx}.kv",
-                )
-                if use_proj
-                else (
-                    _maybe_q(blk.to_k, quant_dit, "dit_qkv", f"dit.{idx}.k"),
-                    _maybe_q(blk.to_v, quant_dit, "dit_qkv", f"dit.{idx}.v"),
-                )
-            )
-            qkv_pair = (q_mod, kv_mod)
-        else:
-            qkv_pair = (
-                _maybe_q(
+                self._maybe_q(
                     _pack_linear_module((blk.to_q, blk.to_k, blk.to_v)),
-                    quant_dit,
+                    self.quant_dit,
                     "dit_qkv",
-                    f"dit.{idx}.qkv",
+                    f"vlsa.{i}.qkv",
                 )
-                if use_proj
+                if self.use_proj
                 else (
-                    _maybe_q(blk.to_q, quant_dit, "dit_qkv", f"dit.{idx}.q"),
-                    _maybe_q(blk.to_k, quant_dit, "dit_qkv", f"dit.{idx}.k"),
-                    _maybe_q(blk.to_v, quant_dit, "dit_qkv", f"dit.{idx}.v"),
+                    self._maybe_q(blk.to_q, self.quant_dit, "dit_qkv", f"vlsa.{i}.q"),
+                    self._maybe_q(blk.to_k, self.quant_dit, "dit_qkv", f"vlsa.{i}.k"),
+                    self._maybe_q(blk.to_v, self.quant_dit, "dit_qkv", f"vlsa.{i}.v"),
                 )
             )
-        dit_linears.append(
-            (
-                qkv_pair,
-                _maybe_q(blk.to_out, quant_dit, "dit_o", f"dit.{idx}.out"),
-                _maybe_q(blk.ff_in, quant_dit, "dit_fc1", f"dit.{idx}.ff_in"),
-                _maybe_q(blk.ff_out, quant_dit, "dit_fc2", f"dit.{idx}.ff_out"),
-                _maybe_q(blk.norm1_linear, quant_dit, "dit_fc1", f"dit.{idx}.adaln"),
+            self.vlsa_linears.append(
+                (
+                    qkv_mod,
+                    self._maybe_q(blk.to_out, self.quant_dit, "dit_o", f"vlsa.{i}.out"),
+                    self._maybe_q(
+                        blk.ff_in, self.quant_dit, "dit_fc1", f"vlsa.{i}.ff_in"
+                    ),
+                    self._maybe_q(
+                        blk.ff_out, self.quant_dit, "dit_fc2", f"vlsa.{i}.ff_out"
+                    ),
+                )
             )
+
+        self.dit_linears = []
+        for idx, blk in enumerate(model.dit.transformer_blocks):
+            if blk.is_cross:
+                q_mod = self._maybe_q(
+                    blk.to_q, self.quant_dit, "dit_qkv", f"dit.{idx}.q"
+                )
+                kv_mod = (
+                    self._maybe_q(
+                        _pack_linear_module((blk.to_k, blk.to_v)),
+                        self.quant_dit,
+                        "dit_qkv",
+                        f"dit.{idx}.kv",
+                    )
+                    if self.use_proj
+                    else (
+                        self._maybe_q(
+                            blk.to_k, self.quant_dit, "dit_qkv", f"dit.{idx}.k"
+                        ),
+                        self._maybe_q(
+                            blk.to_v, self.quant_dit, "dit_qkv", f"dit.{idx}.v"
+                        ),
+                    )
+                )
+                qkv_pair = (q_mod, kv_mod)
+            else:
+                qkv_pair = (
+                    self._maybe_q(
+                        _pack_linear_module((blk.to_q, blk.to_k, blk.to_v)),
+                        self.quant_dit,
+                        "dit_qkv",
+                        f"dit.{idx}.qkv",
+                    )
+                    if self.use_proj
+                    else (
+                        self._maybe_q(
+                            blk.to_q, self.quant_dit, "dit_qkv", f"dit.{idx}.q"
+                        ),
+                        self._maybe_q(
+                            blk.to_k, self.quant_dit, "dit_qkv", f"dit.{idx}.k"
+                        ),
+                        self._maybe_q(
+                            blk.to_v, self.quant_dit, "dit_qkv", f"dit.{idx}.v"
+                        ),
+                    )
+                )
+            self.dit_linears.append(
+                (
+                    qkv_pair,
+                    self._maybe_q(
+                        blk.to_out, self.quant_dit, "dit_o", f"dit.{idx}.out"
+                    ),
+                    self._maybe_q(
+                        blk.ff_in, self.quant_dit, "dit_fc1", f"dit.{idx}.ff_in"
+                    ),
+                    self._maybe_q(
+                        blk.ff_out, self.quant_dit, "dit_fc2", f"dit.{idx}.ff_out"
+                    ),
+                    self._maybe_q(
+                        blk.norm1_linear, self.quant_dit, "dit_fc1", f"dit.{idx}.adaln"
+                    ),
+                )
+            )
+        self.dit_proj_out_1 = self._maybe_q(
+            model.dit.proj_out_1, self.quant_dit, "dit_fc1", "dit.proj_out_1"
         )
-    dit_proj_out_1 = _maybe_q(
-        model.dit.proj_out_1, quant_dit, "dit_fc1", "dit.proj_out_1"
-    )
 
-    # 2. Caches (all scoped to context lifetime)
-    meta_cache: OrderedDict = OrderedDict()
-    derived_cache: dict = {"sig": None, "value": None}
-    emb_slices: dict[int, dict] = {}
-    stream_tables: dict = {}
-    vision_graphs: OrderedDict = OrderedDict()
-    lang_graphs: OrderedDict = OrderedDict()
-    derived_graphs = StageGraphCache(warmup=3)
-    dit_graphs: OrderedDict = OrderedDict()
-    report = {
-        "model": "pir2",
-        "precision": config.precision,
-        "scopes": list(scopes),
-        "switches": list(config.switches),
-        "tactic": config.tactic if config.precision in ("int8", "int4") else None,
-        "triton_active": fused_kernels is not None,
-        "quantized_counts": {
-            "vision": (len(vis_linears) * 4 + (1 + len(ds_merger_linears)) * 2)
-            if quant_vision
-            else 0,
-            "text": len(text_linears) * 4 if quant_text else 0,
-            "dit": (len(vlsa_linears) * 4 + len(dit_linears) * 5 + 1)
-            if quant_dit
-            else 0,
-        },
-        "derived_hits": 0,
-        "derived_misses": 0,
-        "graph_captures": 0,
-        "graph_replays": 0,
-    }
-
-    def _get_emb_slice(emb_id: int):
-        cached = emb_slices.get(emb_id)
+    def _get_emb_slice(self, emb_id: int):
+        cached = self.emb_slices.get(emb_id)
         if cached is not None:
             return cached
 
@@ -289,9 +353,9 @@ def optimize_pir2(model, config: OptimizationConfig):
                 mod.b[emb_id].detach().contiguous(),
             )
 
-        se = model.state_encoder
-        ae = model.action_encoder
-        ad = model.action_decoder
+        se = self.model.state_encoder
+        ae = self.model.action_encoder
+        ad = self.model.action_decoder
         half = ae.hidden_size // 2
         dev = se.layer1.W.device
         inv_freq = (
@@ -308,13 +372,13 @@ def optimize_pir2(model, config: OptimizationConfig):
             "ad1": _slice_cat(ad.layer1),
             "ad2": _slice_cat(ad.layer2),
         }
-        emb_slices[emb_id] = sliced
+        self.emb_slices[emb_id] = sliced
         return sliced
 
-    def _get_stream_table(dev, dtype):
+    def _get_stream_table(self, dev, dtype):
         key = (dev, dtype)
-        if key not in stream_tables:
-            cfg = model.cfg
+        if key not in self.stream_tables:
+            cfg = self.model.cfg
             t_len = cfg.action_horizon
             s = cfg.slide_steps
             d_ramp = max(t_len - 2 * s, 1)
@@ -332,17 +396,17 @@ def optimize_pir2(model, config: OptimizationConfig):
                 ]
             ).unsqueeze(0)
             pos_embs = (
-                model.position_embedding(
+                self.model.position_embedding(
                     torch.arange(t_len, dtype=torch.long, device=dev)
                 )
                 .unsqueeze(0)
                 .detach()
                 .contiguous()
             )
-            stream_tables[key] = (target_per_p, pos_embs)
-        return stream_tables[key]
+            self.stream_tables[key] = (target_per_p, pos_embs)
+        return self.stream_tables[key]
 
-    def _get_vlm_meta(input_ids, visual_idx, dev, dtype):
+    def _get_vlm_meta(self, input_ids, visual_idx, dev, dtype):
         key = (
             tuple(input_ids.shape),
             int(visual_idx[0].item()),
@@ -351,10 +415,10 @@ def optimize_pir2(model, config: OptimizationConfig):
             dev,
             dtype,
         )
-        if use_cache and key in meta_cache:
-            return key, meta_cache[key]
-        vis = model.visual
-        lang = model.language_model
+        if self.use_cache and key in self.meta_cache:
+            return key, self.meta_cache[key]
+        vis = self.model.visual
+        lang = self.model.language_model
         v_cos = vis.rope_cos.to(device=dev, dtype=dtype).contiguous()
         v_sin = vis.rope_sin.to(device=dev, dtype=dtype).contiguous()
         pos_embed = vis.pos_embed.detach().to(device=dev, dtype=dtype).contiguous()
@@ -382,23 +446,23 @@ def optimize_pir2(model, config: OptimizationConfig):
             "img_slice": (v0, v1) if is_contig else None,
             "visual_idx": visual_idx,
         }
-        if use_cache:
-            meta_cache[key] = meta
-            while len(meta_cache) > 8:
-                meta_cache.popitem(last=False)
+        if self.use_cache:
+            self.meta_cache[key] = meta
+            while len(self.meta_cache) > 8:
+                self.meta_cache.popitem(last=False)
         return key, meta
 
-    def _run_merger(merger, fc1_m, fc2_m, x, do_ln_q, do_act_q):
+    def _run_merger(self, merger, fc1_m, fc2_m, x, do_ln_q, do_act_q):
         if merger.use_postshuffle_norm:
             x_view = x.view(-1, merger.hidden_size)
             if do_ln_q:
                 h = _call_linear(
                     fc1_m,
-                    pq.prepare_layernorm_quant(
+                    self.pq.prepare_layernorm_quant(
                         x_view,
                         merger.norm.weight,
                         merger.norm.bias,
-                        quant_spec,
+                        self.quant_spec,
                         eps=merger.norm.eps,
                     ),
                 )
@@ -410,9 +474,9 @@ def optimize_pir2(model, config: OptimizationConfig):
             return fc2_m.forward_gelu(h, approximate="none")
         return fc2_m(F.gelu(h))
 
-    def _run_vision_body(pixel_values, meta):
-        vis = model.visual
-        cfg = model.cfg
+    def _run_vision_body(self, pixel_values, meta):
+        vis = self.model.visual
+        cfg = self.model.cfg
         x = vis.patch_embed(pixel_values) + meta["pos_embed"]
         seq = x.shape[0]
         num_cams = cfg.vision_num_cameras
@@ -421,28 +485,28 @@ def optimize_pir2(model, config: OptimizationConfig):
         ds_map = {idx: k for k, idx in enumerate(vis.deepstack_visual_indexes)}
         deepstack = []
         n_vb = len(vis.blocks)
-        use_tk = fused_kernels is not None
-        do_vis_q = quant_vision and pq is not None and is_cuda_bf16
-        do_ln_q = do_vis_q and use_rmsnorm_q
-        do_act_q = do_vis_q and use_act_q
+        use_tk = self.fused_kernels is not None
+        do_vis_q = self.quant_vision and self.pq is not None and self.is_cuda_bf16
+        do_ln_q = do_vis_q and self.use_rmsnorm_q
+        do_act_q = do_vis_q and self.use_act_q
 
         if do_ln_q:
-            h_norm = pq.prepare_layernorm_quant(
+            h_norm = self.pq.prepare_layernorm_quant(
                 x,
                 vis.blocks[0].norm1.weight,
                 vis.blocks[0].norm1.bias,
-                quant_spec,
+                self.quant_spec,
                 eps=vis.blocks[0].norm1.eps,
             )
         else:
             h_norm = vis.blocks[0].norm1(x)
         for i, (blk, (qkv_m, proj_m, fc1_m, fc2_m)) in enumerate(
-            zip(vis.blocks, vis_linears)
+            zip(vis.blocks, self.vis_linears)
         ):
             attn = blk.attn
             qkv = _call_linear(qkv_m, h_norm)
-            if use_tk and use_rope:
-                q, k, v = attn_kernels.fused_qkv_rope_bhsd(
+            if use_tk and self.use_rope:
+                q, k, v = self.attn_kernels.fused_qkv_rope_bhsd(
                     qkv, v_cos, v_sin, attn.num_heads, num_images=num_cams
                 )
             else:
@@ -473,44 +537,46 @@ def optimize_pir2(model, config: OptimizationConfig):
             ao = F.scaled_dot_product_attention(q, k, v, is_causal=False)
             if do_vis_q:
                 attn_proj = proj_m.forward_packed(
-                    _with_leading_shape(pq.prepare_bhsd_quant(ao, quant_spec), (seq,))
+                    self.pq.prepare_bhsd_quant(ao, self.quant_spec).with_leading_shape(
+                        (seq,)
+                    )
                 )
             else:
                 attn_proj = proj_m(ao.transpose(1, 2).reshape(seq, -1))
             if do_ln_q:
                 x = x + attn_proj
-                h2 = pq.prepare_layernorm_quant(
+                h2 = self.pq.prepare_layernorm_quant(
                     x,
                     blk.norm2.weight,
                     blk.norm2.bias,
-                    quant_spec,
+                    self.quant_spec,
                     eps=blk.norm2.eps,
                 )
                 fc1_out = _call_linear(fc1_m, h2)
                 if do_act_q and hasattr(fc2_m, "forward_gelu"):
                     mlp_out = fc2_m.forward_gelu(fc1_out, approximate="tanh")
                 elif use_tk:
-                    mlp_out = fc2_m(fused_kernels.fused_gelu_tanh(fc1_out))
+                    mlp_out = fc2_m(self.fused_kernels.fused_gelu_tanh(fc1_out))
                 else:
                     mlp_out = fc2_m(F.gelu(fc1_out, approximate="tanh"))
-            elif use_tk and use_proj:
-                x, h2 = fused_kernels.fused_residual_layernorm(
+            elif use_tk and self.use_proj:
+                x, h2 = self.fused_kernels.fused_residual_layernorm(
                     attn_proj, x, blk.norm2.eps, blk.norm2.weight, blk.norm2.bias
                 )
                 fc1_out = fc1_m(h2)
                 if do_act_q and hasattr(fc2_m, "forward_gelu"):
                     mlp_out = fc2_m.forward_gelu(fc1_out, approximate="tanh")
                 else:
-                    mlp_out = fc2_m(fused_kernels.fused_gelu_tanh(fc1_out))
+                    mlp_out = fc2_m(self.fused_kernels.fused_gelu_tanh(fc1_out))
             else:
                 x = x + attn_proj
                 mlp_out = fc2_m(F.gelu(fc1_m(blk.norm2(x)), approximate="tanh"))
             if i in ds_set:
                 x = x + mlp_out
                 ds_idx = ds_map[i]
-                ds_fc1, ds_fc2 = ds_merger_linears[ds_idx]
+                ds_fc1, ds_fc2 = self.ds_merger_linears[ds_idx]
                 deepstack.append(
-                    _run_merger(
+                    self._run_merger(
                         vis.deepstack_merger_list[ds_idx],
                         ds_fc1,
                         ds_fc2,
@@ -522,11 +588,11 @@ def optimize_pir2(model, config: OptimizationConfig):
                 if i + 1 < n_vb:
                     nb = vis.blocks[i + 1]
                     if do_ln_q:
-                        h_norm = pq.prepare_layernorm_quant(
+                        h_norm = self.pq.prepare_layernorm_quant(
                             x,
                             nb.norm1.weight,
                             nb.norm1.bias,
-                            quant_spec,
+                            self.quant_spec,
                             eps=nb.norm1.eps,
                         )
                     else:
@@ -535,15 +601,15 @@ def optimize_pir2(model, config: OptimizationConfig):
                 nb = vis.blocks[i + 1]
                 if do_ln_q:
                     x = x + mlp_out
-                    h_norm = pq.prepare_layernorm_quant(
+                    h_norm = self.pq.prepare_layernorm_quant(
                         x,
                         nb.norm1.weight,
                         nb.norm1.bias,
-                        quant_spec,
+                        self.quant_spec,
                         eps=nb.norm1.eps,
                     )
-                elif use_tk and use_proj:
-                    x, h_norm = fused_kernels.fused_residual_layernorm(
+                elif use_tk and self.use_proj:
+                    x, h_norm = self.fused_kernels.fused_residual_layernorm(
                         mlp_out, x, nb.norm1.eps, nb.norm1.weight, nb.norm1.bias
                     )
                 else:
@@ -551,13 +617,13 @@ def optimize_pir2(model, config: OptimizationConfig):
                     h_norm = nb.norm1(x)
             else:
                 x = x + mlp_out
-        m_fc1, m_fc2 = vis_merger_linears
-        return _run_merger(vis.merger, m_fc1, m_fc2, x, do_ln_q, do_act_q), tuple(
+        m_fc1, m_fc2 = self.vis_merger_linears
+        return self._run_merger(vis.merger, m_fc1, m_fc2, x, do_ln_q, do_act_q), tuple(
             deepstack
         )
 
-    def _run_lang_body(image_embeds, deepstack, meta):
-        lang = model.language_model
+    def _run_lang_body(self, image_embeds, deepstack, meta):
+        lang = self.model.language_model
         base = meta["base_embeds"]
         img_slice = meta["img_slice"]
         visual_idx = meta["visual_idx"]
@@ -572,19 +638,29 @@ def optimize_pir2(model, config: OptimizationConfig):
         bsz, seq, _ = h.shape
         l_cos, l_sin = meta["l_cos"], meta["l_sin"]
         n_ll = len(lang.layers)
-        use_tk = fused_kernels is not None
-        do_rms_q = quant_text and use_rmsnorm_q and pq is not None and is_cuda_bf16
-        do_act_q = quant_text and use_act_q and pq is not None and is_cuda_bf16
+        use_tk = self.fused_kernels is not None
+        do_rms_q = (
+            self.quant_text
+            and self.use_rmsnorm_q
+            and self.pq is not None
+            and self.is_cuda_bf16
+        )
+        do_act_q = (
+            self.quant_text
+            and self.use_act_q
+            and self.pq is not None
+            and self.is_cuda_bf16
+        )
 
-        if do_rms_q and use_proj:
-            l_norm = pq.prepare_rmsnorm_quant(
+        if do_rms_q and self.use_proj:
+            l_norm = self.pq.prepare_rmsnorm_quant(
                 h,
                 lang.layers[0].input_layernorm.weight,
-                quant_spec,
+                self.quant_spec,
                 eps=lang.layers[0].input_layernorm.eps,
             )
-        elif use_tk and use_proj:
-            l_norm = fused_kernels.fused_rmsnorm(
+        elif use_tk and self.use_proj:
+            l_norm = self.fused_kernels.fused_rmsnorm(
                 h,
                 lang.layers[0].input_layernorm.weight,
                 lang.layers[0].input_layernorm.eps,
@@ -594,13 +670,13 @@ def optimize_pir2(model, config: OptimizationConfig):
             l_norm = lang.layers[0].input_layernorm(h)
 
         for j, (layer, (qkv_m, o_m, gu_m, down_m)) in enumerate(
-            zip(lang.layers, text_linears)
+            zip(lang.layers, self.text_linears)
         ):
             attn = layer.self_attn
-            if use_proj:
+            if self.use_proj:
                 qkv = _call_linear(qkv_m, l_norm)
-                if use_tk and use_rope:
-                    q, k, v = attn_kernels.fused_qkv_rmsnorm_rope_gqa_bhsd(
+                if use_tk and self.use_rope:
+                    q, k, v = self.attn_kernels.fused_qkv_rmsnorm_rope_gqa_bhsd(
                         qkv,
                         attn.q_norm.weight,
                         attn.k_norm.weight,
@@ -625,19 +701,6 @@ def optimize_pir2(model, config: OptimizationConfig):
                         bsz, seq, attn.num_kv_heads, attn.head_dim
                     ).transpose(1, 2)
                     q, k = _apply_rope_ref(q, k, l_cos.unsqueeze(1), l_sin.unsqueeze(1))
-                ao = F.scaled_dot_product_attention(
-                    q,
-                    k,
-                    v,
-                    is_causal=True,
-                    enable_gqa=(attn.num_heads != attn.num_kv_heads),
-                )
-                if quant_text and pq is not None and is_cuda_bf16:
-                    attn_proj = o_m.forward_packed(
-                        pq.prepare_bhsd_quant(ao, quant_spec)
-                    )
-                else:
-                    attn_proj = o_m(ao.transpose(1, 2).reshape(bsz, seq, -1))
             else:
                 q_m, k_m, v_m = qkv_m
                 q = attn.q_norm(
@@ -652,39 +715,42 @@ def optimize_pir2(model, config: OptimizationConfig):
                     .transpose(1, 2)
                 )
                 q, k = _apply_rope_ref(q, k, l_cos.unsqueeze(1), l_sin.unsqueeze(1))
-                ao = F.scaled_dot_product_attention(
-                    q,
-                    k,
-                    v,
-                    is_causal=True,
-                    enable_gqa=(attn.num_heads != attn.num_kv_heads),
-                )
-                if quant_text and pq is not None and is_cuda_bf16:
-                    attn_proj = o_m.forward_packed(
-                        pq.prepare_bhsd_quant(ao, quant_spec)
-                    )
-                else:
-                    attn_proj = o_m(ao.transpose(1, 2).reshape(bsz, seq, -1))
 
-            if do_rms_q and use_proj:
-                h, mlp_in = pq.prepare_residual_rmsnorm_quant(
+            ao = F.scaled_dot_product_attention(
+                q,
+                k,
+                v,
+                is_causal=True,
+                enable_gqa=(attn.num_heads != attn.num_kv_heads),
+            )
+            if self.quant_text and self.pq is not None and self.is_cuda_bf16:
+                attn_proj = o_m.forward_packed(
+                    self.pq.prepare_bhsd_quant(ao, self.quant_spec)
+                )
+            else:
+                attn_proj = o_m(ao.transpose(1, 2).reshape(bsz, seq, -1))
+
+            if do_rms_q and self.use_proj:
+                h, mlp_in = self.pq.prepare_residual_rmsnorm_quant(
                     h,
                     attn_proj,
                     layer.post_attention_layernorm.weight,
-                    quant_spec,
+                    self.quant_spec,
                     eps=layer.post_attention_layernorm.eps,
                 )
                 gu = _call_linear(gu_m, mlp_in)
                 if do_act_q:
                     half = gu.shape[-1] // 2
-                    packed_act = pq.prepare_silu_mul_quant(
-                        gu[..., :half], gu[..., half:], quant_spec
+                    packed_act = self.pq.prepare_silu_mul_quant(
+                        gu[..., :half], gu[..., half:], self.quant_spec
                     )
                     mlp_out = _call_linear(down_m, packed_act)
                 else:
-                    mlp_out = down_m(fused_kernels.fused_swiglu(gu, round_bf16=True))
-            elif use_tk and use_proj:
-                h, mlp_in = fused_kernels.fused_residual_rmsnorm(
+                    mlp_out = down_m(
+                        self.fused_kernels.fused_swiglu(gu, round_bf16=True)
+                    )
+            elif use_tk and self.use_proj:
+                h, mlp_in = self.fused_kernels.fused_residual_rmsnorm(
                     attn_proj,
                     h,
                     layer.post_attention_layernorm.weight,
@@ -692,12 +758,12 @@ def optimize_pir2(model, config: OptimizationConfig):
                     round_bf16=True,
                 )
                 mlp_out = down_m(
-                    fused_kernels.fused_swiglu(gu_m(mlp_in), round_bf16=True)
+                    self.fused_kernels.fused_swiglu(gu_m(mlp_in), round_bf16=True)
                 )
             else:
                 h = h + attn_proj
                 mlp_in = layer.post_attention_layernorm(h)
-                if use_proj:
+                if self.use_proj:
                     g, u = gu_m(mlp_in).chunk(2, dim=-1)
                     mlp_out = down_m(F.silu(g) * u)
                 else:
@@ -719,15 +785,15 @@ def optimize_pir2(model, config: OptimizationConfig):
                     )
                 if j + 1 < n_ll:
                     nl = lang.layers[j + 1]
-                    if do_rms_q and use_proj:
-                        l_norm = pq.prepare_rmsnorm_quant(
+                    if do_rms_q and self.use_proj:
+                        l_norm = self.pq.prepare_rmsnorm_quant(
                             h,
                             nl.input_layernorm.weight,
-                            quant_spec,
+                            self.quant_spec,
                             eps=nl.input_layernorm.eps,
                         )
-                    elif use_tk and use_proj:
-                        l_norm = fused_kernels.fused_rmsnorm(
+                    elif use_tk and self.use_proj:
+                        l_norm = self.fused_kernels.fused_rmsnorm(
                             h,
                             nl.input_layernorm.weight,
                             nl.input_layernorm.eps,
@@ -737,16 +803,16 @@ def optimize_pir2(model, config: OptimizationConfig):
                         l_norm = nl.input_layernorm(h)
             elif j + 1 < n_ll:
                 nl = lang.layers[j + 1]
-                if do_rms_q and use_proj:
-                    h, l_norm = pq.prepare_residual_rmsnorm_quant(
+                if do_rms_q and self.use_proj:
+                    h, l_norm = self.pq.prepare_residual_rmsnorm_quant(
                         h,
                         mlp_out,
                         nl.input_layernorm.weight,
-                        quant_spec,
+                        self.quant_spec,
                         eps=nl.input_layernorm.eps,
                     )
-                elif use_tk and use_proj:
-                    h, l_norm = fused_kernels.fused_residual_rmsnorm(
+                elif use_tk and self.use_proj:
+                    h, l_norm = self.fused_kernels.fused_residual_rmsnorm(
                         mlp_out,
                         h,
                         nl.input_layernorm.weight,
@@ -760,32 +826,32 @@ def optimize_pir2(model, config: OptimizationConfig):
                 h = h + mlp_out
         return h
 
-    def _run_derived_vl(vl_raw, image_mask):
-        use_tk = fused_kernels is not None
-        do_dit_q = quant_dit and pq is not None and is_cuda_bf16
-        do_ln_q = do_dit_q and use_rmsnorm_q
-        do_act_q = do_dit_q and use_act_q
-        x = model.vlln(vl_raw)
+    def _run_derived_vl(self, vl_raw, image_mask):
+        use_tk = self.fused_kernels is not None
+        do_dit_q = self.quant_dit and self.pq is not None and self.is_cuda_bf16
+        do_ln_q = do_dit_q and self.use_rmsnorm_q
+        do_act_q = do_dit_q and self.use_act_q
+        x = self.model.vlln(vl_raw)
         bsz, seq, dim = x.shape
-        blocks = model.vl_self_attention
+        blocks = self.model.vl_self_attention
         if len(blocks) > 0:
             if do_ln_q and blocks[0].norm1.weight is not None:
-                h_norm = pq.prepare_layernorm_quant(
+                h_norm = self.pq.prepare_layernorm_quant(
                     x,
                     blocks[0].norm1.weight,
                     blocks[0].norm1.bias,
-                    quant_spec,
+                    self.quant_spec,
                     eps=blocks[0].norm1.eps,
                 )
             else:
                 h_norm = blocks[0].norm1(x)
             for i, (blk, (qkv_m, out_m, ff_in_m, ff_out_m)) in enumerate(
-                zip(blocks, vlsa_linears)
+                zip(blocks, self.vlsa_linears)
             ):
-                if use_proj:
+                if self.use_proj:
                     qkv = _call_linear(qkv_m, h_norm)
                     if use_tk:
-                        q, k, v = attn_kernels.fused_qkv_split_bhsd(
+                        q, k, v = self.attn_kernels.fused_qkv_split_bhsd(
                             qkv, blk.heads, blk.head_dim
                         )
                     else:
@@ -814,35 +880,35 @@ def optimize_pir2(model, config: OptimizationConfig):
                 y = F.scaled_dot_product_attention(q, k, v, is_causal=False)
                 if do_dit_q:
                     attn_out = out_m.forward_packed(
-                        pq.prepare_bhsd_quant(y, quant_spec)
+                        self.pq.prepare_bhsd_quant(y, self.quant_spec)
                     )
                 else:
                     attn_out = out_m(y.transpose(1, 2).reshape(bsz, seq, dim))
                 if do_ln_q and blk.norm3.weight is not None:
                     x = x + attn_out
-                    h3 = pq.prepare_layernorm_quant(
+                    h3 = self.pq.prepare_layernorm_quant(
                         x,
                         blk.norm3.weight,
                         blk.norm3.bias,
-                        quant_spec,
+                        self.quant_spec,
                         eps=blk.norm3.eps,
                     )
                     ff_in_out = _call_linear(ff_in_m, h3)
                     if do_act_q and hasattr(ff_out_m, "forward_gelu"):
                         ff_out = ff_out_m.forward_gelu(ff_in_out, approximate="tanh")
                     elif use_tk:
-                        ff_out = ff_out_m(fused_kernels.fused_gelu_tanh(ff_in_out))
+                        ff_out = ff_out_m(self.fused_kernels.fused_gelu_tanh(ff_in_out))
                     else:
                         ff_out = ff_out_m(F.gelu(ff_in_out, approximate="tanh"))
-                elif use_tk and use_proj:
-                    x, h3 = fused_kernels.fused_residual_layernorm(
+                elif use_tk and self.use_proj:
+                    x, h3 = self.fused_kernels.fused_residual_layernorm(
                         attn_out, x, blk.norm3.eps, blk.norm3.weight, blk.norm3.bias
                     )
                     ff_in_out = ff_in_m(h3)
                     if do_act_q and hasattr(ff_out_m, "forward_gelu"):
                         ff_out = ff_out_m.forward_gelu(ff_in_out, approximate="tanh")
                     else:
-                        ff_out = ff_out_m(fused_kernels.fused_gelu_tanh(ff_in_out))
+                        ff_out = ff_out_m(self.fused_kernels.fused_gelu_tanh(ff_in_out))
                 else:
                     x = x + attn_out
                     ff_out = ff_out_m(F.gelu(ff_in_m(blk.norm3(x)), approximate="tanh"))
@@ -850,15 +916,15 @@ def optimize_pir2(model, config: OptimizationConfig):
                     nb = blocks[i + 1]
                     if do_ln_q and nb.norm1.weight is not None:
                         x = x + ff_out
-                        h_norm = pq.prepare_layernorm_quant(
+                        h_norm = self.pq.prepare_layernorm_quant(
                             x,
                             nb.norm1.weight,
                             nb.norm1.bias,
-                            quant_spec,
+                            self.quant_spec,
                             eps=nb.norm1.eps,
                         )
-                    elif use_tk and use_proj:
-                        x, h_norm = fused_kernels.fused_residual_layernorm(
+                    elif use_tk and self.use_proj:
+                        x, h_norm = self.fused_kernels.fused_residual_layernorm(
                             ff_out, x, nb.norm1.eps, nb.norm1.weight, nb.norm1.bias
                         )
                     else:
@@ -867,7 +933,7 @@ def optimize_pir2(model, config: OptimizationConfig):
                 else:
                     x = x + ff_out
         vl_proc = x
-        heads_dit = model.cfg.dit_num_heads
+        heads_dit = self.model.cfg.dit_num_heads
         neg_inf = float("-inf")
         im_mask = (
             torch.where(image_mask, 0.0, neg_inf)
@@ -881,18 +947,22 @@ def optimize_pir2(model, config: OptimizationConfig):
             .expand(bsz, heads_dit, 1, seq)
             .contiguous()
         )
-        vl_kv_in = _prepare_raw_activation(vl_proc, quant_spec) if do_dit_q else vl_proc
+        vl_kv_in = (
+            _prepare_raw_activation(vl_proc, self.quant_spec) if do_dit_q else vl_proc
+        )
         ks, vs = [], []
-        for idx, (blk, (qkv_pair, _out, _fin, _fout, _adaln)) in enumerate(
-            zip(model.dit.transformer_blocks, dit_linears)
+        for blk, (qkv_pair, _out, _fin, _fout, _adaln) in zip(
+            self.model.dit.transformer_blocks, self.dit_linears
         ):
             if not blk.is_cross:
                 continue
             _q_m, kv_m = qkv_pair
-            if use_proj:
+            if self.use_proj:
                 kv = _call_linear(kv_m, vl_kv_in)
                 if use_tk:
-                    k, v = attn_kernels.fused_kv_split_bhsd(kv, blk.heads, blk.head_dim)
+                    k, v = self.attn_kernels.fused_kv_split_bhsd(
+                        kv, blk.heads, blk.head_dim
+                    )
                 else:
                     k, v = (
                         kv.view(bsz, seq, 2, blk.heads, blk.head_dim)
@@ -916,15 +986,25 @@ def optimize_pir2(model, config: OptimizationConfig):
         return vl_proc, im_mask, nm_mask, tuple(ks), tuple(vs)
 
     def _run_dit_body(
-        state, embodiment_id, buf, buf_t, new_noise, im_mask, nm_mask, ks, vs, emb_slice
+        self,
+        state,
+        embodiment_id,
+        buf,
+        buf_t,
+        new_noise,
+        im_mask,
+        nm_mask,
+        ks,
+        vs,
+        emb_slice,
     ):
-        use_tk = fused_kernels is not None
-        do_mod_q = quant_dit and use_mod_q and is_cuda_bf16
-        cfg = model.cfg
+        use_tk = self.fused_kernels is not None
+        do_mod_q = self.quant_dit and self.use_mod_q and self.is_cuda_bf16
+        cfg = self.model.cfg
         bsz = state.shape[0]
         t_len = cfg.action_horizon
         s = cfg.slide_steps
-        target_per_p, pos_embs = _get_stream_table(state.device, buf.dtype)
+        target_per_p, pos_embs = self._get_stream_table(state.device, buf.dtype)
 
         dt_per_pos = (target_per_p - buf_t).clamp(min=0)
         t_disc = (
@@ -952,8 +1032,10 @@ def optimize_pir2(model, config: OptimizationConfig):
                 ae3_b,
             )
         else:
-            state_features = model.state_encoder(state.view(bsz, 1, -1), embodiment_id)
-            action_features = model.action_encoder(buf, t_disc, embodiment_id)
+            state_features = self.model.state_encoder(
+                state.view(bsz, 1, -1), embodiment_id
+            )
+            action_features = self.model.action_encoder(buf, t_disc, embodiment_id)
 
         action_features = action_features + pos_embs
         sa_embs = torch.cat((state_features, action_features), dim=1)
@@ -962,36 +1044,35 @@ def optimize_pir2(model, config: OptimizationConfig):
             dim=1,
         )
 
-        dit = model.dit
+        dit = self.model.dit
         activated = F.silu(dit.timestep_encoder(dit_t))
-        do_dit_q = quant_dit and pq is not None and is_cuda_bf16
-        do_ln_q = do_dit_q and use_rmsnorm_q and isinstance(quant_spec, str)
-        do_act_q = do_dit_q and use_act_q
+        do_dit_q = self.quant_dit and self.pq is not None and self.is_cuda_bf16
+        do_ln_q = do_dit_q and self.use_rmsnorm_q and isinstance(self.quant_spec, str)
+        do_act_q = do_dit_q and self.use_act_q
         act_in = (
-            _prepare_raw_activation(activated, quant_spec) if do_dit_q else activated
+            _prepare_raw_activation(activated, self.quant_spec)
+            if do_dit_q
+            else activated
+        )
+        mod_q_fn = (
+            _prepare_fp_norm_modulation
+            if isinstance(self.quant_spec, str)
+            else _prepare_int_norm_modulation
         )
         x = sa_embs.contiguous()
         t_total = x.shape[1]
         dim = x.shape[2]
         cross_pos = 0
         for idx, (blk, (qkv_pair, out_m, ff_in_m, ff_out_m, adaln_m)) in enumerate(
-            zip(dit.transformer_blocks, dit_linears)
+            zip(dit.transformer_blocks, self.dit_linears)
         ):
             scale, shift = _call_linear(adaln_m, act_in).chunk(2, dim=-1)
-            if do_mod_q and use_proj and scale.shape[1] == 1:
-                if isinstance(quant_spec, str):
-                    from robotics_kernels.blackwell.prequant import (
-                        prepare_norm_modulation,
-                    )
-                else:
-                    from robotics_kernels.ampere_ada.prequant import (
-                        prepare_norm_modulation,
-                    )
-                normed = prepare_norm_modulation(
-                    x, scale, shift, quant_spec, eps=blk.norm1_norm.eps
+            if do_mod_q and self.use_proj and scale.shape[1] == 1:
+                normed = mod_q_fn(
+                    x, scale, shift, self.quant_spec, eps=blk.norm1_norm.eps
                 )
-            elif use_tk and use_mod:
-                normed = fused_kernels.fused_layernorm_modulation(
+            elif use_tk and self.use_mod:
+                normed = self.fused_kernels.fused_layernorm_modulation(
                     x, scale, shift, blk.norm1_norm.eps
                 )
             else:
@@ -1011,10 +1092,10 @@ def optimize_pir2(model, config: OptimizationConfig):
                     q, k, v, attn_mask=mask, is_causal=False
                 )
             else:
-                if use_proj:
+                if self.use_proj:
                     qkv = _call_linear(qkv_pair, normed)
                     if use_tk:
-                        q, k, v = attn_kernels.fused_qkv_split_bhsd(
+                        q, k, v = self.attn_kernels.fused_qkv_split_bhsd(
                             qkv, blk.heads, blk.head_dim
                         )
                     else:
@@ -1042,38 +1123,42 @@ def optimize_pir2(model, config: OptimizationConfig):
                     )
                 y = F.scaled_dot_product_attention(q, k, v, is_causal=False)
             if do_dit_q:
-                attn_out = out_m.forward_packed(pq.prepare_bhsd_quant(y, quant_spec))
+                attn_out = out_m.forward_packed(
+                    self.pq.prepare_bhsd_quant(y, self.quant_spec)
+                )
             else:
                 attn_out = out_m(y.transpose(1, 2).reshape(bsz, t_total, dim))
             if do_ln_q:
                 x = x + attn_out
-                h3 = pq.prepare_layernorm_quant(
-                    x, None, None, quant_spec, eps=blk.norm3.eps
+                h3 = self.pq.prepare_layernorm_quant(
+                    x, None, None, self.quant_spec, eps=blk.norm3.eps
                 )
                 ff_in_out = _call_linear(ff_in_m, h3)
                 if do_act_q and hasattr(ff_out_m, "forward_gelu"):
                     ff_out = ff_out_m.forward_gelu(ff_in_out, approximate="tanh")
                 elif use_tk:
-                    ff_out = ff_out_m(fused_kernels.fused_gelu_tanh(ff_in_out))
+                    ff_out = ff_out_m(self.fused_kernels.fused_gelu_tanh(ff_in_out))
                 else:
                     ff_out = ff_out_m(F.gelu(ff_in_out, approximate="tanh"))
-            elif use_tk and use_proj:
-                x, h3 = fused_kernels.fused_residual_layernorm(
+            elif use_tk and self.use_proj:
+                x, h3 = self.fused_kernels.fused_residual_layernorm(
                     attn_out, x, blk.norm3.eps
                 )
                 ff_in_out = ff_in_m(h3)
                 if do_act_q and hasattr(ff_out_m, "forward_gelu"):
                     ff_out = ff_out_m.forward_gelu(ff_in_out, approximate="tanh")
                 else:
-                    ff_out = ff_out_m(fused_kernels.fused_gelu_tanh(ff_in_out))
+                    ff_out = ff_out_m(self.fused_kernels.fused_gelu_tanh(ff_in_out))
             else:
                 x = x + attn_out
                 ff_out = ff_out_m(F.gelu(ff_in_m(blk.norm3(x)), approximate="tanh"))
             x = x + ff_out
 
-        shift_out, scale_out = _call_linear(dit_proj_out_1, act_in).chunk(2, dim=-1)
-        if use_tk and use_mod:
-            x = fused_kernels.fused_layernorm_modulation(
+        shift_out, scale_out = _call_linear(self.dit_proj_out_1, act_in).chunk(
+            2, dim=-1
+        )
+        if use_tk and self.use_mod:
+            x = self.fused_kernels.fused_layernorm_modulation(
                 x, scale_out, shift_out, dit.norm_out.eps
             )
         else:
@@ -1085,7 +1170,7 @@ def optimize_pir2(model, config: OptimizationConfig):
             ad2_w, ad2_b = emb_slice["ad2"]
             pred = F.linear(F.relu(F.linear(model_out, ad1_w, ad1_b)), ad2_w, ad2_b)
         else:
-            pred = model.action_decoder(model_out, embodiment_id)
+            pred = self.model.action_decoder(model_out, embodiment_id)
         velocity = pred[:, -t_len:]
         step = dt_per_pos.to(velocity.dtype)
         next_buf = buf + step.unsqueeze(-1) * velocity
@@ -1100,32 +1185,32 @@ def optimize_pir2(model, config: OptimizationConfig):
         )
         return next_buf, shifted_buf, shifted_buf_t
 
-    def _capture_graph(fn, dev):
+    def _capture_graph(self, fn, dev):
         g, out = capture_cuda_graph(fn, dev, warmup=3)
-        report["graph_captures"] += 1
+        self.report["graph_captures"] += 1
         return g, out
 
-    def _fast_encode_vlm(
-        _self, pixel_values, input_ids, visual_idx, *, stage_events=None
-    ):
+    def encode_vlm(self, pixel_values, input_ids, visual_idx, *, stage_events=None):
         dev = pixel_values.device
         dtype = pixel_values.dtype
-        mkey, meta = _get_vlm_meta(input_ids, visual_idx, dev, dtype)
+        mkey, meta = self._get_vlm_meta(input_ids, visual_idx, dev, dtype)
 
-        if use_graph and dev.type == "cuda":
+        if self.use_graph and dev.type == "cuda":
             vkey = (mkey, tuple(pixel_values.shape), dtype)
-            if vkey not in vision_graphs:
+            if vkey not in self.vision_graphs:
                 s_px = pixel_values.detach().clone()
-                vg, vout = _capture_graph(lambda: _run_vision_body(s_px, meta), dev)
-                vision_graphs[vkey] = (vg, s_px, vout)
-            vg, s_px, (s_img, s_ds) = vision_graphs[vkey]
-
-            if vkey not in lang_graphs:
-                lg, lout = _capture_graph(
-                    lambda: _run_lang_body(s_img, s_ds, meta), dev
+                vg, vout = self._capture_graph(
+                    lambda: self._run_vision_body(s_px, meta), dev
                 )
-                lang_graphs[vkey] = (lg, lout)
-            lg, s_vl = lang_graphs[vkey]
+                self.vision_graphs[vkey] = (vg, s_px, vout)
+            vg, s_px, (s_img, s_ds) = self.vision_graphs[vkey]
+
+            if vkey not in self.lang_graphs:
+                lg, lout = self._capture_graph(
+                    lambda: self._run_lang_body(s_img, s_ds, meta), dev
+                )
+                self.lang_graphs[vkey] = (lg, lout)
+            lg, s_vl = self.lang_graphs[vkey]
 
             if stage_events is not None:
                 stage_events["start"].record()
@@ -1136,49 +1221,47 @@ def optimize_pir2(model, config: OptimizationConfig):
             lg.replay()
             if stage_events is not None:
                 stage_events["language_end"].record()
-            report["graph_replays"] += 2
+            self.report["graph_replays"] += 2
             return s_vl.clone()
 
         if stage_events is not None:
             stage_events["start"].record()
-        img_emb, ds = _run_vision_body(pixel_values, meta)
+        img_emb, ds = self._run_vision_body(pixel_values, meta)
         if stage_events is not None:
             stage_events["vision_end"].record()
-        vl_raw = _run_lang_body(img_emb, ds, meta)
+        vl_raw = self._run_lang_body(img_emb, ds, meta)
         if stage_events is not None:
             stage_events["language_end"].record()
         return vl_raw
 
-    def _get_derived(vl_raw, image_mask):
-        sig = (
-            vl_raw.data_ptr(),
-            tuple(vl_raw.shape),
-            image_mask.data_ptr(),
-        )
+    def _get_derived(self, vl_raw, image_mask):
+        sig = (vl_raw.data_ptr(), tuple(vl_raw.shape), image_mask.data_ptr())
         if (
-            use_cache
-            and derived_cache["sig"] == sig
-            and derived_cache["value"] is not None
+            self.use_cache
+            and self.derived_cache["sig"] == sig
+            and self.derived_cache["value"] is not None
         ):
-            report["derived_hits"] += 1
-            return sig, derived_cache["value"]
-        report["derived_misses"] += 1
+            self.report["derived_hits"] += 1
+            return sig, self.derived_cache["value"]
+        self.report["derived_misses"] += 1
         dev = vl_raw.device
-        if use_graph and dev.type == "cuda":
+        if self.use_graph and dev.type == "cuda":
             dkey = (tuple(vl_raw.shape), vl_raw.dtype)
-            prev_cap = derived_graphs.captures
-            out = derived_graphs.run(dkey, dev, _run_derived_vl, vl_raw, image_mask)
-            report["graph_captures"] += derived_graphs.captures - prev_cap
-            report["graph_replays"] += 1
+            prev_cap = self.derived_graphs.captures
+            out = self.derived_graphs.run(
+                dkey, dev, self._run_derived_vl, vl_raw, image_mask
+            )
+            self.report["graph_captures"] += self.derived_graphs.captures - prev_cap
+            self.report["graph_replays"] += 1
         else:
-            out = _run_derived_vl(vl_raw, image_mask)
-        if use_cache:
-            derived_cache["sig"] = sig
-            derived_cache["value"] = out
+            out = self._run_derived_vl(vl_raw, image_mask)
+        if self.use_cache:
+            self.derived_cache["sig"] = sig
+            self.derived_cache["value"] = out
         return sig, out
 
-    def _fast_step_streaming_dit(
-        _self,
+    def step_streaming_dit(
+        self,
         vl_raw,
         image_mask,
         state,
@@ -1189,15 +1272,19 @@ def optimize_pir2(model, config: OptimizationConfig):
         *,
         stage_events=None,
     ):
-        sig, (_vl_proc, im_mask, nm_mask, ks, vs) = _get_derived(vl_raw, image_mask)
+        sig, (_vl_proc, im_mask, nm_mask, ks, vs) = self._get_derived(
+            vl_raw, image_mask
+        )
         bsz = state.shape[0]
-        emb_id_int = int(embodiment_id[0].item()) if (use_proj and bsz == 1) else None
-        emb_slice = _get_emb_slice(emb_id_int) if emb_id_int is not None else None
+        emb_id_int = (
+            int(embodiment_id[0].item()) if (self.use_proj and bsz == 1) else None
+        )
+        emb_slice = self._get_emb_slice(emb_id_int) if emb_id_int is not None else None
         dev = state.device
 
-        if use_graph and dev.type == "cuda":
+        if self.use_graph and dev.type == "cuda":
             gkey = (tuple(state.shape), tuple(vl_raw.shape), emb_id_int)
-            if gkey not in dit_graphs:
+            if gkey not in self.dit_graphs:
                 s_state = state.detach().clone()
                 s_emb = embodiment_id.detach().clone()
                 s_buf = stream_buf.detach().clone()
@@ -1207,8 +1294,8 @@ def optimize_pir2(model, config: OptimizationConfig):
                 s_nm = nm_mask.detach().clone()
                 s_ks = tuple(k.detach().clone() for k in ks)
                 s_vs = tuple(v.detach().clone() for v in vs)
-                dg, dout = _capture_graph(
-                    lambda: _run_dit_body(
+                dg, dout = self._capture_graph(
+                    lambda: self._run_dit_body(
                         s_state,
                         s_emb,
                         s_buf,
@@ -1222,7 +1309,7 @@ def optimize_pir2(model, config: OptimizationConfig):
                     ),
                     dev,
                 )
-                dit_graphs[gkey] = {
+                self.dit_graphs[gkey] = {
                     "graph": dg,
                     "state": s_state,
                     "emb": s_emb,
@@ -1236,7 +1323,7 @@ def optimize_pir2(model, config: OptimizationConfig):
                     "out": dout,
                     "vl_sig": None,
                 }
-            entry = dit_graphs[gkey]
+            entry = self.dit_graphs[gkey]
             if entry["vl_sig"] != sig:
                 entry["im"].copy_(im_mask)
                 entry["nm"].copy_(nm_mask)
@@ -1252,12 +1339,12 @@ def optimize_pir2(model, config: OptimizationConfig):
             entry["buft"].copy_(stream_buf_t)
             entry["noise"].copy_(new_noise)
             entry["graph"].replay()
-            report["graph_replays"] += 1
+            self.report["graph_replays"] += 1
             if stage_events is not None:
                 stage_events["end"].record()
             return entry["out"]
 
-        out = _run_dit_body(
+        out = self._run_dit_body(
             state,
             embodiment_id,
             stream_buf,
@@ -1273,20 +1360,44 @@ def optimize_pir2(model, config: OptimizationConfig):
             stage_events["end"].record()
         return out
 
-    if any((use_proj, use_cache, use_rope, use_mod, use_graph, quant_spec is not None)):
-        patches.bind(model, "encode_vlm", _fast_encode_vlm)
-        patches.bind(model, "step_streaming_dit", _fast_step_streaming_dit)
+    def clear_caches(self) -> None:
+        self.meta_cache.clear()
+        self.derived_cache["sig"] = None
+        self.derived_cache["value"] = None
+        self.emb_slices.clear()
+        self.stream_tables.clear()
+        self.vision_graphs.clear()
+        self.lang_graphs.clear()
+        self.derived_graphs.clear()
+        self.dit_graphs.clear()
+
+
+@contextmanager
+def optimize_pir2(model, config: OptimizationConfig):
+    """Apply opt-in lossless BF16 and/or quantized optimizations to a PiR2Model."""
+    config.validate_for_model("pir2")
+    if set(config.enabled) - set(MODEL_SWITCHES["pir2"]):
+        raise ValueError("Unsupported piR2 optimization switch")
+    if model.training:
+        raise ValueError("piR2 optimizations are inference-only")
+
+    patches = Patches()
+    runtime = _PiR2Runtime(model, config)
+    if any(
+        (
+            runtime.use_proj,
+            runtime.use_cache,
+            runtime.use_rope,
+            runtime.use_mod,
+            runtime.use_graph,
+            runtime.quant_spec is not None,
+        )
+    ):
+        patches.set(model, "encode_vlm", runtime.encode_vlm)
+        patches.set(model, "step_streaming_dit", runtime.step_streaming_dit)
 
     try:
-        yield report
+        yield runtime.report
     finally:
         patches.restore()
-        meta_cache.clear()
-        derived_cache["sig"] = None
-        derived_cache["value"] = None
-        emb_slices.clear()
-        stream_tables.clear()
-        vision_graphs.clear()
-        lang_graphs.clear()
-        derived_graphs.clear()
-        dit_graphs.clear()
+        runtime.clear_caches()

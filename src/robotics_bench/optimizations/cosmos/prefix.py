@@ -92,8 +92,7 @@ class EncoderPrefixGate:
         return output
 
 
-@contextmanager
-def optimize_conditioning_prefix(model):
+def validate_wan_action_model(model, *, feature_name: str = "Condition-prefix reuse"):
     import torch
 
     tokenizer = model.tokenizer
@@ -117,9 +116,8 @@ def optimize_conditioning_prefix(model):
         or not config.denoise_replace_gt_frames
     ):
         raise ValueError(
-            "Condition-prefix reuse requires a supported action-only LIBERO or RoboCasa Wan configuration"
+            f"{feature_name} requires a supported action-only LIBERO or RoboCasa Wan configuration"
         )
-    admitted_suite, expected_horizon, expected_images = boundary
     projection = core.conv1
     if (
         tuple(projection.kernel_size) != (1, 1, 1)
@@ -133,6 +131,17 @@ def optimize_conditioning_prefix(model):
         raise ValueError(
             "VAE normalization requires finite nonzero standard deviations"
         )
+    return tokenizer, wrapper, core, config, boundary
+
+
+@contextmanager
+def optimize_conditioning_prefix(model):
+    import torch
+
+    tokenizer, wrapper, core, config, boundary = validate_wan_action_model(
+        model, feature_name="Condition-prefix reuse"
+    )
+    admitted_suite, expected_horizon, expected_images = boundary
     plan = prefix_plan(
         tokenizer.get_pixel_num_frames(config.state_t),
         config.min_num_conditional_frames,

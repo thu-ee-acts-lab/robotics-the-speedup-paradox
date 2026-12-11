@@ -34,6 +34,24 @@ class ActivationCache:
         return packed
 
 
+def _make_cached_int_forward(cache: ActivationCache):
+    def forward(linear, x):
+        return linear.forward_packed(cache.get(x))
+
+    return forward
+
+
+def _make_cached_fp_forward(cache: ActivationCache, precision: str):
+    def forward(linear, x):
+        if isinstance(x, PackedInputBundle):
+            return linear.forward_packed(x.for_precision(precision))
+        if isinstance(x, PackedInput):
+            return linear.forward_packed(x)
+        return linear.forward_packed(cache.get(x))
+
+    return forward
+
+
 def _infer_blackwell_role(name: str) -> str:
     leaf = name.rsplit(".", 1)[-1]
     if leaf in ("q_proj", "k_proj", "v_proj", "qkv", "merged_qkv"):
@@ -189,12 +207,9 @@ def quantize_linears(
                             cache = ActivationCache(
                                 siblings[0].pack_input, len(siblings)
                             )
+                            cached_forward = _make_cached_int_forward(cache)
                             for m in siblings:
-
-                                def forward(linear, x, cache=cache):
-                                    return linear.forward_packed(cache.get(x))
-
-                                p.bind(m, "forward", forward)
+                                p.bind(m, "forward", cached_forward)
             else:
                 from robotics_kernels.blackwell.fp4_linear import Fp4CutlassLinear
                 from robotics_kernels.blackwell.fp8_linear import Fp8CutlassLinear
@@ -225,18 +240,9 @@ def quantize_linears(
                                 ),
                                 len(siblings),
                             )
+                            cached_forward = _make_cached_fp_forward(cache, precision)
                             for m in siblings:
-
-                                def forward_fp(linear, x, cache=cache, prec=precision):
-                                    if isinstance(x, PackedInputBundle):
-                                        return linear.forward_packed(
-                                            x.for_precision(prec)
-                                        )
-                                    if isinstance(x, PackedInput):
-                                        return linear.forward_packed(x)
-                                    return linear.forward_packed(cache.get(x))
-
-                                p.bind(m, "forward", forward_fp)
+                                p.bind(m, "forward", cached_forward)
         yield report
     finally:
         p.restore()
