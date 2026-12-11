@@ -5,15 +5,7 @@ import argparse
 import os
 from pathlib import Path
 
-SOURCES = {
-    "fp4": ("fp4_cutlass_linear.cu", "robotics_cutlass_fp4"),
-    "fp8": ("fp8_cutlass_linear.cu", "robotics_cutlass_fp8"),
-    "mxfp8": ("mxfp8_cutlass_linear.cu", "robotics_mxfp8"),
-}
-BACKEND_GROUPS = {
-    "core": ("fp8", "fp4", "mxfp8"),
-    "all": tuple(SOURCES.keys()),
-}
+from robotics_kernels.blackwell.build import BACKEND_GROUPS, SOURCES, build_inputs
 
 
 def main():
@@ -30,16 +22,13 @@ def main():
     args = parser.parse_args()
     root = Path(__file__).resolve().parents[1]
     backends = BACKEND_GROUPS.get(args.backend, (args.backend,))
-    includes = [args.cutlass_root / "include", args.cutlass_root / "tools/util/include"]
-    for path in includes:
-        if not path.is_dir():
-            parser.error(f"Missing CUTLASS directory: {path}")
     os.environ["TORCH_CUDA_ARCH_LIST"] = args.arch
     os.environ.setdefault("MAX_JOBS", "2")
-    from torch.utils.cpp_extension import load
+    from torch.utils.cpp_extension import load  # lazy import: compile-only CLI
 
     for backend in backends:
-        source, namespace = SOURCES[backend]
+        inputs = build_inputs(backend, args.cutlass_root)
+        namespace = inputs["namespace"]
         output = (
             args.build_dir / namespace
             if args.build_dir and len(backends) > 1
@@ -48,9 +37,9 @@ def main():
         output.mkdir(parents=True, exist_ok=True)
         library = load(
             name=namespace + "_ext",
-            sources=[str(root / "src/robotics_kernels/blackwell/csrc" / source)],
+            sources=inputs["sources"],
             build_directory=str(output),
-            extra_include_paths=[str(p) for p in includes],
+            extra_include_paths=inputs["include_paths"],
             extra_cflags=["-O3", "-std=c++17"],
             extra_cuda_cflags=[
                 "-O3",

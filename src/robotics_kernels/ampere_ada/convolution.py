@@ -10,11 +10,11 @@ existing wrapper and pass its already-padded tensor to the convolution.
 
 from dataclasses import dataclass
 from functools import lru_cache
-import os
 
 import torch
 
 from .build import build_inputs as _build_inputs
+from .loader import compile_extension
 
 
 TACTICS = {
@@ -95,26 +95,7 @@ def load_convolution_extension():
 
     if hasattr(torch.ops.robotics_convolution, "fprop"):
         return validated_ops()
-    from torch.utils.cpp_extension import (
-        load,
-    )  # lazy import: compile-only extension loader
-
-    inputs = build_inputs()
-    os.environ.setdefault("MAX_JOBS", "2")
-    load(
-        name="robotics_convolution_ext",
-        sources=inputs["sources"],
-        extra_include_paths=inputs["include_paths"],
-        extra_cflags=["-O3", "-std=c++17"],
-        extra_cuda_cflags=[
-            "-O3",
-            "-std=c++17",
-            "--expt-relaxed-constexpr",
-            "-lineinfo",
-        ],
-        is_python_module=False,
-        verbose=False,
-    )
+    compile_extension("robotics_convolution_ext", "convolution_fprop.cu")
     return validated_ops()
 
 

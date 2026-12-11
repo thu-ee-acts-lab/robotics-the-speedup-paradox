@@ -16,7 +16,8 @@ from typing import Any
 import torch
 from torch import nn
 
-from robotics_kernels.blackwell.extension_loader import (
+from robotics_kernels.blackwell.loader import (
+    cuda_device_capability,
     has_operator,
     load_extension,
     operator_namespace,
@@ -250,21 +251,6 @@ def maybe_load_cutlass_fp4_extension() -> bool:
     if _LOAD_ATTEMPTED:
         return False
     return load_cutlass_fp4_extension()
-
-
-def cuda_device_capability(device: torch.device | int | None = None) -> int | None:
-    if not torch.cuda.is_available():
-        return None
-    if device is None:
-        index = torch.cuda.current_device()
-    elif isinstance(device, int):
-        index = device
-    else:
-        index = (
-            device.index if device.index is not None else torch.cuda.current_device()
-        )
-    major, minor = torch.cuda.get_device_capability(index)
-    return major * 10 + minor
 
 
 def fp4_backend_status(device: torch.device | int | None = None) -> Fp4BackendStatus:

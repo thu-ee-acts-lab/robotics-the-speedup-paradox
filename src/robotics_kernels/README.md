@@ -12,20 +12,23 @@ robotics_kernels/
     packed.py         跨后端统一的 PackedInput / PackedInputBundle 打包激活基类接口
     projections.py    初始化期 BF16 兄弟投影权重拼接与切片（QKV / Gate-Up）
   ampere_ada/         SM80–SM89 整数 GEMM、规则一 PreQuant 与 BF16 CUTLASS 卷积
-    build.py          共享的仓内 CUDA 源码与固定 CUTLASS 头文件解析器
+    build.py          仓内 CUDA 源码与固定 CUTLASS 头文件解析器
+    loader.py         JIT 编译与 Torch C++ 扩展注册封装
     integer.py        INT4/INT8 线性层、共享行量化打包原语（store_quant_row）与整数投影分组
+    convolution.py    BF16 CUTLASS 2D/3D 卷积包装（8 个显式 tactic）
     prequant.py       规则一融合 PreQuant（RMSNorm / LayerNorm / AdaLN / 门控残差 / SiLU×up / BHSD）与 PackedActivations
-    tactics.py        INT4/INT8 显式 GEMM tactic 配置表
-    convolution.py    BF16 CUTLASS 2D/3D 卷积包装（复用 build.py，8 个显式 tactic）
+    tactics.py        INT4/INT8 显式 GEMM tactic 配置表（纯 CPU 可导入）
     csrc/             integer_gemm.cu、convolution_fprop.cu
     third_party/cutlass/ 固定版本构建头文件与许可证
   blackwell/          SM100+/Thor 独立 FP8 / MXFP8 / NVFP4 后端与 Triton PreQuant
-    extension_loader.py 公共 Torch C++ 扩展动态加载与算子注册校验
+    build.py          Blackwell CUDA 源码表与 CUTLASS 头文件解析器（供 tools/build_blackwell.py 复用）
+    loader.py         Torch C++ 扩展动态加载、算子注册与 SM 能力检测
     fp8_linear.py     CUTLASS E4M3 线性层（可选 prefill MXFP8 与 Swap-AB / producer 路径）
     mxfp8_linear.py   CUTLASS MXFP8 block-32 打包、GEMM 与角色路由策略
     fp4_linear.py     CUTLASS NVFP4 W4A4 block-16 线性层与 SwiGLU 融合入口
     prequant.py       Blackwell 统一 Triton 规则一 PreQuant（FP8 / MXFP8 / NVFP4 PTX 打包）与 PackedFpActivations
     csrc/             fp4_cutlass_linear.cu、fp8_cutlass_linear.cu、mxfp8_cutlass_linear.cu 及配套 .cuh
+    LICENSE           MIT 第三方许可证声明
 ```
 
 | 模块 | 格式与职责 | 验证边界 |
@@ -41,7 +44,7 @@ robotics_kernels/
 
 - **整数 Linear 生命周期**：`from_linear → pack_input → forward_packed/forward`；`forward_gelu` 将 GELU / gated GELU 与输入打包合并。激活按行动态 `float32` scale，权重按输出通道静态 scale，INT4 低 nibble 放前一个元素，K 补齐到 128、N 补齐到 8。
 - **规则一 PreQuant 融合**：`ampere_ada/prequant.py` 与 `blackwell/prequant.py` 镜像暴露一致的接口（`prepare_rmsnorm_quant`、`prepare_residual_rmsnorm_quant`、`prepare_layernorm_quant`、`prepare_silu_mul_quant`、`prepare_bhsd_quant`、`prepare_modulation`、`prepare_norm_modulation`、`prepare_residual_norm_modulation`），均返回 `PackedInput` / `PackedInputBundle` 实例。
-- **Tactic 与卷积说明**：整数 8 个显式 tactic 定义在 `ampere_ada/tactics.py`；卷积 tactic 与数值说明见[CONVOLUTION.md](ampere_ada/CONVOLUTION.md)；Cosmos 量化配方见[Cosmos 指南](../../docs/cosmos-quantization.md)。
+- **Tactic 与量化说明**：整数 8 个显式 tactic 定义在 `ampere_ada/tactics.py`，卷积 8 个显式 tactic 定义在 `ampere_ada/convolution.py`；Cosmos 量化配方见[Cosmos 指南](../../docs/cosmos-quantization.md)。
 - **INT / 卷积构建**：固定 CUTLASS revision `982748aa7356fa838c2ea4994ddcb0b2a4b4cefa`（`ampere_ada/third_party/cutlass/`），使用本机 CUDA 工具链按需编译并缓存：
 
 ```bash

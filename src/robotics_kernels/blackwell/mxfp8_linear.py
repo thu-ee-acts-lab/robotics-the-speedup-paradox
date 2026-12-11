@@ -6,7 +6,7 @@ from functools import partial
 import os
 from pathlib import Path
 
-from robotics_kernels.blackwell.extension_loader import (
+from robotics_kernels.blackwell.loader import (
     load_extension,
     operator_namespace,
 )
