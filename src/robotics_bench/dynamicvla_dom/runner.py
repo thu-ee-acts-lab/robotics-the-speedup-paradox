@@ -11,18 +11,12 @@ import subprocess
 import sys
 import time
 
+from robotics_bench.runtime.case_run import write_json
 from robotics_bench.statistics import summarize_episodes
 
 
 def read(path):
     return json.loads(Path(path).read_text())
-
-
-def write(path, value):
-    path = Path(path)
-    temporary = path.with_suffix(path.suffix + ".tmp")
-    temporary.write_text(json.dumps(value, indent=2, allow_nan=False) + "\n")
-    temporary.replace(path)
 
 
 def parser():
@@ -232,11 +226,9 @@ def summarize(output, expected_episodes):
         / len(successful)
         if successful and all("applied_chunks" in row for row in successful)
         else None,
-        "chunk_definition": "Actual completed model generation; includes generated chunks not executed by DOM. Cache pops and held control steps are separate.",
-        "inference_timing": "requests.jsonl model events; action selection and transport are not pure inference timing",
     }
-    write(output / "summary.json", result)
-    write(
+    write_json(output / "summary.json", result)
+    write_json(
         output / "coverage.json",
         dict(
             status="passed",
@@ -250,7 +242,7 @@ def summarize(output, expected_episodes):
         return "N/A" if value is None else f"{value:.6f}"
 
     (output / "summary.md").write_text(
-        f"# DynamicVLA + DOM native evaluation\n\nEpisodes: {len(episodes)}\n\nSuccess rate: {stats['success_rate']:.6f}\n\nMean generated chunks (successful episodes): {fmt(result['mean_chunks_success'])}\n\nMean applied chunks (successful episodes): {fmt(result['mean_applied_chunks_success'])}\n\nMean control steps (failure budget): {fmt(stats['failure_penalized']['mean_control_steps'])}\n\nMean control steps (successful episodes): {fmt(stats['successful_episodes']['mean_control_steps'])}\n\n{result['chunk_definition']}\n"
+        f"# DynamicVLA + DOM native evaluation\n\nEpisodes: {len(episodes)}\n\nSuccess rate: {stats['success_rate']:.6f}\n\nMean generated chunks (successful episodes): {fmt(result['mean_chunks_success'])}\n\nMean applied chunks (successful episodes): {fmt(result['mean_applied_chunks_success'])}\n\nMean control steps (failure budget): {fmt(stats['failure_penalized']['mean_control_steps'])}\n\nMean control steps (successful episodes): {fmt(stats['successful_episodes']['mean_control_steps'])}\n"
     )
     return result
 
@@ -280,7 +272,7 @@ def execute(plan):
         "status": "running",
         "started_at": datetime.now(timezone.utc).isoformat(),
     }
-    write(output / "case-manifest.json", manifest)
+    write_json(output / "case-manifest.json", manifest)
     processes = {}
     streams = []
     previous_sigterm = signal.getsignal(signal.SIGTERM)
@@ -339,7 +331,7 @@ def execute(plan):
         for stream in streams:
             stream.close()
         manifest["finished_at"] = datetime.now(timezone.utc).isoformat()
-        write(output / "case-manifest.json", manifest)
+        write_json(output / "case-manifest.json", manifest)
         signal.signal(signal.SIGTERM, previous_sigterm)
 
 

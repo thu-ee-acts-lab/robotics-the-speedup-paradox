@@ -148,7 +148,6 @@ def test_sigterm_cleans_up_detached_workers(options, tmp_path):
     plan_path.write_text(json.dumps(plan))
     script = (
         "from robotics_bench.dynamicvla_dom import runner; "
-        "runner.require_idle_gpus=lambda selectors: []; "
         f"runner.execute(runner.read({str(plan_path)!r}))"
     )
     environment = {

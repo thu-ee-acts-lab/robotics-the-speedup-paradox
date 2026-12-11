@@ -71,5 +71,4 @@ def validate_native(env, *, seed=0, controls=4):
         "cases": cases,
         "physics_dt_seconds": env.physics_dt,
         "frame_skip": env.frame_skip,
-        "note": "Fractional blending is a command approximation; these checks establish unchanged native endpoint and constant-command behavior.",
     }

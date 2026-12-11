@@ -2,9 +2,9 @@
 
 from collections import defaultdict
 import csv
-import json
 from pathlib import Path
 
+from robotics_bench.runtime.case_run import write_json
 from robotics_bench.statistics import summarize_episodes
 
 
@@ -65,12 +65,9 @@ def write_summary(output, rows, *, complete):
         "complete": complete,
         "step_unit": "kinetix_control_steps",
         "time_domain": "virtual_native_physics",
-        "measured_speedup": None,
         "cells": cells,
     }
-    (output / "summary.json").write_text(
-        json.dumps(report, indent=2, allow_nan=False) + "\n"
-    )
+    write_json(output / "summary.json", report)
     with (output / "summary.csv").open("w", newline="") as stream:
         writer = csv.DictWriter(stream, fieldnames=list(cells[0]))
         writer.writeheader()
@@ -79,8 +76,6 @@ def write_summary(output, rows, *, complete):
         "# Kinetix latency-quality evaluation",
         "",
         f"Status: {'complete' if complete else 'partial'}. Failed episodes use their declared control-step budgets.",
-        "",
-        "Virtual latency replay; host runtime is not a measured target-hardware speedup.",
         "",
         "| Task | Flow steps | Delay (ms) | Episodes | Success rate | Failure-budget mean steps | Success-only mean steps |",
         "| --- | ---: | ---: | ---: | ---: | ---: | ---: |",

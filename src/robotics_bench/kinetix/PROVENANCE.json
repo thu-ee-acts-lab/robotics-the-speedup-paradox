@@ -84,30 +84,6 @@
     },
     {
       "component": "kinetix",
-      "source_path": "environment/wrappers.py",
-      "owned_path": "native/kinetix/environment/wrappers.py",
-      "source_sha256": "b3e86d334b443f90c8a732f3a44560231959da4f3602880d40c80a2ab8740937"
-    },
-    {
-      "component": "kinetix",
-      "source_path": "pcg/__init__.py",
-      "owned_path": "native/kinetix/pcg/__init__.py",
-      "source_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
-    },
-    {
-      "component": "kinetix",
-      "source_path": "pcg/pcg.py",
-      "owned_path": "native/kinetix/pcg/pcg.py",
-      "source_sha256": "c62a20f05e3edb4c7045458efa3785c694cd1261f2e328c47dace7d847c94100"
-    },
-    {
-      "component": "kinetix",
-      "source_path": "pcg/pcg_state.py",
-      "owned_path": "native/kinetix/pcg/pcg_state.py",
-      "source_sha256": "120b0aba31b70f4b592f243db99963e441a7f3c7e1cf61aa89b6ba2063bd797f"
-    },
-    {
-      "component": "kinetix",
       "source_path": "render/__init__.py",
       "owned_path": "native/kinetix/render/__init__.py",
       "source_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
@@ -123,12 +99,6 @@
       "source_path": "render/renderer_symbolic_common.py",
       "owned_path": "native/kinetix/render/renderer_symbolic_common.py",
       "source_sha256": "9a862f8b767e662b67e48a4d80f61bcc77bec3d1a71035e86518bde3b645eb88"
-    },
-    {
-      "component": "kinetix",
-      "source_path": "render/renderer_symbolic_entity.py",
-      "owned_path": "native/kinetix/render/renderer_symbolic_entity.py",
-      "source_sha256": "b91b6fbba88cee94ae0034b34799a6744bd48c6392f1e1cf95b52864daebb638"
     },
     {
       "component": "kinetix",

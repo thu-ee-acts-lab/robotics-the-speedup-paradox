@@ -6,7 +6,7 @@ from pathlib import Path
 import time
 import traceback
 
-from robotics_bench.dynamicvla_dom.runner import write
+from robotics_bench.runtime.case_run import write_json
 
 
 def append(stream, value):
@@ -19,7 +19,7 @@ def run(args):
     import torch
     import zmq
 
-    from robotics_bench.engines.dynamicvla import DynamicVLAEngine
+    from robotics_bench.dynamicvla_dom.engine import DynamicVLAEngine
 
     output = args.output_dir
     torch.manual_seed(args.seed)
@@ -47,7 +47,7 @@ def run(args):
     last_received = started
     try:
         engine.load()
-        write(output / "engine.json", engine.describe())
+        write_json(output / "engine.json", engine.describe())
         actions.send_pyobj({"vla": "dynamicvla-native", "epoch": 0})
         last_received = time.monotonic()
         with (
@@ -124,7 +124,7 @@ def run(args):
                         }
                     )
                     np.savez(snapshots / f"{episode:06d}.npz", **arrays)
-                    write(
+                    write_json(
                         snapshots / f"{episode:06d}.json",
                         {
                             key: message[key]
@@ -169,8 +169,8 @@ def run(args):
                         else None,
                     },
                 )
-        write(output / "engine.json", engine.describe())
-        write(
+        write_json(output / "engine.json", engine.describe())
+        write_json(
             output / "client-status.json",
             dict(
                 status="completed",
@@ -207,7 +207,7 @@ def main():
     try:
         run(args)
     except BaseException as error:
-        write(
+        write_json(
             args.output_dir / "client-status.json",
             dict(status="failed", error=str(error)),
         )

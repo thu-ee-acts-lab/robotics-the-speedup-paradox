@@ -51,8 +51,6 @@ class KinetixFlowPolicy:
             "action_horizon": self.action_horizon,
             "parameter_count": sum(x.size for x in jax.tree.leaves(loaded)),
             "parameter_dtypes": sorted({str(x.dtype) for x in jax.tree.leaves(loaded)}),
-            "checkpoint_structure_and_shapes_checked": True,
-            "quantized_kernel": False,
         }
 
     def reset(self, seed):

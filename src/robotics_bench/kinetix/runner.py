@@ -21,13 +21,12 @@ def run_episode(
 ):
     import numpy as np
 
-    for name, value in (("seed", seed), ("flow_steps", flow_steps)):
-        if type(value) is not int or value < (0 if name == "seed" else 1):
-            raise ValueError(f"Invalid {name}")
-    if seed >= 2**32:
+    if seed < 0 or seed >= 2**32:
         raise ValueError("seed must fit an unsigned 32-bit integer")
+    if flow_steps < 1:
+        raise ValueError("flow_steps must be >= 1")
     budget = env.max_steps if max_steps is None else max_steps
-    if type(budget) is not int or not 0 < budget <= env.max_steps:
+    if not 0 < budget <= env.max_steps:
         raise ValueError("max_steps must be within the native episode budget")
     plan = delay_plan(
         latency_ms,
@@ -75,8 +74,6 @@ def run_episode(
                     "requested_latency_ms": plan["requested_latency_ms"],
                     "effective_latency_ms": plan["effective_latency_ms"],
                     "host_policy_call_seconds": elapsed,
-                    "host_time_advances_simulation": False,
-                    "action_sha256": hashlib.sha256(chunk.tobytes()).hexdigest(),
                     "action_abs_max": float(np.abs(chunk).max()),
                 }
             )

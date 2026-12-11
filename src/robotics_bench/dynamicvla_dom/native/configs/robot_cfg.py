@@ -56,44 +56,16 @@ class FrankaActionCfg(ActionCfg):
     )
 
 
-@configclass
-class PiperActionCfg(ActionCfg):
-    arm_action = DifferentialInverseKinematicsActionCfg(
-        asset_name="robot",
-        joint_names=["joint[1-6]"],
-        body_name="gripper_base",
-        controller=DifferentialIKControllerCfg(
-            command_type="pose", use_relative_mode=False, ik_method="dls"
-        ),
-        body_offset=DifferentialInverseKinematicsActionCfg.OffsetCfg(
-            pos=[0.0, 0.0, 0.137]
-        ),
-    )
-    gripper_action = mdp.BinaryJointPositionActionCfg(
-        asset_name="robot",
-        joint_names=["joint8", "joint7"],
-        open_command_expr={"joint8": -0.035, "joint7": 0.035},
-        close_command_expr={"joint8": 0.0, "joint7": 0.0},
-    )
-
-
 def get_body_name(robot: str) -> str:
     if robot == "franka":
         return "panda_hand"
-    elif robot == "piper":
-        return "gripper_base"
-    else:
-        raise ValueError("Unknown robot: %s" % robot)
+    raise ValueError("Unknown robot: %s" % robot)
 
 
 def get_robot_cfg(robot: str) -> ArticulationCfg:
-    if robot == "franka":
-        cfg = FRANKA_PANDA_HIGH_PD_CFG.replace(prim_path="{ENV_REGEX_NS}/Robot")
-    elif robot == "piper":
-        raise ValueError("Piper is not supported by this initial DOM adapter")
-    else:
+    if robot != "franka":
         raise ValueError("Unknown robot: %s" % robot)
-
+    cfg = FRANKA_PANDA_HIGH_PD_CFG.replace(prim_path="{ENV_REGEX_NS}/Robot")
     cfg.spawn.semantic_tags = [("class", "ROBOT")]
     return cfg
 
@@ -101,57 +73,34 @@ def get_robot_cfg(robot: str) -> ArticulationCfg:
 def get_robot_action_cfg(robot: str) -> ActionCfg:
     if robot == "franka":
         return FrankaActionCfg()
-    elif robot == "piper":
-        return PiperActionCfg()
-    else:
-        raise ValueError("Unknown robot: %s" % robot)
+    raise ValueError("Unknown robot: %s" % robot)
 
 
 def get_ee_frame_cfg(robot: str) -> FrameTransformerCfg:
+    if robot != "franka":
+        raise ValueError("Unknown robot: %s" % robot)
     marker_cfg = FRAME_MARKER_CFG.copy()
     marker_cfg.markers["frame"].scale = (0.1, 0.1, 0.1)
     marker_cfg.prim_path = "/Visuals/FrameTransformer"
-
-    if robot == "franka":
-        return FrameTransformerCfg(
-            prim_path="{ENV_REGEX_NS}/Robot/panda_link0",
-            debug_vis=False,
-            visualizer_cfg=marker_cfg,
-            target_frames=[
-                FrameTransformerCfg.FrameCfg(
-                    prim_path="{ENV_REGEX_NS}/Robot/panda_hand",
-                    name="end_effector",
-                    offset=OffsetCfg(pos=[0.0, 0.0, 0.1034]),
-                ),
-            ],
-        )
-    elif robot == "piper":
-        return FrameTransformerCfg(
-            prim_path="{ENV_REGEX_NS}/Robot/base_link",
-            debug_vis=False,
-            visualizer_cfg=marker_cfg,
-            target_frames=[
-                FrameTransformerCfg.FrameCfg(
-                    prim_path="{ENV_REGEX_NS}/Robot/gripper_base",
-                    name="end_effector",
-                    offset=OffsetCfg(pos=[0.0, 0.0, 0.1334]),
-                ),
-            ],
-        )
-    else:
-        raise ValueError("Unknown robot: %s" % robot)
+    return FrameTransformerCfg(
+        prim_path="{ENV_REGEX_NS}/Robot/panda_link0",
+        debug_vis=False,
+        visualizer_cfg=marker_cfg,
+        target_frames=[
+            FrameTransformerCfg.FrameCfg(
+                prim_path="{ENV_REGEX_NS}/Robot/panda_hand",
+                name="end_effector",
+                offset=OffsetCfg(pos=[0.0, 0.0, 0.1034]),
+            ),
+        ],
+    )
 
 
 def get_wrist_camera_cfg(robot: str) -> dict:
-    if robot == "franka":
-        prim_path = "/Robot/panda_hand/WristCamera"
-    elif robot == "piper":
-        prim_path = "/Robot/gripper_base/WristCamera"
-    else:
+    if robot != "franka":
         raise ValueError("Unknown robot: %s" % robot)
-
     return {
-        "prim_path": prim_path,
+        "prim_path": "/Robot/panda_hand/WristCamera",
         "pos": [0.065, 0.0, 0.0],
         "quat": [0, 0.7071068, 0.7071068, 0],
         "convention": "opengl",
@@ -161,7 +110,4 @@ def get_wrist_camera_cfg(robot: str) -> dict:
 def get_robot_name(usd_path: str) -> str:
     if usd_path.endswith("panda_instanceable.usd"):
         return "franka"
-    elif usd_path.endswith("piper.usd"):
-        return "piper"
-    else:
-        raise ValueError("Unknown robot name: %s" % usd_path)
+    raise ValueError("Unknown robot name: %s" % usd_path)
