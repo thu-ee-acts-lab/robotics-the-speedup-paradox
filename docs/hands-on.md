@@ -293,25 +293,9 @@ bash benchmarks/dynamic/kinetix/run.sh \
 
 <a id="analysis"></a>
 
-## 6. 回合记录、轨迹与实机实验
+## 6. 回合记录与汇总
 
-使用三类互补记录：每回合结果、推理/chunk事件，以及机器人实测轨迹。实机实验（§4.6）由控制器导出开始/成功/超时事件、执行指令和末端实测位置；本仓的共享工具分析这些数据，机器人驱动由对应平台控制器负责。
-
-先用样例检查轨迹分析入口：
-
-```bash
-"$ROBOTICS_CPU_PYTHON" tools/embodied/trajectory_metrics.py \
-  --input tools/embodied/examples/smooth.csv --frame synthetic \
-  --include-series --output "$ROBOTICS_RUN/trajectory-example.json"
-"$KINETIX_ANALYSIS_PYTHON" tools/embodied/plot_trajectory.py \
-  --input tools/embodied/examples/smooth.csv tools/embodied/examples/perturbed.csv \
-  --labels smooth perturbed --frame synthetic \
-  --output "$ROBOTICS_RUN/trajectory-example.png"
-```
-
-再替换为每回合一份的实测CSV，包含 `t,x,y,z`，单位为秒、米，或通过参数显式声明单位。比较时保持坐标系、采样和滤波一致。速度使用实际相邻时间差；加速度和jerk要求均匀采样，否则输出null并在 `missing_reasons` 中说明原因。成功任务耗时使用开始到终止时间，失败回合在总体步数统计中使用声明预算。
-
-静态case输出用 `tools/summarize_experiment.py --input RUN --per-task`；LingBot作者evaluator报告用 `score_reports.py`，其归一化动作稳定性评分与笛卡尔SI单位jerk分别报告。[轨迹指南](../tools/embodied/README.md)说明输入列、单位、缺失值和绘图。
+使用两类互补记录：每回合结果（`episodes.jsonl`）与推理/chunk 事件。静态 case 输出用 `tools/summarize_experiment.py --input RUN --per-task` 汇总；LingBot 评测报告使用 `benchmarks/static/lingbot_robotwin/score_reports.py`。
 
 ## 7. 找到结果并继续实验
 

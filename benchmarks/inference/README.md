@@ -15,7 +15,7 @@ Start with the [hands-on timing example](../../docs/hands-on.en.md#hardware) or 
 
 The model forward implementations live in `src/robotics_bench/models/`: PaliGemma/Gemma/SigLIP for PI0.5, and policy/sampler/DiT for Cosmos. Install their loader, framework and VAE/attention dependencies in the model environment. The source directories include their original hashes and licenses.
 
-Activate the matching model environment. Copy `benchmarks/static/<case>/paths.env.example` to `.local/`, fill in your paths, and source that file. Prepare missing weights with `tools/prepare_resources.py`; the benchmark loads local resources.
+Activate the matching model environment and prepare missing weights with `tools/prepare_resources.py`; pass local resource paths via CLI flags.
 
 ```bash
 python benchmarks/inference/run.py \

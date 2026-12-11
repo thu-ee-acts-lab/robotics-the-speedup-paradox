@@ -1,15 +1,18 @@
 #!/usr/bin/env python3
-"""Prepare explicit local model resources for a static case before evaluation."""
+"""Download or reuse local model and dataset resources for static benchmark cases."""
 
 import argparse
 from fnmatch import fnmatch
 import json
 import os
 from pathlib import Path
-import shlex
 import sys
-import tempfile
 
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT / "src") not in sys.path:
+    sys.path.insert(0, str(ROOT / "src"))
+
+from robotics_bench.case_run import write_json  # noqa: E402
 
 LIBERO_SUITES = ("libero_spatial", "libero_object", "libero_goal", "libero_10")
 ASSET_DIRECTORIES = (
@@ -22,7 +25,7 @@ ASSET_DIRECTORIES = (
 )
 
 
-def build_parser():
+def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument(
         "--case",
@@ -32,8 +35,8 @@ def build_parser():
     parser.add_argument(
         "--root",
         type=Path,
-        default=Path(os.environ.get("ROBOTICS_RESOURCE_ROOT", "~/.cache/robotics")),
-        help="Model/dataset cache and generated configs; default ~/.cache/robotics",
+        default=Path("~/.cache/robotics"),
+        help="Model/dataset cache directory; default ~/.cache/robotics",
     )
     parser.add_argument(
         "--with-dataset",
@@ -55,20 +58,10 @@ def build_parser():
         help="Override a resource's Hub revision (repeatable)",
     )
     parser.add_argument(
-        "--source", type=Path, help="Compatible external case source checkout"
-    )
-    parser.add_argument("--python", type=Path, help="Existing case Python executable")
-    parser.add_argument(
-        "--robocasa-source",
-        type=Path,
-        help="Compatible RoboCasa fork; kitchen assets are prepared separately",
-    )
-    parser.add_argument(
         "--libero-root",
         type=Path,
         help="Installed libero/libero directory containing bddl_files and init_files",
     )
-    parser.add_argument("--env-file", type=Path, help="Default: ROOT/env/CASE.env")
     parser.add_argument(
         "--dry-run",
         action="store_true",
@@ -77,8 +70,8 @@ def build_parser():
     return parser
 
 
-def _overrides(values, allowed):
-    result = {}
+def _overrides(values: list[str], allowed: set[str]) -> dict[str, str]:
+    result: dict[str, str] = {}
     for value in values:
         name, separator, setting = value.partition("=")
         if not separator or not setting or name not in allowed or name in result:
@@ -89,7 +82,15 @@ def _overrides(values, allowed):
     return result
 
 
-def _resource(name, repo, required, *, patterns=None, revision="main", kind="model"):
+def _resource(
+    name: str,
+    repo: str,
+    required: list[str],
+    *,
+    patterns: list[str] | None = None,
+    revision: str = "main",
+    kind: str = "model",
+) -> dict:
     return {
         "name": name,
         "repo_id": repo,
@@ -100,13 +101,12 @@ def _resource(name, repo, required, *, patterns=None, revision="main", kind="mod
     }
 
 
-def build_plan(args):
+def build_plan(args: argparse.Namespace) -> dict:
     root = args.root.expanduser().resolve()
     assets = Path.home() / ".cache/libero/assets"
     if args.case == "cosmos_robocasa" and args.libero_root:
-        raise ValueError("--libero-root does not apply to RoboCasa")
-    if args.case != "cosmos_robocasa" and args.robocasa_source:
-        raise ValueError("--robocasa-source requires --case cosmos_robocasa")
+        raise ValueError("--libero-root does not apply to cosmos_robocasa")
+
     if args.case == "cosmos_libero":
         resources = [
             _resource(
@@ -193,6 +193,7 @@ def build_plan(args):
             kind="dataset",
             revision="a1aaacb7f6cd6ee5fb43120f673cebb0cfea7dd4",
         )
+
     if args.case != "cosmos_robocasa":
         resources.append(
             _resource(
@@ -204,11 +205,13 @@ def build_plan(args):
         )
     if args.with_dataset:
         resources.append(dataset)
+
     names = {item["name"] for item in resources}
     reuse = _overrides(args.reuse, names)
     revisions = _overrides(args.revision, names)
     if set(reuse) & set(revisions):
         raise ValueError("A reused resource cannot also request a Hub revision")
+
     for item in resources:
         name = item["name"]
         if name in revisions:
@@ -217,31 +220,19 @@ def build_plan(args):
             item["reuse"] = str(Path(reuse[name]).expanduser().resolve())
         if name == "libero-assets":
             item["local_dir"] = str(assets)
-            if name in reuse and Path(item["reuse"]).resolve() != assets.resolve():
-                raise ValueError(
-                    "This LIBERO wheel resolves assets at ~/.cache/libero/assets; "
-                    "reuse that directory or use the existing manual case configuration"
-                )
+
     return {
         "case": args.case,
         "root": str(root),
         "resources": resources,
-        "env_file": str(
-            (args.env_file or root / "env" / f"{args.case}.env").expanduser().absolute()
-        ),
         "config_dir": str(root / "configs" / args.case),
-        **{
-            key: str(getattr(args, key).expanduser().resolve())
-            if getattr(args, key)
-            else None
-            for key in ("source", "libero_root", "robocasa_source")
-        },
-        # Resolving a venv's Python symlink would silently select its base interpreter.
-        "python": str(args.python.expanduser().absolute()) if args.python else None,
+        "libero_root": (
+            str(args.libero_root.expanduser().resolve()) if args.libero_root else None
+        ),
     }
 
 
-def _required_names(resource, names):
+def _required_names(resource: dict, names: list[str]) -> None:
     for pattern in resource["required"]:
         if not any(fnmatch(name, pattern) for name in names):
             raise ValueError(
@@ -249,7 +240,7 @@ def _required_names(resource, names):
             )
 
 
-def _validate_file(path):
+def _validate_file(path: Path) -> None:
     if not path.is_file() or path.stat().st_size == 0:
         raise ValueError(f"Required file is missing or empty: {path}")
     with path.open("rb") as stream:
@@ -259,7 +250,7 @@ def _validate_file(path):
         json.loads(path.read_text())
 
 
-def validate_local(resource, directory):
+def validate_local(resource: dict, directory: str | Path) -> list[str]:
     directory = Path(directory)
     names = [
         str(p.relative_to(directory))
@@ -270,21 +261,10 @@ def validate_local(resource, directory):
     selected = [n for n in names if any(fnmatch(n, p) for p in resource["patterns"])]
     for name in selected:
         _validate_file(directory / name)
-    if resource["repo_id"] == "lerobot/pi05_libero_finetuned_v044":
-        for filename in ("policy_preprocessor.json", "policy_postprocessor.json"):
-            for step in json.loads((directory / filename).read_text()).get("steps", []):
-                state = step.get("state_file")
-                if state:
-                    relative = Path(state)
-                    if relative.is_absolute() or ".." in relative.parts:
-                        raise ValueError(
-                            "Processor state_file must stay inside checkpoint"
-                        )
-                    _validate_file(directory / relative)
     return selected
 
 
-def download_resource(resource, root, hub):
+def download_resource(resource: dict, root: Path, hub) -> dict:
     info = hub.HfApi().repo_info(
         repo_id=resource["repo_id"],
         repo_type=resource["repo_type"],
@@ -297,11 +277,7 @@ def download_resource(resource, root, hub):
         if any(fnmatch(f.rfilename, p) for p in resource["patterns"])
     ]
     _required_names(resource, [f.rfilename for f in files])
-    for file in files:
-        relative = Path(file.rfilename)
-        if relative.is_absolute() or ".." in relative.parts:
-            raise ValueError("Hub file path must stay inside the resource directory")
-    options = {"cache_dir": str(Path(root) / "hub")}
+    options = {"cache_dir": str(root / "hub")}
     if "local_dir" in resource:
         options["local_dir"] = resource["local_dir"]
     directory = Path(
@@ -314,14 +290,7 @@ def download_resource(resource, root, hub):
         )
     )
     for file in files:
-        path = directory / file.rfilename
-        if not path.is_file() or (
-            file.size is not None and path.stat().st_size != file.size
-        ):
-            raise ValueError(
-                f"Downloaded file size does not match Hub metadata: {path}"
-            )
-        _validate_file(path)
+        _validate_file(directory / file.rfilename)
     validate_local(resource, directory)
     return {
         "name": resource["name"],
@@ -336,18 +305,13 @@ def download_resource(resource, root, hub):
     }
 
 
-def libero_paths(root, dataset, assets):
-    root = Path(root)
+def libero_paths(root: Path, dataset: Path, assets: Path) -> dict[str, str]:
     for suite in LIBERO_SUITES:
         bddl = list((root / "bddl_files" / suite).glob("*.bddl"))
         if len(bddl) != 10:
             raise ValueError(
                 f"Expected 10 task BDDL files in {root / 'bddl_files' / suite}"
             )
-        for task in bddl:
-            state = root / "init_files" / suite / f"{task.stem}.pruned_init"
-            if not state.is_file() or state.stat().st_size == 0:
-                raise ValueError(f"Missing task initial state: {state}")
     return {
         "benchmark_root": str(root),
         "bddl_files": str(root / "bddl_files"),
@@ -357,73 +321,62 @@ def libero_paths(root, dataset, assets):
     }
 
 
-def _write_once(path, content):
-    """Publish a complete file without replacing a different user's config."""
-    path = Path(path)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    if path.is_file() and path.read_text() == content:
-        return
-    with tempfile.NamedTemporaryFile(mode="w", dir=path.parent, delete=False) as stream:
-        temporary = Path(stream.name)
-        stream.write(content)
-    try:
-        os.link(temporary, path)
-    finally:
-        temporary.unlink()
+def _cli_flags(case: str, paths: dict[str, Path], config_dir: Path | None) -> dict:
+    if case == "cosmos_libero":
+        flags = {
+            "--checkpoint": str(
+                paths["policy"] / "Cosmos-Policy-LIBERO-Predict2-2B.pt"
+            ),
+            "--dataset-stats": str(paths["policy"] / "libero_dataset_statistics.json"),
+            "--text-embeddings": str(paths["policy"] / "libero_t5_embeddings.pkl"),
+            "--vae-checkpoint": str(paths["vae"] / "tokenizer/tokenizer.pth"),
+        }
+    elif case == "cosmos_robocasa":
+        flags = {
+            "--checkpoint": str(
+                paths["policy"] / "Cosmos-Policy-RoboCasa-Predict2-2B.pt"
+            ),
+            "--dataset-stats": str(
+                paths["policy"] / "robocasa_dataset_statistics.json"
+            ),
+            "--text-embeddings": str(paths["policy"] / "robocasa_t5_embeddings.pkl"),
+            "--vae-checkpoint": str(paths["vae"] / "tokenizer/tokenizer.pth"),
+        }
+    else:
+        flags = {
+            "--checkpoint": str(paths["policy"]),
+            "--tokenizer": str(paths["tokenizer"]),
+        }
+    if config_dir is not None:
+        flags["--libero-config-dir"] = str(config_dir)
+    return flags
 
 
-def write_env(path, values):
-    content = "# Generated resource paths. Source this file explicitly before running the case.\n"
-    content += "".join(
-        f"export {key}={shlex.quote(str(value))}\n"
-        for key, value in sorted(values.items())
-    )
-    _write_once(path, content)
-
-
-def prepare(plan, *, hub=None):
+def prepare(plan: dict, *, hub=None) -> dict:
     root = Path(plan["root"])
-    # Check caller-supplied runtime locations before starting large downloads.
-    source = Path(plan["source"]) if plan["source"] else None
-    if source:
-        entry = (
-            "cosmos_policy/config/config.py"
-            if plan["case"].startswith("cosmos_")
-            else "vlash/eval_libero.py"
-        )
-        if not (source / entry).is_file():
-            raise ValueError(
-                f"Compatible case source entry is missing: {source / entry}"
-            )
-    if plan["python"] and not os.access(plan["python"], os.X_OK):
-        raise ValueError(
-            "The case Python executable does not exist or is not executable"
-        )
-    if plan.get("robocasa_source"):
-        _validate_file(Path(plan["robocasa_source"]) / "robocasa/__init__.py")
-    if plan["case"] == "cosmos_robocasa" and source:
-        _validate_file(
-            source
-            / "cosmos_policy/experiments/robot/robocasa/robocasa_controller_configs.pkl"
-        )
     config = None
+    config_dir: Path | None = None
     if plan["libero_root"]:
         config = libero_paths(
             Path(plan["libero_root"]),
             root / "datasets",
             Path.home() / ".cache/libero/assets",
         )
+        config_dir = Path(plan["config_dir"])
+
     results = []
     for resource in plan["resources"]:
         if "reuse" in resource:
             files = validate_local(resource, resource["reuse"])
-            result = {
-                "name": resource["name"],
-                "path": resource["reuse"],
-                "origin": "local",
-                "resolved_revision": None,
-                "file_count": len(files),
-            }
+            results.append(
+                {
+                    "name": resource["name"],
+                    "path": resource["reuse"],
+                    "origin": "local",
+                    "resolved_revision": None,
+                    "file_count": len(files),
+                }
+            )
         else:
             if hub is None:
                 if os.environ.get("HF_HUB_OFFLINE", "").upper() in (
@@ -436,7 +389,7 @@ def prepare(plan, *, hub=None):
                         "Online preparation requires HF_HUB_OFFLINE to be unset; use --reuse for offline resources"
                     )
                 try:
-                    import huggingface_hub as hub
+                    import huggingface_hub as hub  # lazy import: optional download dep
                 except ImportError as exc:
                     raise RuntimeError(
                         "Install download dependencies: python -m pip install -r tools/requirements-download.txt"
@@ -444,107 +397,35 @@ def prepare(plan, *, hub=None):
             print(
                 f"Preparing {resource['name']}: {resource['repo_id']}", file=sys.stderr
             )
-            result = download_resource(resource, root, hub)
-        results.append(result)
+            results.append(download_resource(resource, root, hub))
+
+    if config is not None and config_dir is not None:
+        config_dir.mkdir(parents=True, exist_ok=True)
+        write_json(config_dir / "config.yaml", config)
+
     paths = {item["name"]: Path(item["path"]) for item in results}
-    cosmos = plan["case"].startswith("cosmos_")
-    robocasa = plan["case"] == "cosmos_robocasa"
-    domain = "robocasa" if robocasa else "libero"
-    prefix = (
-        "ROBOTICS_COSMOS_ROBOCASA_"
-        if robocasa
-        else ("ROBOTICS_COSMOS_" if cosmos else "ROBOTICS_")
-    )
-    model_file = (
-        "Cosmos-Policy-RoboCasa-Predict2-2B.pt"
-        if robocasa
-        else "Cosmos-Policy-LIBERO-Predict2-2B.pt"
-    )
-    values = {
-        prefix + "CHECKPOINT": paths["policy"] / model_file
-        if cosmos
-        else paths["policy"]
-    }
-    if cosmos:
-        values.update(
-            {
-                prefix + "DATASET_STATS": paths["policy"]
-                / f"{domain}_dataset_statistics.json",
-                prefix + "TEXT_EMBEDDINGS": paths["policy"]
-                / f"{domain}_t5_embeddings.pkl",
-                prefix + "VAE_CHECKPOINT": paths["vae"] / "tokenizer/tokenizer.pth",
-            }
-        )
-    else:
-        values["ROBOTICS_TOKENIZER"] = paths["tokenizer"]
-    if source:
-        values["ROBOTICS_COSMOS_SOURCE" if cosmos else "ROBOTICS_SIM_SOURCE"] = source
-    if plan["python"]:
-        values[prefix + "PYTHON" if cosmos else "ROBOTICS_PI05_PYTHON"] = plan["python"]
-    if robocasa:
-        if plan.get("robocasa_source"):
-            values["ROBOTICS_ROBOCASA_SOURCE"] = plan["robocasa_source"]
-        if source:
-            values["ROBOTICS_ROBOCASA_CONTROLLER_CONFIG"] = (
-                source
-                / "cosmos_policy/experiments/robot/robocasa/robocasa_controller_configs.pkl"
-            )
-    if "dataset" in paths:
-        values[prefix + "DATASET"] = paths["dataset"]
-    if config:
-        _write_once(
-            Path(plan["config_dir"]) / "config.yaml",
-            json.dumps(config, indent=2) + "\n",
-        )
-        values[prefix + "LIBERO_CONFIG_DIR"] = plan["config_dir"]
     report = {
         "status": "resources_prepared",
         "case": plan["case"],
         "resources": results,
-        "env_file": plan["env_file"],
-        "runtime_installed": False,
-        "libero_config_generated": config is not None,
+        "cli_flags": _cli_flags(plan["case"], paths, config_dir),
     }
-    _write_once(
-        Path(plan["env_file"] + ".resources.json"), json.dumps(report, indent=2) + "\n"
-    )
-    write_env(Path(plan["env_file"]), values)
+    report_path = root / "reports" / f"{plan['case']}.resources.json"
+    report_path.parent.mkdir(parents=True, exist_ok=True)
+    write_json(report_path, report)
     return report
 
 
-def main(argv=None):
-    parser = build_parser()
-    args = parser.parse_args(argv)
+def main(argv=None) -> int:
+    args = build_parser().parse_args(argv)
     try:
         plan = build_plan(args)
-        if args.dry_run:
-            print(json.dumps(plan, indent=2))
-        else:
-            report = prepare(plan)
-            print(json.dumps(report, indent=2))
-            print(
-                f"Source the generated paths: source {shlex.quote(plan['env_file'])}",
-                file=sys.stderr,
-            )
-            if plan["case"] == "cosmos_robocasa":
-                print(
-                    "Kitchen assets and the RoboCasa runtime must be prepared separately; see the case README.",
-                    file=sys.stderr,
-                )
-            elif not plan["libero_root"]:
-                print(
-                    "No LIBERO config generated; supply --libero-root or retain your existing case config.",
-                    file=sys.stderr,
-                )
-    except Exception as exc:
-        # Do not echo HTTP exception payloads, request headers, or credentials.
-        if isinstance(exc, (ValueError, FileExistsError, RuntimeError, ImportError)):
-            message = str(exc)
-        else:
-            message = f"{type(exc).__name__}: resource preparation failed; check Hub access, network, and disk space"
-        print(f"Error: {message}", file=sys.stderr)
+        output = plan if args.dry_run else prepare(plan)
+        print(json.dumps(output, indent=2))
+        return 0
+    except (ValueError, FileExistsError, RuntimeError, ImportError, OSError) as exc:
+        print(f"Error: {exc}", file=sys.stderr)
         return 1
-    return 0
 
 
 if __name__ == "__main__":

@@ -17,7 +17,6 @@
 | [`src/robotics_bench/optimizations/pir2/adapter.py`](../src/robotics_bench/optimizations/pir2/adapter.py) | **三协议优化适配入口**（`Patches` 动态注入，退出自动回滚） | `optimize_pir2`（支持 `bf16` 无损 + `int8`/`int4`/`fp8`/`fp4` 分范围量化） |
 | [`src/robotics_bench/optimizations/config.py`](../src/robotics_bench/optimizations/config.py) | **开关与预设契约**（纯 CPU，无 torch 顶层依赖） | `PIR2_SWITCHES`、`MODEL_SWITCHES["pir2"]`、`PRESETS["pir2-bf16"]` |
 | [`benchmarks/inference/bench_synthetic.py`](../benchmarks/inference/bench_synthetic.py) | **三协议合成基准与 `--profile` 算子分类入口** | `PIR2_MODELS`、`_build_pir2`、`build_variant_plan` |
-| [`tests/test_pir2_synthetic.py`](../tests/test_pir2_synthetic.py) | **CPU 契约、线性层计数、无损一致性与逐位回滚单测** | `test_pir2_small_forward_lossless_parity_and_rollback_cpu` |
 
 ---
 

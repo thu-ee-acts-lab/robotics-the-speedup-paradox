@@ -293,25 +293,9 @@ The §4.5 study takes a different, four-profile CSV format and validates all N=1
 
 <a id="analysis"></a>
 
-## 6. Task records, trajectories and physical experiments
+## 6. Episode records and summaries
 
-Use three complementary records: outcome per episode, inference/chunk events, and measured robot trajectories. For physical experiments (§4.6), the robot controller supplies start/success/timeout events, executed commands and measured end-effector positions. This repository's shared tools analyze those exports; robot actuation remains in the platform controller.
-
-Before analyzing robot data, run the trajectory example:
-
-```bash
-"$ROBOTICS_CPU_PYTHON" tools/embodied/trajectory_metrics.py \
-  --input tools/embodied/examples/smooth.csv --frame synthetic \
-  --include-series --output "$ROBOTICS_RUN/trajectory-example.json"
-"$KINETIX_ANALYSIS_PYTHON" tools/embodied/plot_trajectory.py \
-  --input tools/embodied/examples/smooth.csv tools/embodied/examples/perturbed.csv \
-  --labels smooth perturbed --frame synthetic \
-  --output "$ROBOTICS_RUN/trajectory-example.png"
-```
-
-Replace the synthetic CSVs with one measured trajectory per episode, containing `t,x,y,z` in seconds and meters (or declare units explicitly). Use a fixed coordinate frame and matched sampling/filtering for comparisons. Velocity uses the actual adjacent timestamp differences. Acceleration and jerk require uniformly sampled positions; otherwise the tool emits null values with `missing_reasons`. Successful-only task time uses start-to-terminal timestamps, while failures contribute their declared budget to overall step summaries.
-
-For static case outputs, use `tools/summarize_experiment.py --input RUN --per-task`. For LingBot evaluator reports use `score_reports.py`; its normalized action-stability score has a different definition from Cartesian SI-unit jerk. The [trajectory guide](../tools/embodied/README.md) describes columns, units, missing values and plots.
+Use episode ledgers (`episodes.jsonl`) together with inference/chunk event logs. For static case outputs, run `tools/summarize_experiment.py --input RUN --per-task`; for LingBot evaluator reports, use `benchmarks/static/lingbot_robotwin/score_reports.py`.
 
 ## 7. Locate results and continue an experiment
 
