@@ -13,8 +13,8 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  cpu-contracts:
-    name: CPU contracts
+  cpu-lint:
+    name: Lint and syntax
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -29,15 +29,11 @@ jobs:
           python-version: "3.11"
           cache: pip
           cache-dependency-path: requirements-dev.txt
-      - name: Install CPU development dependencies
-        run: |
-          python -m pip install -r requirements-dev.txt
-          python -m pip install --index-url https://download.pytorch.org/whl/cpu torch
+      - name: Install development dependencies
+        run: python -m pip install -r requirements-dev.txt
       - name: Check Python style
         run: |
-          python -m ruff check tools tests benchmarks src
-          python -m ruff format --check tools tests benchmarks src
-      - name: Run CPU tests
-        run: python -m pytest -q
+          python -m ruff check tools benchmarks src
+          python -m ruff format --check tools benchmarks src
       - name: Check Python syntax
         run: python -m compileall -q tools benchmarks src

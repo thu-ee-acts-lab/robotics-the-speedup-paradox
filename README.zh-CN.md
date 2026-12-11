@@ -177,19 +177,16 @@ robotics-the-speedup-paradox/
 │   └── inference/                 # 完整 policy 计时、数值对齐与优化对照
 ├── src/
 │   ├── robotics_bench/
-│   │   ├── engines/               # 模型加载、预处理、动作块推理及 worker 适配
-│   │   ├── models/                # 仓内 π0.5、Cosmos、DynamicVLA 执行源码
-│   │   ├── optimizations/         # 优化开关、量化范围及模型适配
-│   │   ├── protocols/             # 静态控制调度与历史观测选择
-│   │   ├── simulators/            # 静态模拟器适配和生命周期
-│   │   ├── kinetix/               # JAX policy、原生环境/物理与延迟协议
-│   │   ├── dynamicvla_dom/        # DOM 原生场景、服务端、客户端与动作队列
-│   │   ├── profiling/             # profile 数据处理与可视化支持
-│   │   └── statistics.py          # 回合统计与失败预算惩罚
-│   └── robotics_kernels/          # 独立 BF16、INT 算子及硬件后端
+│   │   ├── models/                # 仓内原版 BF16 模型定义（π0.5、Cosmos、Ψ₀、πR²、DynamicVLA）
+│   │   ├── optimizations/         # 单向注入的算子融合、量化与 CUDA Graph 适配层
+│   │   ├── static/                # 静态评测引擎、模拟器适配、rollout runner 与 paper_async 协议
+│   │   ├── dynamic/               # 自包含动态评测栈（kinetix、dynamicvla_dom）
+│   │   ├── case_run.py            # 跨 case 公共 JSON/日志/EGL/覆盖率工具
+│   │   ├── statistics.py          # 回合统计与失败预算惩罚
+│   │   └── summary.py             # 离线实验日志汇总
+│   └── robotics_kernels/          # 独立 BF16、INT、FP8、FP4 算子及硬件后端
 ├── tools/                         # 资源准备、加速比与轨迹分析
 ├── examples/                      # 小型合成输入与使用示例
-├── tests/                         # CPU 行为与边界检查
 ├── docs/                          # 环境、架构与实验协议
 └── .github/                       # CPU CI、Issue 和 PR 模板
 ```
