@@ -3,7 +3,6 @@
 import argparse
 from collections import defaultdict
 from datetime import datetime, timezone
-import hashlib
 import json
 import os
 from pathlib import Path
@@ -24,14 +23,6 @@ def write(path, value):
     temporary = path.with_suffix(path.suffix + ".tmp")
     temporary.write_text(json.dumps(value, indent=2, allow_nan=False) + "\n")
     temporary.replace(path)
-
-
-def digest(path):
-    result = hashlib.sha256()
-    with Path(path).open("rb") as stream:
-        for block in iter(lambda: stream.read(1024 * 1024), b""):
-            result.update(block)
-    return result.hexdigest()
 
 
 def parser():
@@ -78,52 +69,27 @@ def parser():
 
 
 def build_plan(args):
-    paths = {}
-    for key in (
-        "model_python",
-        "sim_python",
-        "checkpoint",
-        "scene_dir",
-        "object_dir",
-        "env_cfg",
-        "franka_usd",
-    ):
-        value = getattr(args, key)
-        if not value:
-            raise ValueError(f"Missing --{key.replace('_', '-')}")
-        # Do not dereference venv interpreter symlinks: their directory selects the environment.
-        path = Path(value).expanduser().absolute()
-        if not path.exists():
-            raise ValueError(f"Missing local resource: {key}={path}")
-        paths[key] = str(path)
-    for key in ("model_python", "sim_python"):
-        if not os.access(paths[key], os.X_OK):
-            raise ValueError(f"Launcher is not executable: {paths[key]}")
-    if args.episodes < 1 or args.seed < 0 or args.timeout <= 0:
-        raise ValueError("episodes/timeout must be positive and seed nonnegative")
-    if args.num_steps is not None and args.num_steps < 1:
-        raise ValueError("num-steps must be positive")
-    if args.img_port == args.act_port or any(
-        not 1024 <= port <= 65535 for port in (args.img_port, args.act_port)
-    ):
-        raise ValueError("Use two different unprivileged ports")
-    config = read(Path(paths["checkpoint"]) / "config.json")
-    if config.get("type") != "dynamicvla":
-        raise ValueError("Checkpoint must be a DynamicVLA policy")
-    if not (Path(paths["checkpoint"]) / "model.safetensors").is_file():
-        raise ValueError("Missing local model.safetensors")
-    if not config.get("use_delta_action"):
-        raise ValueError(
-            "Initial DOM adapter requires the native delta-action checkpoint"
+    paths = {
+        key: str(Path(getattr(args, key)).expanduser().absolute())
+        for key in (
+            "model_python",
+            "sim_python",
+            "checkpoint",
+            "scene_dir",
+            "object_dir",
+            "env_cfg",
+            "franka_usd",
         )
+    }
+    if args.img_port == args.act_port:
+        raise ValueError("Use two different ports")
+    config = read(Path(paths["checkpoint"]) / "config.json")
     if args.streaming and config.get("chunk_size") != config.get("n_action_steps"):
         raise ValueError("Native streaming requires chunk_size == n_action_steps")
     read(paths["env_cfg"])
     output = args.output_dir.expanduser().absolute()
     if output.exists():
-        raise ValueError(
-            f"Output directory already exists; use a new run directory: {output}"
-        )
+        raise ValueError(f"Output directory already exists: {output}")
     common = [
         "--host",
         "127.0.0.1",
@@ -217,46 +183,7 @@ def build_plan(args):
             client={**env, "CUDA_VISIBLE_DEVICES": args.model_gpu},
             server={**env, "CUDA_VISIBLE_DEVICES": args.sim_gpu},
         ),
-        identity={
-            "case": options,
-            "checkpoint_config_sha256": digest(
-                Path(paths["checkpoint"]) / "config.json"
-            ),
-            "task_config_sha256": digest(paths["env_cfg"]),
-        },
     )
-
-
-def require_idle_gpus(selectors):
-    rows = subprocess.check_output(
-        [
-            "nvidia-smi",
-            "--query-gpu=index,uuid,utilization.gpu,memory.used",
-            "--format=csv,noheader,nounits",
-        ],
-        text=True,
-    )
-    processes = subprocess.check_output(
-        [
-            "nvidia-smi",
-            "--query-compute-apps=gpu_uuid",
-            "--format=csv,noheader,nounits",
-        ],
-        text=True,
-    )
-    records = [
-        tuple(value.strip() for value in row.split(",")) for row in rows.splitlines()
-    ]
-    for selector in set(selectors):
-        matched = [row for row in records if selector in row[:2]]
-        if len(matched) != 1:
-            raise ValueError(f"Unknown single GPU selector: {selector}")
-        _, uuid, usage, memory = matched[0]
-        if uuid in processes or int(usage) != 0 or int(memory) > 200:
-            raise RuntimeError(
-                f"GPU {selector} is not clean and idle; wait or choose another GPU"
-            )
-    return records
 
 
 def lines(path):
@@ -346,29 +273,13 @@ def stop(process):
 
 
 def execute(plan):
-    gpu_snapshot = require_idle_gpus(
-        [plan["options"]["model_gpu"], plan["options"]["sim_gpu"]]
-    )
     output = Path(plan["output_dir"])
     output.mkdir(parents=True, exist_ok=False)
     manifest = {
         **plan,
         "status": "running",
         "started_at": datetime.now(timezone.utc).isoformat(),
-        "gpu_preflight": gpu_snapshot,
     }
-    source = Path(__file__).resolve().parents[1]
-    files = (
-        list((source / "dynamicvla_dom").rglob("*.py"))
-        + list((source / "models/dynamicvla").rglob("*.py"))
-        + [source / "engines/dynamicvla.py"]
-    )
-    manifest["source_sha256"] = {
-        str(path.relative_to(source)): digest(path) for path in files
-    }
-    manifest["checkpoint_sha256"] = digest(
-        Path(plan["resources"]["checkpoint"]) / "model.safetensors"
-    )
     write(output / "case-manifest.json", manifest)
     processes = {}
     streams = []

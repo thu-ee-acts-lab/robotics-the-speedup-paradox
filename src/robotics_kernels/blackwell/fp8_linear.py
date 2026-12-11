@@ -16,15 +16,12 @@ from robotics_kernels.blackwell.extension_loader import (
     load_extension,
     operator_namespace,
 )
-from robotics_kernels.blackwell.sampling_state import GreedyState
-from robotics_kernels.blackwell.tensor_cache import tensor_cache_key
 
 
 OP_NAMESPACE = "robotics_cutlass_fp8"
 EXTENSION_ENV = "ROBOTICS_CUTLASS_FP8_SO"
 DECODE_POLICY_ENV = "ROBOTICS_FP8_DECODE_POLICY"
 SWAP_AB_ENV = "ROBOTICS_FP8_SWAP_AB"
-PREFILL_SCALE_REFRESH_INTERVAL_ENV = "ROBOTICS_FP8_PREFILL_SCALE_REFRESH_INTERVAL"
 PREFILL_MXFP8_ROLES_ENV = "ROBOTICS_FP8_PREFILL_MXFP8_ROLES"
 PREFILL_MXFP8_ENABLED_ENV = "ROBOTICS_FP8_PREFILL_MXFP8_ENABLED"
 SUPPORTED_PREFILL_MXFP8_ROLES = {
@@ -41,17 +38,6 @@ SUPPORTED_PREFILL_MXFP8_ROLES = {
     "vision_fc1",
     "vision_fc2",
     "linear",
-}
-PERIODIC_PREFILL_SCALE_ROLES = {
-    "attn_q",
-    "attn_k",
-    "attn_v",
-    "attn_qkv",
-    "attn_o",
-    "mlp_gate",
-    "mlp_up",
-    "mlp_gate_up",
-    "mlp_down",
 }
 LOW_CLOCK_THRESHOLD_ENV = "ROBOTICS_FP8_LOW_CLOCK_THRESHOLD_HZ"
 GPU_DEVFREQ_ENV = "THOR_GPU_DEVFREQ_DIR"
@@ -71,14 +57,11 @@ REQUIRED_OPS = (
     "set_swap_ab_enabled",
     "get_swap_ab_enabled",
     "quantize_bf16",
-    "add_rms_norm_quantize_bf16",
     "quantize_swiglu_bf16",
     "pack_linear_weight",
     "linear_forward",
     "linear_forward_producer",
     "linear_forward_packed",
-    "linear_forward_packed_greedy",
-    "linear_forward_packed_topk",
 )
 _LOAD_ATTEMPTED = False
 _LOAD_ERROR: str | None = None
@@ -99,34 +82,6 @@ class Fp8DecodePolicyStatus:
 
 _DECODE_POLICY_STATUS: Fp8DecodePolicyStatus | None = None
 _SWAP_AB_ENABLED: bool | None = None
-
-
-def resolve_fp8_prefill_scale_refresh_interval(
-    value: str | int | None = None,
-) -> int:
-    """Resolve how often prefill activations refresh their dynamic FP8 scale."""
-
-    raw = (
-        (
-            os.environ.get(PREFILL_SCALE_REFRESH_INTERVAL_ENV, "1")
-            if value is None
-            else str(value)
-        )
-        .strip()
-        .lower()
-    )
-    if raw in {"static", "once", "never"}:
-        return 2**31 - 1
-    try:
-        interval = int(raw)
-    except ValueError as exc:
-        raise ValueError(
-            f"{PREFILL_SCALE_REFRESH_INTERVAL_ENV} must be a positive integer "
-            "or 'static'"
-        ) from exc
-    if interval <= 0:
-        raise ValueError(f"{PREFILL_SCALE_REFRESH_INTERVAL_ENV} must be positive")
-    return interval
 
 
 def resolve_fp8_prefill_mxfp8_roles(value: str | None = None) -> frozenset[str]:
@@ -158,101 +113,6 @@ def fp8_prefill_mxfp8_enabled() -> bool:
     }
 
 
-class Fp8PrefillScaleState:
-    """Reuse a per-module activation scale between multi-row prefill calls."""
-
-    def __init__(
-        self,
-        interval: int | None = None,
-        *,
-        eligible: bool = True,
-    ):
-        self.eligible = bool(eligible)
-        self.interval = (
-            resolve_fp8_prefill_scale_refresh_interval(interval) if self.eligible else 1
-        )
-        self.scale: torch.Tensor | None = None
-        self.prefill_calls = 0
-        self.refreshes = 0
-        self.reuses = 0
-        self.operator_fallbacks = 0
-
-    def configure(self, interval: int) -> None:
-        self.interval = (
-            resolve_fp8_prefill_scale_refresh_interval(interval) if self.eligible else 1
-        )
-        self.scale = None
-        self.prefill_calls = 0
-        self.refreshes = 0
-        self.reuses = 0
-        self.operator_fallbacks = 0
-
-    @staticmethod
-    def _rows(tensor: torch.Tensor, columns: int) -> int:
-        return tensor.numel() // int(columns)
-
-    def enabled_for(self, tensor: torch.Tensor, columns: int) -> bool:
-        return self.interval > 1 and self._rows(tensor, columns) > 1
-
-    def _refresh_required(self) -> bool:
-        return self.scale is None or self.prefill_calls % self.interval == 0
-
-    def quantize(self, tensor: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
-        namespace = _ops_namespace()
-        if not self.enabled_for(tensor, tensor.shape[-1]):
-            packed = namespace.quantize_bf16(tensor)
-            return packed[0], packed[1]
-        refresh = self._refresh_required()
-        if refresh or not _has_op("quantize_bf16_with_scale"):
-            packed = namespace.quantize_bf16(tensor)
-            self.scale = packed[1]
-            self.prefill_calls += 1
-            self.refreshes += 1
-            if not refresh:
-                self.operator_fallbacks += 1
-            return packed[0], packed[1]
-        packed = namespace.quantize_bf16_with_scale(tensor, self.scale)
-        self.prefill_calls += 1
-        self.reuses += 1
-        return packed, self.scale
-
-    def quantize_swiglu(
-        self,
-        gate_up: torch.Tensor,
-        intermediate_size: int,
-    ) -> tuple[torch.Tensor, torch.Tensor]:
-        namespace = _ops_namespace()
-        rows = self._rows(gate_up, 2 * int(intermediate_size))
-        if self.interval <= 1 or rows <= 1:
-            packed = namespace.quantize_swiglu_bf16(gate_up, int(intermediate_size))
-            return packed[0], packed[1]
-        refresh = self._refresh_required()
-        if refresh or not _has_op("quantize_swiglu_bf16_with_scale"):
-            packed = namespace.quantize_swiglu_bf16(gate_up, int(intermediate_size))
-            self.scale = packed[1]
-            self.prefill_calls += 1
-            self.refreshes += 1
-            if not refresh:
-                self.operator_fallbacks += 1
-            return packed[0], packed[1]
-        packed = namespace.quantize_swiglu_bf16_with_scale(
-            gate_up, int(intermediate_size), self.scale
-        )
-        self.prefill_calls += 1
-        self.reuses += 1
-        return packed, self.scale
-
-    def to_dict(self) -> dict[str, int | bool]:
-        return {
-            "eligible": self.eligible,
-            "interval": self.interval,
-            "prefill_calls": self.prefill_calls,
-            "refreshes": self.refreshes,
-            "reuses": self.reuses,
-            "operator_fallbacks": self.operator_fallbacks,
-        }
-
-
 @dataclass
 class Fp8BackendStatus:
     available: bool
@@ -268,12 +128,6 @@ class Fp8BackendStatus:
 
     def to_dict(self) -> dict[str, Any]:
         return self.__dict__.copy()
-
-
-class Fp8GreedyState(GreedyState):
-    """Compatibility name for shared device-resident sampling state."""
-
-    input_error = "fused FP8 sampling requires CUDA batch size one"
 
 
 _ops_namespace = partial(operator_namespace, OP_NAMESPACE)
@@ -458,37 +312,6 @@ def require_fp8_backend(device: torch.device | int | None = None) -> None:
         raise RuntimeError(f"CUTLASS FP8 backend is unavailable: {status.to_dict()}")
 
 
-class Fp8ActivationQuantCache:
-    """Reuse one dynamic E4M3 activation across sibling projections."""
-
-    def __init__(self, fanout: int, *, periodic_scale_eligible: bool = False):
-        self.fanout = int(fanout)
-        if self.fanout <= 0:
-            raise ValueError("activation quantization fanout must be positive")
-        self._key: tuple[Any, ...] | None = None
-        self._packed: tuple[torch.Tensor, torch.Tensor] | None = None
-        self._remaining = 0
-        self._prefill_scale_state = Fp8PrefillScaleState(
-            eligible=periodic_scale_eligible
-        )
-
-    _tensor_key = staticmethod(tensor_cache_key)
-
-    def get(self, tensor: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
-        key = self._tensor_key(tensor)
-        if key != self._key or self._packed is None:
-            packed = self._prefill_scale_state.quantize(tensor)
-            self._key = key
-            self._packed = packed
-            self._remaining = self.fanout
-        result = self._packed
-        self._remaining -= 1
-        if self._remaining == 0:
-            self._key = None
-            self._packed = None
-        return result
-
-
 class Fp8CutlassLinear(nn.Module):
     """Prequantized E4M3 weight, dynamic E4M3 activation, BF16 output."""
 
@@ -548,11 +371,6 @@ class Fp8CutlassLinear(nn.Module):
             else "cutlass_sm100_fp8_e4m3_bf16"
         )
         self._mxfp8_prefill_calls = 0
-        self.activation_quant_cache: Fp8ActivationQuantCache | None = None
-        self._prefill_scale_state = Fp8PrefillScaleState(
-            eligible=role in PERIODIC_PREFILL_SCALE_ROLES
-        )
-        self._fused_greedy_passthrough = False
         producer_enabled = os.environ.get("ROBOTICS_FP8_MIXED_INPUT_PRODUCER", "1")
         self._producer_enabled = producer_enabled.strip().lower() not in {
             "0",
@@ -641,12 +459,8 @@ class Fp8CutlassLinear(nn.Module):
         return out
 
     def pack_input(self, input_tensor: torch.Tensor):
-        if input_tensor.shape[-1] != self.in_features:
-            raise ValueError(
-                f"expected input last dim {self.in_features}, "
-                f"got {input_tensor.shape[-1]}"
-            )
-        return self._prefill_scale_state.quantize(self._pad_input(input_tensor))
+        packed = _ops_namespace().quantize_bf16(self._pad_input(input_tensor))
+        return packed[0], packed[1]
 
     def _should_use_mxfp8(self, input_tensor: torch.Tensor) -> bool:
         rows = input_tensor.numel() // self.in_features
@@ -784,88 +598,21 @@ class Fp8CutlassLinear(nn.Module):
         leading_shape: tuple[int, ...] | torch.Size,
     ) -> torch.Tensor:
         """Fuse SiLU, multiply, and dynamic E4M3 packing for a down GEMM."""
-
-        packed, scale = self._prefill_scale_state.quantize_swiglu(
+        packed, scale = _ops_namespace().quantize_swiglu_bf16(
             gate_up.to(torch.bfloat16).contiguous(),
             int(intermediate_size),
         )
         return self.forward_packed(packed, scale, leading_shape)
-
-    def set_fused_greedy_passthrough(self, enabled: bool) -> None:
-        if enabled and self.fp8_role != "lm_head":
-            raise RuntimeError("fused FP8 sampling requires an lm_head")
-        self._fused_greedy_passthrough = bool(enabled)
-
-    def forward_greedy(
-        self, input_tensor: torch.Tensor, state: Fp8GreedyState
-    ) -> torch.Tensor:
-        """Run FP8 lm_head plus repetition/EOS processing and argmax."""
-
-        if self.fp8_role != "lm_head":
-            raise RuntimeError("fused FP8 sampling requires an lm_head")
-        last_hidden = input_tensor.reshape(-1, self.in_features)[-1:].contiguous()
-        packed_input, input_scale = self.pack_input(last_hidden)
-        return _ops_namespace().linear_forward_packed_greedy(
-            packed_input,
-            input_scale,
-            self.packed_weight,
-            self.weight_scale,
-            self.bias,
-            state.seen_tokens,
-            state.eos_tokens,
-            state.generated_count,
-            state.repetition_penalty,
-            state.min_new_tokens,
-        )
-
-    def forward_topk(
-        self,
-        input_tensor: torch.Tensor,
-        state: Fp8GreedyState,
-        top_k: int,
-    ) -> tuple[torch.Tensor, torch.Tensor]:
-        """Run the processed FP8 lm_head and return top-k scores/ids."""
-
-        if self.fp8_role != "lm_head":
-            raise RuntimeError("fused FP8 sampling requires an lm_head")
-        last_hidden = input_tensor.reshape(-1, self.in_features)[-1:].contiguous()
-        packed_input, input_scale = self.pack_input(last_hidden)
-        result = _ops_namespace().linear_forward_packed_topk(
-            packed_input,
-            input_scale,
-            self.packed_weight,
-            self.weight_scale,
-            self.bias,
-            state.seen_tokens,
-            state.eos_tokens,
-            state.generated_count,
-            state.repetition_penalty,
-            state.min_new_tokens,
-            int(top_k),
-        )
-        return result[0], result[1]
 
     def forward(self, input_tensor: Any) -> torch.Tensor:
         if getattr(input_tensor, "_robotics_packed_input", False):
             return self.forward_packed(input_tensor.for_precision("fp8"))
         if hasattr(input_tensor, "data") and hasattr(input_tensor, "scales"):
             return self.forward_packed(input_tensor)
-        if input_tensor.shape[-1] != self.in_features:
-            raise ValueError(
-                f"expected input last dim {self.in_features}, "
-                f"got {input_tensor.shape[-1]}"
-            )
-        if self._fused_greedy_passthrough:
-            return input_tensor[..., -1:, :]
         if input_tensor.dtype != torch.bfloat16:
             input_tensor = input_tensor.to(torch.bfloat16)
         if self._should_use_mxfp8(input_tensor):
             return self.forward_mxfp8(input_tensor)
-        if self.activation_quant_cache is not None:
-            packed, scale = self.activation_quant_cache.get(
-                self._pad_input(input_tensor)
-            )
-            return self.forward_packed(packed, scale, input_tensor.shape[:-1])
         if self.padded_in_features == self.in_features and self._should_use_producer(
             input_tensor
         ):
@@ -873,12 +620,7 @@ class Fp8CutlassLinear(nn.Module):
                 self.forward_producer(input_tensor), input_tensor.shape[:-1]
             )
         padded_input = self._pad_input(input_tensor)
-        if not (
-            self._prefill_wide_enabled
-            or self._prefill_scale_state.enabled_for(
-                padded_input, self.padded_in_features
-            )
-        ):
+        if not self._prefill_wide_enabled:
             return self._slice_output(
                 _ops_namespace().linear_forward(
                     padded_input,
@@ -889,11 +631,7 @@ class Fp8CutlassLinear(nn.Module):
                 input_tensor.shape[:-1],
             )
         packed, scale = self.pack_input(input_tensor)
-        return self.forward_packed(
-            packed,
-            scale,
-            input_tensor.shape[:-1],
-        )
+        return self.forward_packed(packed, scale, input_tensor.shape[:-1])
 
     def extra_repr(self) -> str:
         return (
@@ -901,58 +639,6 @@ class Fp8CutlassLinear(nn.Module):
             f"role={self.fp8_role!r}, target={self.fp8_target_name!r}, "
             f"prefill_mxfp8={self.mxfp8_weight.numel() > 0}"
         )
-
-
-def _fp8_prefill_scale_states(model: nn.Module) -> list[Fp8PrefillScaleState]:
-    states: dict[int, Fp8PrefillScaleState] = {}
-    for module in model.modules():
-        state = getattr(module, "_prefill_scale_state", None)
-        if isinstance(state, Fp8PrefillScaleState) and state.eligible:
-            states[id(state)] = state
-        cache = getattr(module, "activation_quant_cache", None)
-        cache_state = getattr(cache, "_prefill_scale_state", None)
-        if isinstance(cache_state, Fp8PrefillScaleState) and cache_state.eligible:
-            states[id(cache_state)] = cache_state
-    return list(states.values())
-
-
-def configure_fp8_prefill_scale_refresh(
-    model: nn.Module,
-    interval: str | int | None = None,
-) -> dict[str, int]:
-    """Set and reset periodic prefill scale state for an already loaded model."""
-
-    states = _fp8_prefill_scale_states(model)
-    if not states:
-        return {"interval": 1, "states": 0}
-    resolved = resolve_fp8_prefill_scale_refresh_interval(interval)
-    for state in states:
-        state.configure(resolved)
-    return {"interval": resolved, "states": len(states)}
-
-
-def fp8_prefill_scale_refresh_stats(model: nn.Module) -> dict[str, Any]:
-    states = _fp8_prefill_scale_states(model)
-    totals = {
-        "states": len(states),
-        "prefill_calls": 0,
-        "refreshes": 0,
-        "reuses": 0,
-        "operator_fallbacks": 0,
-    }
-    intervals = set()
-    for state in states:
-        row = state.to_dict()
-        intervals.add(row["interval"])
-        for key in (
-            "prefill_calls",
-            "refreshes",
-            "reuses",
-            "operator_fallbacks",
-        ):
-            totals[key] += row[key]
-    totals["interval"] = intervals.pop() if len(intervals) == 1 else None
-    return totals
 
 
 def reset_fp8_prefill_mxfp8_stats(model: nn.Module) -> None:

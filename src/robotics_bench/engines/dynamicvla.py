@@ -25,13 +25,9 @@ class DynamicVLAEngine:
         if rotation not in ("quat", "rotvec", "euler"):
             raise ValueError("Unsupported action rotation representation")
         self.seed = seed
-        if seed is not None and (type(seed) is not int or seed < 0):
-            raise ValueError("seed must be a nonnegative integer")
         self.rotation = rotation
         self.streaming = bool(streaming)
         self.device = str(device)
-        if num_steps is not None and (type(num_steps) is not int or num_steps < 1):
-            raise ValueError("num_steps must be a positive integer")
         self.num_steps = num_steps
         self.policy = None
         self.episode_id = -1
@@ -42,14 +38,7 @@ class DynamicVLAEngine:
     def load(self):
         if self.policy is not None:
             return self
-        config_path = self.checkpoint / "config.json"
-        if (
-            not config_path.is_file()
-            or not (self.checkpoint / "model.safetensors").is_file()
-        ):
-            raise FileNotFoundError(
-                "checkpoint must contain config.json and model.safetensors"
-            )
+        raw = json.loads((self.checkpoint / "config.json").read_text())
         import torch
 
         if self.seed is not None:
@@ -62,9 +51,6 @@ class DynamicVLAEngine:
             DynamicVLAPolicy,
         )
 
-        raw = json.loads(config_path.read_text())
-        if raw.get("type") != "dynamicvla":
-            raise ValueError("Expected a DynamicVLA checkpoint")
         kwargs = {
             k: v
             for k, v in raw.items()
@@ -141,12 +127,8 @@ class DynamicVLAEngine:
         return result
 
     def reset(self, episode_id=None):
-        if self.policy is None:
-            raise RuntimeError("Call load() before reset()")
         if episode_id is None:
             episode_id = self.episode_id + 1
-        if type(episode_id) is not int or episode_id < 0:
-            raise ValueError("episode_id must be a nonnegative integer")
         from robotics_bench.models.dynamicvla.streaming import drain, reset_episode
 
         self._record_events(drain(self.policy))
@@ -160,8 +142,6 @@ class DynamicVLAEngine:
         self._action_calls = 0
 
     def select_action(self, observation):
-        if self.policy is None:
-            raise RuntimeError("Call load() before select_action()")
         import numpy as np
         from robotics_bench.models.dynamicvla.preprocessing import (
             transform_observations,
@@ -170,9 +150,6 @@ class DynamicVLAEngine:
 
         if "episode_id" in observation and observation["episode_id"] != self.episode_id:
             raise ValueError("Observation episode_id does not match engine reset")
-        for key in self.policy.config.input_features:
-            if key not in observation:
-                raise ValueError(f"Missing observation feature: {key}")
         if self._history and observation["index"] <= self._history[-1]["index"]:
             raise ValueError("Observation indices must increase within an episode")
         self._history.append(copy.deepcopy(observation))

@@ -45,10 +45,6 @@ class RoboTwinSimulator:
         output_dir,
         max_initialization_attempts=32,
     ):
-        if not task.isidentifier():
-            raise ValueError("task must be a Python identifier")
-        if task_config not in {"demo_clean", "demo_randomized"}:
-            raise ValueError("Unsupported RoboTwin task configuration")
         self.source = Path(source).expanduser().resolve()
         self.output = Path(output_dir).resolve()
         self.task_name = task
@@ -70,10 +66,6 @@ class RoboTwinSimulator:
             return yaml.safe_load(path.read_text())
 
         config = read(self.source / "task_config" / (self.task_config + ".yml"))
-        if config.get("embodiment") != ["aloha-agilex"]:
-            raise ValueError(
-                "This checkpoint case requires the aloha-agilex embodiment"
-            )
         embodiments = read(self.source / "task_config/_embodiment_config.yml")
         robot = (self.source / embodiments["aloha-agilex"]["file_path"]).resolve()
         robot_config = read(robot / "config.yml")
@@ -126,8 +118,6 @@ class RoboTwinSimulator:
     def prepare(self, seed, episode_index=0):
         import numpy as np
 
-        if type(seed) is not int or seed < 0:
-            raise ValueError("seed must be a nonnegative integer")
         if self._env is not None:
             self._env.close_env()
             self._env = None
@@ -138,10 +128,6 @@ class RoboTwinSimulator:
             sys.path.insert(0, str(self.source))
         os.chdir(self.source)
         module = importlib.import_module("envs." + self.task_name)
-        if not Path(module.__file__).resolve().is_relative_to(self.source / "envs"):
-            raise RuntimeError(
-                "RoboTwin was imported from a different source directory"
-            )
         native_type = getattr(module, self.task_name)
         unstable_error = importlib.import_module(
             "envs.utils.create_actor"
@@ -195,8 +181,6 @@ class RoboTwinSimulator:
             dtype=np.float64,
         )
         self.step_count = 0
-        if self._env.take_action_cnt != 0:
-            raise RuntimeError("Prepared RoboTwin episode has nonzero control count")
         digest = hashlib.sha256()
         for key, value in observation.items():
             if hasattr(value, "tobytes"):
@@ -223,20 +207,13 @@ class RoboTwinSimulator:
         return observation
 
     def step(self, relative_action):
-        if self._env is None or self._initial_pose is None:
-            raise RuntimeError("Prepare RoboTwin before stepping")
-        before = self._env.take_action_cnt
         action = absolute_eef_action(relative_action, self._initial_pose)
         self._env.take_action(action, action_type="ee")
-        if self._env.take_action_cnt != before + 1:
-            raise RuntimeError("RoboTwin did not accept exactly one control command")
         self.step_count += 1
         _, observation = self._observation()
         return observation, bool(self._env.eval_success)
 
     def render(self):
-        if self._frame is None:
-            raise RuntimeError("Prepare RoboTwin before rendering")
         return self._frame.copy()
 
     def close(self):

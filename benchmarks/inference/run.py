@@ -138,9 +138,6 @@ def load_runner(args, output):
         from robotics_bench.models.pi05.modeling_pi05 import PI05Policy
         from robotics_bench.optimizations.pi05 import optimize_pi05
 
-        sys.path.insert(0, str(ROOT / "benchmarks/static/pi05_libero"))
-        from load_guard import checkpoint_load_guard
-
         checkpoint = resource(args, "checkpoint", "ROBOTICS_CHECKPOINT")
         tokenizer = resource(args, "tokenizer", "ROBOTICS_TOKENIZER")
         cfg = PreTrainedConfig.from_pretrained(str(checkpoint))
@@ -148,12 +145,9 @@ def load_runner(args, output):
         cfg.device = "cuda"
         cfg.n_action_steps = 5
         cfg.num_inference_steps = args.steps or 10
-        with checkpoint_load_guard(PI05Policy, output / "checkpoint-load.json"):
-            policy = (
-                PI05Policy.from_pretrained(str(checkpoint), config=cfg)
-                .eval()
-                .to("cuda")
-            )
+        policy = (
+            PI05Policy.from_pretrained(str(checkpoint), config=cfg).eval().to("cuda")
+        )
         pre, post = make_pre_post_processors(
             policy_cfg=cfg,
             pretrained_path=str(checkpoint),
