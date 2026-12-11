@@ -58,7 +58,7 @@ def test_sync_runner_preserves_conditioning_prefix_and_stops_inside_chunk(
 
 
 def test_relative_pose_composition_preserves_both_grippers():
-    from robotics_bench.simulators.robotwin import absolute_eef_action
+    from robotics_bench.static.simulators.robotwin import absolute_eef_action
 
     initial = np.array([1, 2, 3, 0, 0, 0, 1, 0, 4, 5, 6, 0, 0, 0, 1, 0], dtype=float)
     relative = np.array([0.1, 0.2, 0.3, 0, 0, 0, 1, 0.8, -0.1, 0, 0, 0, 0, 0, 1, 0.4])
@@ -73,7 +73,9 @@ def test_relative_pose_composition_preserves_both_grippers():
 
 
 def test_text_encoder_restores_only_the_checkpoint_shared_embedding_alias():
-    from robotics_bench.engines.lingbot_server import restore_text_embedding_alias
+    from robotics_bench.static.engines.lingbot_server import (
+        restore_text_embedding_alias,
+    )
 
     shared = object()
     model = SimpleNamespace(

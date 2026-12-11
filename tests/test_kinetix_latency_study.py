@@ -162,7 +162,7 @@ def test_running_job_reuse_rejects_different_checkpoint(tmp_path):
     level = tools.SOURCE / "levels" / f"{task}.json"
     native = json.loads(level.read_text())
     study = {
-        "source_sha256": {"src/robotics_bench/kinetix/flow_model.py": "same"},
+        "source_sha256": {"src/robotics_bench/dynamic/kinetix/flow_model.py": "same"},
         "episodes_per_cell": 512,
         "start_seed": 0,
         "baseline": {

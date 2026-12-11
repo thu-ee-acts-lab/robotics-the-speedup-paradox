@@ -13,8 +13,8 @@ ROOT = Path(__file__).resolve().parents[3]
 if str(ROOT / "src") not in sys.path:
     sys.path.insert(0, str(ROOT / "src"))
 
-from robotics_bench.runtime.case_run import write_json  # noqa: E402
-from robotics_bench.simulators.robocasa import (  # noqa: E402
+from robotics_bench.case_run import write_json  # noqa: E402
+from robotics_bench.static.simulators.robocasa import (  # noqa: E402
     NativeRoboCasaSimulator,
     TASK_MAX_STEPS,
 )

@@ -18,7 +18,7 @@ ROOT = Path(__file__).resolve().parents[4]
 RUN_SCRIPT = Path(__file__).resolve().parents[1] / "run.py"
 if str(ROOT / "src") not in sys.path:
     sys.path.insert(0, str(ROOT / "src"))
-from robotics_bench.kinetix.protocol import (  # noqa: E402
+from robotics_bench.dynamic.kinetix.protocol import (  # noqa: E402
     LEVELS,
     delay_plan,
     normalize_mapping,
@@ -27,7 +27,7 @@ from robotics_bench.kinetix.protocol import (  # noqa: E402
 DEFAULT_ARCHIVE = ROOT / "docs/data/kinetix-hardware-latencies-20260811.csv"
 DEFAULT_TASKS = ("mjc_walker", "catapult", "trampoline", "mjc_half_cheetah")
 HARDWARE = ("local_ada", "rtx3090", "agx15", "agx30")
-SOURCE = ROOT / "src/robotics_bench/kinetix"
+SOURCE = ROOT / "src/robotics_bench/dynamic/kinetix"
 
 
 def digest(path):
@@ -439,9 +439,9 @@ def verify_job(study, job, output, *, allow_running=False):
     ):
         raise ValueError(f"Incomplete job: {job['id']}")
     expected_sources = {
-        key.removeprefix("src/robotics_bench/kinetix/"): value
+        key.removeprefix("src/robotics_bench/dynamic/kinetix/"): value
         for key, value in study["source_sha256"].items()
-        if key.startswith("src/robotics_bench/kinetix/")
+        if key.startswith("src/robotics_bench/dynamic/kinetix/")
     }
     if manifest["source_sha256"] != expected_sources:
         raise ValueError("Executed runtime source differs from the frozen study")

@@ -16,13 +16,13 @@ ROOT = Path(__file__).resolve().parents[3]
 if str(ROOT / "src") not in sys.path:
     sys.path.insert(0, str(ROOT / "src"))
 
-from robotics_bench.kinetix.protocol import (  # noqa: E402
+from robotics_bench.dynamic.kinetix.protocol import (  # noqa: E402
     DELAY_ALIASES,
     DELAY_MODES,
     LEVELS,
     delay_plan,
 )
-from robotics_bench.runtime.case_run import console_log, write_json  # noqa: E402
+from robotics_bench.case_run import console_log, write_json  # noqa: E402
 
 # Dynamic delay control protocol switch (--mapping):
 #   coarse : round latency to whole control periods (33.33 ms); pure native step_env, no blend.
@@ -101,7 +101,7 @@ def build_plan(args: argparse.Namespace) -> dict:
         else [float(n) for n in (args.latencies_ms or "0").split(",")]
     )
 
-    source = ROOT / "src/robotics_bench/kinetix"
+    source = ROOT / "src/robotics_bench/dynamic/kinetix"
     tasks: dict[str, dict] = {}
     cells: list[dict] = []
     for level in levels:
@@ -205,10 +205,10 @@ def execute(plan: dict) -> None:
     with console_log(output / "run.log"):
         try:
             import numpy as np
-            from robotics_bench.kinetix.environment import KinetixEnvironment
-            from robotics_bench.kinetix.policy import KinetixFlowPolicy
-            from robotics_bench.kinetix.results import write_summary
-            from robotics_bench.kinetix.runner import run_episode
+            from robotics_bench.dynamic.kinetix.environment import KinetixEnvironment
+            from robotics_bench.dynamic.kinetix.policy import KinetixFlowPolicy
+            from robotics_bench.dynamic.kinetix.results import write_summary
+            from robotics_bench.dynamic.kinetix.runner import run_episode
 
             loaded: dict[str, tuple] = {}
             with (
@@ -231,7 +231,7 @@ def execute(plan: dict) -> None:
                         loaded[task] = (env, policy)
                         manifest["tasks"][task]["model_config"] = asdict(policy.config)
                         if options["validate_native"]:
-                            from robotics_bench.kinetix.validation import (
+                            from robotics_bench.dynamic.kinetix.validation import (
                                 validate_native,
                             )
 

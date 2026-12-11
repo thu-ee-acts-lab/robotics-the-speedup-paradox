@@ -22,10 +22,10 @@ from robotics_bench.optimizations.entry import (  # noqa: E402
     from_dict,
 )
 from robotics_bench.optimizations.pi05 import owned_pi05_factory  # noqa: E402
-from robotics_bench.protocols.paper_async import paper_async_contract  # noqa: E402
-from robotics_bench.runtime.case_run import egl_index, write_json  # noqa: E402
-from robotics_bench.simulators.libero import LIBERO_SUITES as SUITES  # noqa: E402
-from robotics_bench.simulators.libero_lerobot import (  # noqa: E402
+from robotics_bench.static.paper_async import paper_async_contract  # noqa: E402
+from robotics_bench.case_run import egl_index, write_json  # noqa: E402
+from robotics_bench.static.simulators.libero import LIBERO_SUITES as SUITES  # noqa: E402
+from robotics_bench.static.simulators.libero_lerobot import (  # noqa: E402
     make_lerobot_libero_env,
 )
 

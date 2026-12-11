@@ -6,7 +6,7 @@ import sys
 
 import pytest
 
-from robotics_bench.runtime import video_recorder as _video_recorder
+from robotics_bench.static import video_recorder as _video_recorder
 
 MODULE = Path(_video_recorder.__file__)
 

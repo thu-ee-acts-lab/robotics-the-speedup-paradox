@@ -15,25 +15,30 @@ import time
 import numpy as np
 import torch
 
-ROOT = Path(__file__).resolve().parents[3]
-if str(ROOT / "src") not in sys.path:
-    sys.path.insert(0, str(ROOT / "src"))
+CASE_DIR = Path(__file__).resolve().parent
+ROOT = CASE_DIR.parents[2]
+for _path in (str(ROOT / "src"), str(CASE_DIR)):
+    if _path not in sys.path:
+        sys.path.insert(0, _path)
 
-from robotics_bench.engines.cosmos import (  # noqa: E402
-    CosmosEngine,
-    resolve_cosmos_assets,
-)
 from robotics_bench.optimizations.config import (  # noqa: E402
     TACTIC_IDS,
     OptimizationConfig,
 )
 from robotics_bench.optimizations.cosmos import optimize_cosmos  # noqa: E402
-from robotics_bench.profiling.task_report import (  # noqa: E402
+from robotics_bench.static.engines.cosmos import (  # noqa: E402
+    CosmosEngine,
+    resolve_cosmos_assets,
+)
+from robotics_bench.static.runner import run_episode  # noqa: E402
+from robotics_bench.static.simulators.libero import (  # noqa: E402
+    SUITE_STEP_LIMITS,
+    LiberoSuite,
+)
+from task_report import (  # noqa: E402
     failure_budget_time,
     summarize,
 )
-from robotics_bench.protocols.static_runner import run_episode  # noqa: E402
-from robotics_bench.simulators.libero import SUITE_STEP_LIMITS, LiberoSuite  # noqa: E402
 
 
 def build_parser() -> argparse.ArgumentParser:

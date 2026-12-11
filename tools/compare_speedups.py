@@ -9,7 +9,7 @@ import sys
 _SRC = str(Path(__file__).resolve().parents[1] / "src")
 if _SRC not in sys.path:
     sys.path.insert(0, _SRC)
-from robotics_bench.protocols.paper_async import (  # noqa: E402
+from robotics_bench.static.paper_async import (  # noqa: E402
     chunk_timing as chunk_timing,
     integer_at_least as _integer,
     nonempty_text as _text,
