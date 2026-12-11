@@ -37,8 +37,9 @@ runs/
 *.pt
 *.pth
 
-# Local working notes and research; shared decisions belong in Issue/PR or protocols.
+# Local working notes, research, and private test suite.
 .local/
+/tests/
 /docs/references/
 /docs/handoffs/
 /docs/tasks/*

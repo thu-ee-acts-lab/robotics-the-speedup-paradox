@@ -24,8 +24,6 @@
 | [`src/robotics_bench/optimizations/config.py`](../src/robotics_bench/optimizations/config.py) | **优化开关与精度契约定义**（纯 CPU，无 torch 顶层依赖） | `PSI0_SWITCHES`（[L116-L129](../src/robotics_bench/optimizations/config.py#L116-L129)）、`MODEL_SWITCHES["psi0"]`（[L131-L135](../src/robotics_bench/optimizations/config.py#L131-L135)） |
 | [`src/robotics_bench/optimizations/patching.py`](../src/robotics_bench/optimizations/patching.py) | **非侵入式 Monkey-Patch 管理器**（保证退出上下文后完整回滚） | `Patches`（`set` / `bind` / `restore`） |
 | [`benchmarks/inference/bench_synthetic.py`](../benchmarks/inference/bench_synthetic.py) | **零权重端到端合成基准与 `--profile` 算子分类入口** | `lossless_sw` 定义（[L512-L520](../benchmarks/inference/bench_synthetic.py#L512-L520)）、`_build_psi0`（[L990-L1055](../benchmarks/inference/bench_synthetic.py#L990-L1055)） |
-| [`tests/test_psi0_synthetic.py`](../tests/test_psi0_synthetic.py) | **CPU 契约、模型结构计数与无损前向一致性单测** | `test_psi0_small_forward_and_lossless_parity_cpu`（[L89-L160](../tests/test_psi0_synthetic.py#L89-L160)） |
-| [`tests/gpu/test_psi0_kernels.py`](../tests/gpu/test_psi0_kernels.py) | **GPU 无损融合算子 & PreQuant 算子数值对齐测试** | `test_psi0_fused_common_kernels_gpu_parity`（[L14-L82](../tests/gpu/test_psi0_kernels.py#L14-L82)） |
 | [`docs/cross-device-inference-benchmarks.md`](./cross-device-inference-benchmarks.md) | **跨设备实测基准档案（RTX 6000 Ada vs Jetson AGX Thor）** | Ψ₀ 主表与算子 Breakdown（[L105-L125](./cross-device-inference-benchmarks.md#L105-L125)） |
 
 > **设计原则**：模型源码 [`src/robotics_bench/models/psi0/modeling_psi0.py`](../src/robotics_bench/models/psi0/modeling_psi0.py) 严禁导入 `optimizations/`；所有优化开关默认关闭（opt-in），由 [`src/robotics_bench/optimizations/psi0/adapter.py`](../src/robotics_bench/optimizations/psi0/adapter.py) 在推理期动态挂载，退出 `with` 块即恢复原状。
@@ -185,19 +183,13 @@ with optimize_psi0(model, opt_cfg) as report:
 ## 六、复现与验证命令
 
 ```bash
-# 1. CPU 契约与无损前向数值一致性测试（无需 GPU）
-PYTHONPATH=src python -m pytest -q tests/test_psi0_synthetic.py
-
-# 2. GPU 无损融合 Triton 算子逐值/紧容差对齐测试
-PYTHONPATH=src python -m pytest -q tests/gpu/test_psi0_kernels.py
-
-# 3. 仅复现 original 与 lossless 协议计时及算子 profile（RTX / Ampere / Ada）
+# 1. 仅复现 original 与 lossless 协议计时及算子 profile（RTX / Ampere / Ada）
 PYTHONPATH=src python benchmarks/inference/bench_synthetic.py \
   --model psi0 --protocols original lossless --gpu 0 \
   --warmup 3 --repeats 10 --profile \
   --output-dir runs/hw-bench/psi0-lossless
 
-# 4. Jetson AGX Thor（sm_110a）复现时请显式指向本机 CUDA Toolkit 的 ptxas
+# 2. Jetson AGX Thor（sm_110a）复现时请显式指向本机 CUDA Toolkit 的 ptxas
 export CUDA_HOME=/usr/local/cuda
 export TRITON_PTXAS_PATH=$CUDA_HOME/bin/ptxas
 export TRITON_PTXAS_BLACKWELL_PATH=$CUDA_HOME/bin/ptxas

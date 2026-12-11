@@ -178,19 +178,16 @@ robotics-the-speedup-paradox/
 │   └── inference/                 # Complete-policy timing, numerical checks and optimization comparisons
 ├── src/
 │   ├── robotics_bench/
-│   │   ├── engines/               # Model loading, preprocessing, chunk inference and worker adapters
-│   │   ├── models/                # Repository-owned PI0.5, Cosmos and DynamicVLA execution
-│   │   ├── optimizations/         # Optimization switches, quantization scopes and model adapters
-│   │   ├── protocols/             # Static control schedules and observation-history selection
-│   │   ├── simulators/            # Static simulator adapters and lifecycle management
-│   │   ├── kinetix/               # JAX policy, native environment/physics and latency protocols
-│   │   ├── dynamicvla_dom/        # Native DOM scenes, server, client and action queues
-│   │   ├── profiling/             # Profile processing and visualization support
-│   │   └── statistics.py          # Episode statistics and failure-budget penalties
-│   └── robotics_kernels/          # Separate BF16/INT operators and hardware backends
+│   │   ├── models/                # Repository-owned BF16 model definitions (PI0.5, Cosmos, Psi0, PiR2, DynamicVLA)
+│   │   ├── optimizations/         # Opt-in fusion, quantization, and CUDA Graph adapters
+│   │   ├── static/                # Static engines, simulator adapters, rollout runner, and paper_async protocol
+│   │   ├── dynamic/               # Self-contained dynamic stacks (kinetix, dynamicvla_dom)
+│   │   ├── case_run.py            # Shared JSON, logging, EGL, and coverage helpers
+│   │   ├── statistics.py          # Episode statistics and failure-budget penalties
+│   │   └── summary.py             # Offline experiment ledger summary CLI
+│   └── robotics_kernels/          # Separate BF16/INT/FP8/FP4 operators and hardware backends
 ├── tools/                         # Resources, speedups and trajectory analysis
 ├── examples/                      # Small synthetic inputs and usage examples
-├── tests/                         # CPU behavior and boundary checks
 ├── docs/                          # Environments, architecture and experiment protocols
 └── .github/                       # CPU CI, issue and PR templates
 ```
