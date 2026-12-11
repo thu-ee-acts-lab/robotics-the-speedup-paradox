@@ -6,8 +6,7 @@
 > - 所有表项均采用**同架构随机初始化 BF16 权重 + 生产形状合成输入**（`weights: random_init_timing_only`），走本仓真实优化与融合算子代码（`optimize_cosmos` / `optimize_pi05` / `optimize_psi0` / `optimize_dynamicvla`），只代表计算/访存延迟，**不代表已训练权重的动作数值精度或闭环任务成功率**。
 > - 同时记录同步墙钟（`Wall`）与 `torch.cuda.Event` 纯 GPU 耗时（`GPU`）；`vsOrig` = `original / current`，`vsLossless` = `lossless / current`（基于 `GPU` 中位数）。
 > - **格式与硬件后端显式区分**：Ampere / Ada (`SM8.0–8.9`) 使用仓内 `ampere_ada` CUTLASS 对称整数后端（`INT8` / `INT4`，`cutlass_sm80_int{8,4}_s32_bf16`）；Blackwell / Jetson AGX Thor (`SM10.0–11.0`) 使用仓内 `blackwell` CUTLASS 浮点低精度后端（`FP8 E4M3` per-tensor、`MXFP8` block-32 UE8M0 与 `NVFP4 W4A4` block-16 E2M1），二者编码、scale 与硬件 Tensor Core 指令独立，不混称。
-> - **`cosmos_robocasa` / `cosmos_libero`**（推荐主表）：完整动作推理路径 = **Wan2.1 3D VAE Encoder**（224×224，41 帧 / 33 帧；纯动作不跑 VAE Decoder）+ **28 层 2B DiT 5 步去噪**，零外部依赖（内置同架构纯 PyTorch [synthetic_wan_vae.py](../src/robotics_bench/models/cosmos/synthetic_wan_vae.py)）。
-> - **`cosmos_dit_robocasa` / `cosmos_dit_libero`**（DiT 消融对照）：仅 28 层 2B DiT 5 步去噪，不含 3D VAE，用于剥离 3D VAE 占比做 Amdahl 对照。
+> - **`cosmos_dit_robocasa` / `cosmos_dit_libero`**：28 层 2B DiT 5 步去噪基准（完整含真实 Wan2.1 3D VAE 的实测见对应 checkpoint 入口）。
 > - **`pi05`**：完整 PaliGemma-2B + Gemma-300M Action Expert 的 10 步去噪前向。
 > - **`psi0` / `psi0_sonic`**：完整 Ψ₀（Qwen3-VL-2B Vision 24L + Language 28L + 6 层双流 Flow-Matching Action DiT 10 步去噪，36-D Decoupled-WBC 与 78-D SONIC 两档），内置纯 PyTorch [modeling_psi0.py](../src/robotics_bench/models/psi0/modeling_psi0.py)，零外部依赖；支持三阶段计时（`Vision` / `Lang` / `DiT`）与 `--profile` 算子分类 breakdown。
 - **`pir2` / `pir2_dit_hit`**：完整 πR²（GR00T-N1.7-LIBERO：Qwen3-VL 24L Vision + 16L Language + 4L `vl_self_attention` + 32L `AlternateVLDiT` 1-step 流式策略，以及缓存 VLM 的 `pir2_dit_hit` 稳态控制拍），内置纯 PyTorch [modeling_pir2.py](../src/robotics_bench/models/pir2/modeling_pir2.py)，零外部依赖；详细代码地图见 [pir2-lossless-optimization.md](./pir2-lossless-optimization.md)。
