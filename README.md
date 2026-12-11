@@ -17,7 +17,7 @@ Run embodied policies in simulation and compare inference optimizations. The pro
 
 Start with a supported case below, prepare its model and simulator environment, and run a baseline plus the optimization you want to evaluate. Each guide links the required resources, commands and validation records. [Licensing and source provenance](THIRD_PARTY_NOTICES.md) are tracked separately.
 
-[Overview](#overview) · [Supported tasks](#cases) · [Quick start](#quickstart) · [Architecture](#architecture) · [Metrics and outputs](#metrics) · [Contributors](#contributors)
+[Overview](#overview) · [Supported tasks](#cases) · [Experiment modules](#experiments) · [Quick start](#quickstart) · [Architecture](#architecture) · [Metrics and outputs](#metrics) · [Contributors](#contributors)
 
 <a id="overview"></a>
 
@@ -62,6 +62,37 @@ Static `paper_async` and dynamic streaming use separate execution protocols. KIN
 
 Optimizations are explicitly enabled within each engine's supported scope. Module coverage, hardware backends and validation limits are documented in the [inference guide](benchmarks/inference/README.md), [Cosmos quantization guide](docs/cosmos-quantization.md) and [operator guide](src/robotics_kernels/README.md).
 
+<a id="experiments"></a>
+
+## Core paper experiment modules & implementation
+
+The codebase maps each major experimental module in the paper to a dedicated, decoupled subsystem:
+
+### 1. Inference optimization & cross-hardware kernel backends (Lossless BF16 + INT8/INT4 + FP8/NVFP4)
+- **Design**: Unmodified BF16 reference models live in [`src/robotics_bench/models/`](src/robotics_bench/models/) (`cosmos`, `pi05`, `psi0`, `pir2`, `dynamicvla`) with zero optimization imports. Opt-in adapters in [`src/robotics_bench/optimizations/`](src/robotics_bench/optimizations/) inject optimizations via a reversible context manager (`Patches`), restoring the original model on exit.
+- **Optimization ladder**:
+  - **Lossless BF16**: sibling linear packing, fused Triton attention/RoPE/norm/modulation/SwiGLU kernels ([`src/robotics_kernels/common/`](src/robotics_kernels/common/)), Cosmos exact-prefix WanVAE acceleration, and stage-wise CUDA Graph capture.
+  - **Lossy quantization**: Ampere/Ada symmetric CUTLASS INT8/INT4 (`src/robotics_kernels/ampere_ada/`) and Blackwell/Thor FP8 E4M3, MXFP8, and NVFP4 W4A4 (`src/robotics_kernels/blackwell/`), with fused pre-quantization epilogues (`norm`/`modulation`/`SwiGLU` → packed quantized input) and progressive Cosmos DiT W4/W8 tiers (`--quant-tier 0..10` in [`optimizations/cosmos/progressive.py`](src/robotics_bench/optimizations/cosmos/progressive.py)).
+- **Entry points & docs**: [`benchmarks/inference/run.py`](benchmarks/inference/run.py) (real-input policy timing + parity), [`benchmarks/inference/bench_synthetic.py`](benchmarks/inference/bench_synthetic.py) (zero-checkpoint cross-device timing), [`tools/build_blackwell.py`](tools/build_blackwell.py), [cross-device benchmark archive](docs/cross-device-inference-benchmarks.md), [Ψ₀ lossless map](docs/psi0-lossless-optimization.md), [πR² lossless map](docs/pir2-lossless-optimization.md).
+
+### 2. Static closed-loop async & quantization (`sync` vs `paper_async`)
+- **Design**: Evaluates observation staleness independently of host wall time. In [`src/robotics_bench/static/runner.py`](src/robotics_bench/static/runner.py), `run_episode()` maintains a primitive-step history deque of length `overlap_actions + 1` (`n′ + 1`) and feeds snapshot `t − n′` (same-snapshot images + proprioception) to `engine.infer_chunk()`. [`src/robotics_bench/static/paper_async.py`](src/robotics_bench/static/paper_async.py) computes the steady-state cycle model $T_{\text{cycle}} = n T_{\text{act}} + \max(0, T_{\text{inf}} - n' T_{\text{act}})$ without using host runtime as a paper cycle.
+- **LingBot-VA + RoboTwin**: Stateful KV/VAE streaming uses its case-local runner [`benchmarks/static/lingbot_robotwin/lingbot_runner.py`](benchmarks/static/lingbot_robotwin/lingbot_runner.py) (16 commands on chunk 1, 32 thereafter, keyframe cache updates every 4 commands from `max(0, k − n′)` while preserving native predicted-action conditioning).
+- **Code map**: engines in [`src/robotics_bench/static/engines/`](src/robotics_bench/static/engines/) (`cosmos.py`, `lingbot.py`, `lingbot_server.py`), simulator adapters in [`src/robotics_bench/static/simulators/`](src/robotics_bench/static/simulators/) (`libero.py`, `libero_lerobot.py`, `robocasa.py`, `robotwin.py`), video capture in [`src/robotics_bench/static/video_recorder.py`](src/robotics_bench/static/video_recorder.py), and pure-CLI launchers in [`benchmarks/static/`](benchmarks/static/).
+
+### 3. Dynamic virtual-latency control & §4.5 Predictive TISED (KINETIX)
+- **Design**: Fully self-contained JAX/Flax RTC flow policy + KINETIX + Jax2D physics + 12 bundled levels in [`src/robotics_bench/dynamic/kinetix/`](src/robotics_bench/dynamic/kinetix/) (zero external simulator package dependencies). Runs on the fixed native physics grid (`physics_dt = 1/60 s`, `frame_skip = 2`, `control_dt = 33.33 ms`, `execute_horizon = 4`, `action_horizon = 8`) with paired seeds, no initial prefetch, and old-action tail retention.
+- **Coarse vs fine delay protocols** ([`protocol.py`](src/robotics_bench/dynamic/kinetix/protocol.py) & [`environment.py`](src/robotics_bench/dynamic/kinetix/environment.py)):
+  - `--mapping coarse`: rounds virtual delay to integer control periods (`33.33 ms`) and executes unmodified native `step_env`.
+  - `--mapping fine` (default): keeps continuous latency on the same native grid by blending processed actuator commands on at most one transition physics slot with shared control noise.
+- **§4.5 Predictive TISED workflow**: [`benchmarks/dynamic/kinetix/studies/latency_study.py`](benchmarks/dynamic/kinetix/studies/latency_study.py) and [`analyze_latency_study.py`](benchmarks/dynamic/kinetix/studies/analyze_latency_study.py) run the paired-seed (`512` seeds/cell) calibration → freeze → holdout verification pipeline across four hardware profiles (`local_ada`, `rtx3090`, `agx15`, `agx30`; see [hardware latency archive](docs/kinetix-hardware-latencies.md) and [§4.5 study guide](docs/kinetix-latency-study.en.md)).
+
+### 4. Dynamic native streaming in continuous physics (DynamicVLA + DOM)
+- **Design**: Two-process ZMQ architecture in [`src/robotics_bench/dynamic/dynamicvla_dom/`](src/robotics_bench/dynamic/dynamicvla_dom/) decouples the PyTorch model client ([`client.py`](src/robotics_bench/dynamic/dynamicvla_dom/client.py) + [`engine.py`](src/robotics_bench/dynamic/dynamicvla_dom/engine.py)) from the Isaac Sim server ([`server.py`](src/robotics_bench/dynamic/dynamicvla_dom/server.py) + `native/`). While inference runs, physics advances continuously at `0.04 s` using hold-last control; `(episode_id, observation_index)` tags prevent cross-reset action leakage, and `runner.py` separately accounts for generated chunks, applied chunks, and control steps.
+
+### 5. TISED multi-level speedup decomposition & failure-budget statistics
+- **Design**: [`src/robotics_bench/statistics.py`](src/robotics_bench/statistics.py) and [`src/robotics_bench/summary.py`](src/robotics_bench/summary.py) compute success rates, failure-penalized control steps (failed episodes penalized at `max_primitive_steps`), and success-conditioned means. [`tools/compare_speedups.py`](tools/compare_speedups.py) evaluates single-inference speedup, steady-state chunk-cycle speedup, estimated task speedup, and measured success-conditioned task speedup against a fixed baseline (see [speedup metrics protocol](docs/protocols/speedup-metrics.md)).
+
 <a id="quickstart"></a>
 
 ## Quick start
@@ -97,18 +128,23 @@ Each case binds its own Python/simulator environment and local resource paths vi
 
 #### A. Static async + quantization (Cosmos + LIBERO / RoboCasa)
 
-Compare `sync` vs `paper_async` (`n′=2`) with progressive DiT quantization (`--precision int8` / `int4`, `--quant-tier 0..10`; T0 = all W8A8, T5 = 46 W4A4, T10 = all 280 W4A4):
+Compare `sync` vs `paper_async` (`n′=2`) with progressive DiT quantization (`--precision int8` / `int4`, `--quant-tier 0..10`; T0 = all W8A8, T5 = 46 W4A4, T10 = all 280 W4A4). All paths are passed via explicit CLI flags (run `tools/prepare_resources.py --case cosmos_libero` first to obtain local paths):
 
 ```bash
-source .local/cosmos-libero.env
-# Sync baseline (add --dry-run first for CPU preflight)
+# Sync BF16 baseline (add --dry-run first for CPU preflight)
 bash benchmarks/static/cosmos_libero/run.sh \
+  --cosmos-source /path/to/cosmos-policy \
+  --checkpoint /path/to/Cosmos-Policy-LIBERO-Predict2-2B.pt \
+  --vae-checkpoint /path/to/tokenizer.pth \
   --suite libero_object --task-ids 0 --episodes 2 \
   --seed 195 --env-seed 0 --n-action-steps 16 --num-inference-steps 5 \
   --schedule sync --gpu 0 --output-dir runs/static/cosmos_libero/sync-bf16
 
 # Combined paper_async (n'=2) + progressive tier T5 quantization
 bash benchmarks/static/cosmos_libero/run.sh \
+  --cosmos-source /path/to/cosmos-policy \
+  --checkpoint /path/to/Cosmos-Policy-LIBERO-Predict2-2B.pt \
+  --vae-checkpoint /path/to/tokenizer.pth \
   --suite libero_object --task-ids 0 --episodes 2 \
   --seed 195 --env-seed 0 --n-action-steps 16 --num-inference-steps 5 \
   --precision int8 --quant-scope dit --quant-tier 5 --integer-tactic 1 \
@@ -116,22 +152,27 @@ bash benchmarks/static/cosmos_libero/run.sh \
   --output-dir runs/static/cosmos_libero/async-n2-t5
 ```
 
-For three-camera kitchen tasks (`H=32`), use `benchmarks/static/cosmos_robocasa/run.sh --task TurnOffMicrowave --layout-id 1 --style-id 1 --schedule paper_async --overlap-actions 2 --reference-run <sync-dir>` (same `--precision` / `--quant-tier` flags).
+For three-camera kitchen tasks (`H=32`), use `benchmarks/static/cosmos_robocasa/run.sh` with `--robocasa-source`, `--controller-config`, `--task TurnOffMicrowave --layout-id 1 --style-id 1 --schedule paper_async --overlap-actions 2 --reference-run <sync-dir>` (same `--precision` / `--quant-tier` flags).
 
 #### B. Static async (π0.5 + LIBERO)
 
 Compare synchronous execution against `paper_async` (`n′=2`, default `n=5`):
 
 ```bash
-source .local/pi05-libero.env
 # Sync baseline
 bash benchmarks/static/pi05_libero/run.sh \
+  --sim-source /path/to/vlash-sim \
+  --checkpoint /path/to/pi05_libero_finetuned_v044 \
+  --tokenizer /path/to/paligemma-3b-pt-224 \
   --suite libero_object --episodes 10 --batch-size 1 --seed 42 \
   --n-action-steps 5 --num-inference-steps 10 \
   --schedule sync --gpu 0 --output-dir runs/static/pi05_libero/sync
 
 # Paper async (n'=2)
 bash benchmarks/static/pi05_libero/run.sh \
+  --sim-source /path/to/vlash-sim \
+  --checkpoint /path/to/pi05_libero_finetuned_v044 \
+  --tokenizer /path/to/paligemma-3b-pt-224 \
   --suite libero_object --episodes 10 --batch-size 1 --seed 42 \
   --n-action-steps 5 --num-inference-steps 10 \
   --schedule paper_async --overlap-actions 2 --gpu 0 \
@@ -143,27 +184,38 @@ bash benchmarks/static/pi05_libero/run.sh \
 Self-contained JAX/Jax2D execution — run a single-GPU `flow-steps × latency` grid, then calibrate/freeze the §4.5 predictor:
 
 ```bash
-source .local/kinetix.env
 # Single-GPU quality–latency grid (fine fractional-delay mapping on native physics grid)
 bash benchmarks/dynamic/kinetix/run.sh \
+  --policy-dir /path/to/rtc-policies \
   --levels catapult --flow-steps 1,3,5 --latencies-ms 0,25,50 \
-  --mapping fine --episodes 16 --start-seed 0 --gpu 0 \
+  --mapping fine --episodes 16 --seed 0 --gpu 0 \
   --output-dir runs/dynamic/kinetix/grid
 
-# §4.5 Predictive TISED: plan -> run calibration/verification -> freeze predictions
+# §4.5 Predictive TISED: plan -> run calibration -> freeze predictions
 python benchmarks/dynamic/kinetix/studies/latency_study.py plan \
   --quality-run runs/dynamic/kinetix/quality-0ms \
-  --policy-dir "$ROBOTICS_KINETIX_POLICY_DIR" \
+  --policy-dir /path/to/rtc-policies \
   --tasks catapult,trampoline,mjc_half_cheetah,mjc_walker \
   --episodes 512 --start-seed 0 --output-dir runs/dynamic/kinetix/study
 python benchmarks/dynamic/kinetix/studies/latency_study.py run \
   --study-dir runs/dynamic/kinetix/study --phase calibration \
-  --python "$ROBOTICS_KINETIX_PYTHON" --gpus 0
+  --python /path/to/kinetix-env/bin/python --gpus 0
 python benchmarks/dynamic/kinetix/studies/analyze_latency_study.py freeze \
   --study-dir runs/dynamic/kinetix/study
 ```
 
-For full multi-step walkthroughs, hardware timing and DynamicVLA + DOM streaming, see [Hands-on](docs/hands-on.en.md) and [§4.5 Predictive TISED](docs/kinetix-latency-study.en.md).
+#### D. Zero-checkpoint cross-device inference timing (Ada / Orin / Thor)
+
+Benchmark `original`, `lossless`, and `lossy` protocols (auto-selecting `int8`/`int4` on Ampere/Ada or `fp8`/`fp4` on Blackwell/Thor) without downloading checkpoints or simulators:
+
+```bash
+python benchmarks/inference/bench_synthetic.py \
+  --model psi0 --protocols original lossless lossy --precisions auto \
+  --gpu 0 --warmup 3 --repeats 10 --profile \
+  --output-dir runs/hw-bench/psi0
+```
+
+For DynamicVLA + DOM two-process streaming and full multi-step walkthroughs, see [DynamicVLA + DOM](benchmarks/dynamic/dynamicvla_dom/README.md), [Hands-on](docs/hands-on.en.md), and [§4.5 Predictive TISED](docs/kinetix-latency-study.en.md).
 
 <a id="architecture"></a>
 
@@ -185,7 +237,7 @@ robotics-the-speedup-paradox/
 │   │   ├── statistics.py          # Episode statistics and failure-budget penalties
 │   │   └── summary.py             # Offline experiment ledger summary CLI
 │   └── robotics_kernels/          # Separate BF16/INT/FP8/FP4 operators and hardware backends
-├── tools/                         # Resources, speedups and trajectory analysis
+├── tools/                         # Resource prep, speedup ratios, experiment summaries, and Blackwell builds
 ├── examples/                      # Small synthetic inputs and usage examples
 ├── docs/                          # Environments, architecture and experiment protocols
 └── .github/                       # CPU CI, issue and PR templates
@@ -267,7 +319,7 @@ If this project or paper helps your research, please cite:
 
 ## Contributing, license and acknowledgments
 
-Report issues via [Issues](https://github.com/thu-ee-acts-lab/robotics-the-speedup-paradox/issues) or open a PR following [CONTRIBUTING.md](CONTRIBUTING.md). Public CI runs CPU checks; GPU, model and simulator validation are run per case.
+Report issues via [Issues](https://github.com/thu-ee-acts-lab/robotics-the-speedup-paradox/issues) or open a PR following [CONTRIBUTING.md](CONTRIBUTING.md). Public CI runs `ruff` and `compileall` checks; GPU, model and simulator validation are run per case.
 
 Repository-owned code is licensed under the [MIT License](LICENSE). Third-party sources retain their own licenses (DynamicVLA/DOM derivatives carry S-Lab non-commercial terms; weights and datasets carry their own terms); see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) and per-module `PROVENANCE.json`.
 
