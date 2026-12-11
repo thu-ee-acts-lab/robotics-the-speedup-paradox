@@ -32,12 +32,12 @@
 source .local/kinetix.env
 
 # Preflight only; no simulation is started.
-"$ROBOTICS_KINETIX_PYTHON" -B benchmarks/dynamic/kinetix/flow_quality.py \
+"$ROBOTICS_KINETIX_PYTHON" -B benchmarks/dynamic/kinetix/studies/flow_quality.py \
   --policy-dir "$ROBOTICS_KINETIX_POLICY_DIR" --gpus 1,2,3 \
   --output-dir runs/dynamic/kinetix/flow-quality-001 --dry-run
 
 # Use currently idle GPUs. One persistent process evaluates all N/seeds of a task.
-"$ROBOTICS_KINETIX_PYTHON" -B benchmarks/dynamic/kinetix/flow_quality.py \
+"$ROBOTICS_KINETIX_PYTHON" -B benchmarks/dynamic/kinetix/studies/flow_quality.py \
   --policy-dir "$ROBOTICS_KINETIX_POLICY_DIR" --gpus 1,2,3 \
   --output-dir runs/dynamic/kinetix/flow-quality-001
 ```
@@ -58,7 +58,7 @@ source .local/kinetix.env
 ## 分析与绘图
 
 ```bash
-"$ROBOTICS_KINETIX_PYTHON" -B benchmarks/dynamic/kinetix/analyze_flow_quality.py \
+"$ROBOTICS_KINETIX_PYTHON" -B benchmarks/dynamic/kinetix/studies/analyze_flow_quality.py \
   --input runs/dynamic/kinetix/flow-quality-001
 ```
 

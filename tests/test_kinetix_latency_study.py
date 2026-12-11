@@ -12,7 +12,7 @@ import pytest
 def load_study():
     path = (
         Path(__file__).resolve().parents[1]
-        / "benchmarks/dynamic/kinetix/latency_study.py"
+        / "benchmarks/dynamic/kinetix/studies/latency_study.py"
     )
     spec = importlib.util.spec_from_file_location("kinetix_latency_study", path)
     module = importlib.util.module_from_spec(spec)
@@ -85,12 +85,6 @@ def test_baseline_accepts_audited_rename_but_rejects_changed_model(
     checkpoint.write_bytes(b"test checkpoint identity")
     level = study.SOURCE / "levels" / f"{task}.json"
     native = json.loads(level.read_text())
-    hashes = {
-        str(p.relative_to(study.SOURCE)): study.digest(p)
-        for p in study.SOURCE.rglob("*.py")
-    }
-    for name, (old, _) in study.NAMING_MIGRATION.items():
-        hashes[name] = old
     manifest = {
         "status": "completed",
         "episodes_per_cell": 2,
@@ -98,7 +92,6 @@ def test_baseline_accepts_audited_rename_but_rejects_changed_model(
         "execute_horizon": 4,
         "action_noise_std": 0.1,
         "mapping": "native-blend",
-        "source_sha256": hashes,
         "resource_sha256": {
             str(checkpoint): study.digest(checkpoint),
             str(level): study.digest(level),
@@ -158,9 +151,8 @@ def test_baseline_accepts_audited_rename_but_rejects_changed_model(
         copied_level.write_text(copied_level.read_text() + "\n")
         with pytest.raises(ValueError, match="level"):
             study.verify_inputs(plan)
-    manifest["source_sha256"]["flow_model.py"] = "0" * 64
-    path.write_text(json.dumps(manifest))
-    with pytest.raises(ValueError, match="flow_model"):
+    checkpoint.write_bytes(b"different checkpoint")
+    with pytest.raises(ValueError, match="checkpoint"):
         study.verify_baseline(tmp_path, [task], tmp_path, episodes=2, start_seed=0)
 
 

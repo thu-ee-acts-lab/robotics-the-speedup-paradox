@@ -37,7 +37,7 @@ flowchart LR
     validation --> report["Compare predictions and selections"]
 ```
 
-The commands below run the predictor provided in this repository. See [the implementation](../benchmarks/dynamic/kinetix/analyze_latency_study.py) if you want to inspect the fitting methods.
+The commands below run the predictor provided in this repository. See [the implementation](../benchmarks/dynamic/kinetix/studies/analyze_latency_study.py) if you want to inspect the fitting methods.
 
 ## Timing and experiment conditions
 
@@ -100,7 +100,7 @@ Inspect `case-manifest.json`, `episodes.jsonl` and `summary.md` in each task dir
 ## 3. Create a fixed study plan
 
 ```bash
-"$ROBOTICS_CPU_PYTHON" benchmarks/dynamic/kinetix/latency_study.py plan \
+"$ROBOTICS_CPU_PYTHON" benchmarks/dynamic/kinetix/studies/latency_study.py plan \
   --quality-run "$KINETIX_QUALITY" \
   --policy-dir "$ROBOTICS_KINETIX_POLICY_DIR" \
   --tasks "$KINETIX_TASKS" --episodes "$KINETIX_EPISODES" \
@@ -112,7 +112,7 @@ The command writes `study.json` and prints the planned work. Check the task sett
 ## 4. Verify zero-delay execution consistency
 
 ```bash
-"$ROBOTICS_CPU_PYTHON" benchmarks/dynamic/kinetix/latency_study.py run \
+"$ROBOTICS_CPU_PYTHON" benchmarks/dynamic/kinetix/studies/latency_study.py run \
   --study-dir "$KINETIX_STUDY" --phase verification \
   --python "$ROBOTICS_KINETIX_PYTHON" --gpus "$KINETIX_GPU"
 ```
@@ -122,7 +122,7 @@ Verification repeats two existing seeds under both modes and s=1–5, checking n
 ## 5. Calibrate delay response at s=5
 
 ```bash
-"$ROBOTICS_CPU_PYTHON" benchmarks/dynamic/kinetix/latency_study.py run \
+"$ROBOTICS_CPU_PYTHON" benchmarks/dynamic/kinetix/studies/latency_study.py run \
   --study-dir "$KINETIX_STUDY" --phase calibration \
   --python "$ROBOTICS_KINETIX_PYTHON" --gpus "$KINETIX_GPU"
 ```
@@ -132,7 +132,7 @@ This phase scans the fine/coarse delay grids above with the same seeds as the qu
 ## 6. Freeze predictions and inspect the recommended sampling count
 
 ```bash
-"$KINETIX_ANALYSIS_PYTHON" benchmarks/dynamic/kinetix/analyze_latency_study.py freeze \
+"$KINETIX_ANALYSIS_PYTHON" benchmarks/dynamic/kinetix/studies/analyze_latency_study.py freeze \
   --study-dir "$KINETIX_STUDY"
 ```
 
@@ -166,7 +166,7 @@ Open `calibration/report.md` to inspect the fit, then use the command above to v
 ## 7. Evaluate hardware-mapped conditions
 
 ```bash
-"$ROBOTICS_CPU_PYTHON" benchmarks/dynamic/kinetix/latency_study.py run \
+"$ROBOTICS_CPU_PYTHON" benchmarks/dynamic/kinetix/studies/latency_study.py run \
   --study-dir "$KINETIX_STUDY" --phase validation \
   --python "$ROBOTICS_KINETIX_PYTHON" --gpus "$KINETIX_GPU"
 ```
@@ -178,7 +178,7 @@ Validation tries new combinations of sampling steps and delays with the same ran
 ## 8. Generate the report and read the four-panel figure
 
 ```bash
-"$KINETIX_ANALYSIS_PYTHON" benchmarks/dynamic/kinetix/analyze_latency_study.py report \
+"$KINETIX_ANALYSIS_PYTHON" benchmarks/dynamic/kinetix/studies/analyze_latency_study.py report \
   --study-dir "$KINETIX_STUDY" --plots
 ```
 
@@ -218,7 +218,7 @@ Pass your CSV through the planner's `--hardware-profiles /path/to/profiles.csv`.
 | `analysis/` | Error, selection, success-rate, figure and provenance outputs |
 
 ```bash
-"$ROBOTICS_CPU_PYTHON" benchmarks/dynamic/kinetix/latency_study.py status --study-dir "$KINETIX_STUDY"
+"$ROBOTICS_CPU_PYTHON" benchmarks/dynamic/kinetix/studies/latency_study.py status --study-dir "$KINETIX_STUDY"
 ```
 
 After interruption, repeat the same `run --phase ...` command. Completed jobs are skipped. An unfinished job restarts in a new attempt directory, keeping its previous files. To reuse matching jobs from another study, add `--reuse-study /path/to/previous-study` and keep that directory available.
@@ -226,7 +226,7 @@ After interruption, repeat the same `run --phase ...` command. Completed jobs ar
 Once familiar with the individual phases, let the controller run verification, calibration, freeze, validation and reporting in order:
 
 ```bash
-"$ROBOTICS_CPU_PYTHON" benchmarks/dynamic/kinetix/latency_study.py finish \
+"$ROBOTICS_CPU_PYTHON" benchmarks/dynamic/kinetix/studies/latency_study.py finish \
   --study-dir "$KINETIX_STUDY" \
   --python "$ROBOTICS_KINETIX_PYTHON" \
   --analysis-python "$KINETIX_ANALYSIS_PYTHON" --gpus "$KINETIX_GPU"

@@ -43,29 +43,29 @@ def _rmsnorm_rope_qk_2d_kernel(
 
     row_off = tok * H * D + h * D
 
-    # --- Q: RMSNorm -> BF16 boundary -> half-split RoPE ---
+    # --- Q: RMSNorm -> half-split RoPE (in FP32) ---
     q_lo = tl.load(Q + row_off + d).to(tl.float32)
     q_hi = tl.load(Q + row_off + HALF + d).to(tl.float32)
     qw_lo = tl.load(QW + d).to(tl.float32)
     qw_hi = tl.load(QW + HALF + d).to(tl.float32)
     q_ms = (tl.sum(q_lo * q_lo, axis=1) + tl.sum(q_hi * q_hi, axis=1)) / D
     q_inv = tl.rsqrt(q_ms + EPS)[:, None]
-    qn_lo = (q_lo * q_inv * qw_lo).to(tl.bfloat16).to(tl.float32)
-    qn_hi = (q_hi * q_inv * qw_hi).to(tl.bfloat16).to(tl.float32)
+    qn_lo = q_lo * q_inv * qw_lo
+    qn_hi = q_hi * q_inv * qw_hi
     tl.store(Q_OUT + row_off + d, (qn_lo * cos_lo - qn_hi * sin_lo).to(tl.bfloat16))
     tl.store(
         Q_OUT + row_off + HALF + d, (qn_hi * cos_hi + qn_lo * sin_hi).to(tl.bfloat16)
     )
 
-    # --- K: RMSNorm -> BF16 boundary -> half-split RoPE ---
+    # --- K: RMSNorm -> half-split RoPE (in FP32) ---
     k_lo = tl.load(K + row_off + d).to(tl.float32)
     k_hi = tl.load(K + row_off + HALF + d).to(tl.float32)
     kw_lo = tl.load(KW + d).to(tl.float32)
     kw_hi = tl.load(KW + HALF + d).to(tl.float32)
     k_ms = (tl.sum(k_lo * k_lo, axis=1) + tl.sum(k_hi * k_hi, axis=1)) / D
     k_inv = tl.rsqrt(k_ms + EPS)[:, None]
-    kn_lo = (k_lo * k_inv * kw_lo).to(tl.bfloat16).to(tl.float32)
-    kn_hi = (k_hi * k_inv * kw_hi).to(tl.bfloat16).to(tl.float32)
+    kn_lo = k_lo * k_inv * kw_lo
+    kn_hi = k_hi * k_inv * kw_hi
     tl.store(K_OUT + row_off + d, (kn_lo * cos_lo - kn_hi * sin_lo).to(tl.bfloat16))
     tl.store(
         K_OUT + row_off + HALF + d, (kn_hi * cos_hi + kn_lo * sin_hi).to(tl.bfloat16)
@@ -118,6 +118,5 @@ def rmsnorm_rope_qk_bshd(
             HALF=d // 2,
             EPS=float(eps),
             num_warps=4,
-            enable_fp_fusion=False,
         )
     return q_out, k_out

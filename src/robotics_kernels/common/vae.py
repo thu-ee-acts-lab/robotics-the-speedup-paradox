@@ -4,15 +4,7 @@ import torch
 import triton
 import triton.language as tl
 
-_SILU_TABLES = {}
-
-
-def prepare_silu(device):
-    device = torch.device(device)
-    if device not in _SILU_TABLES:
-        values = torch.arange(65536, device=device, dtype=torch.int32).to(torch.int16)
-        _SILU_TABLES[device] = torch.nn.functional.silu(values.view(torch.bfloat16))
-    return _SILU_TABLES[device]
+from .activations import silu_fp32
 
 
 @triton.jit
@@ -21,7 +13,6 @@ def _vae_norm_affine(
     NORM,
     GAMMA,
     BIAS,
-    TABLE,
     OUT,
     C: tl.constexpr,
     T: tl.constexpr,
@@ -65,19 +56,16 @@ def _vae_norm_affine(
     oi = b * O0 + c * O1 + t * O2 + h * O3 + w * O4
     x = tl.load(X + xi, mask, 0)
     norm = tl.load(NORM + pixel, mask, 1).to(tl.float32)
-    value = tl.div_rn(x.to(tl.float32), norm).to(x.dtype).to(tl.float32)
-    value = (value * SCALE).to(x.dtype).to(tl.float32)
     gamma = tl.load(GAMMA + c, mask, 1).to(tl.float32)
-    value = (value * gamma).to(x.dtype).to(tl.float32)
+    value = (x.to(tl.float32) / norm) * SCALE * gamma
     if HAS_BIAS:
         bias = tl.load(BIAS + c, mask, 0).to(tl.float32)
     else:
         bias = SCALAR_BIAS
-    value = (value + bias).to(x.dtype)
+    value = value + bias
     if ACTIVATE:
-        index = value.to(tl.uint16, bitcast=True).to(tl.int32)
-        value = tl.load(TABLE + index)
-    tl.store(OUT + oi, value, mask)
+        value = silu_fp32(value)
+    tl.store(OUT + oi, value.to(x.dtype), mask)
 
 
 def channel_norm_affine(x, gamma, bias=0.0, *, scale=1.0, activate=False):
@@ -97,7 +85,6 @@ def channel_norm_affine(x, gamma, bias=0.0, *, scale=1.0, activate=False):
             )
     if has_bias and bias.shape != gamma.shape:
         raise ValueError("Channel bias shape mismatch")
-    table = prepare_silu(x.device) if activate else gamma
     norm = x.norm(p=2, dim=1, keepdim=True).clamp_min(1e-12).contiguous()
     out = torch.empty_like(x)
     shape = (x.shape[0], x.shape[1], 1, *x.shape[2:]) if x.ndim == 4 else x.shape
@@ -115,7 +102,6 @@ def channel_norm_affine(x, gamma, bias=0.0, *, scale=1.0, activate=False):
             norm,
             gamma,
             bias if has_bias else gamma,
-            table,
             out,
             *shape[1:],
             *strides(x),
@@ -127,7 +113,6 @@ def channel_norm_affine(x, gamma, bias=0.0, *, scale=1.0, activate=False):
             0.0 if has_bias else float(bias),
             activate,
             256,
-            enable_fp_fusion=False,
         )
     return out
 
@@ -137,7 +122,6 @@ def _vae_norm_affine_cl_2d(
     X,
     GAMMA,
     BIAS,
-    TABLE,
     OUT,
     N,
     C: tl.constexpr,
@@ -156,24 +140,17 @@ def _vae_norm_affine_cl_2d(
     mask = row_mask[:, None] & col_mask[None, :]
     ptrs = row_offs[:, None] * C + col_offs[None, :]
     x = tl.load(X + ptrs, mask=mask, other=0.0).to(tl.float32)
-    norm = (
-        tl.maximum(tl.sqrt(tl.sum(x * x, axis=1, keep_dims=True)), 1e-12)
-        .to(tl.bfloat16)
-        .to(tl.float32)
-    )
-    value = tl.div_rn(x, norm).to(tl.bfloat16).to(tl.float32)
-    value = (value * SCALE).to(tl.bfloat16).to(tl.float32)
+    norm = tl.maximum(tl.sqrt(tl.sum(x * x, axis=1, keep_dims=True)), 1e-12)
     gamma = tl.load(GAMMA + col_offs, mask=col_mask, other=1.0).to(tl.float32)
-    value = (value * gamma[None, :]).to(tl.bfloat16).to(tl.float32)
+    value = (x / norm) * SCALE * gamma[None, :]
     if HAS_BIAS:
         bias = tl.load(BIAS + col_offs, mask=col_mask, other=0.0).to(tl.float32)
-        value = (value + bias[None, :]).to(tl.bfloat16)
+        value = value + bias[None, :]
     else:
-        value = (value + SCALAR_BIAS).to(tl.bfloat16)
+        value = value + SCALAR_BIAS
     if ACTIVATE:
-        index = value.to(tl.uint16, bitcast=True).to(tl.int32)
-        value = tl.load(TABLE + index)
-    tl.store(OUT + ptrs, value, mask=mask)
+        value = silu_fp32(value)
+    tl.store(OUT + ptrs, value.to(tl.bfloat16), mask=mask)
 
 
 def channel_norm_affine_channels_last(x, gamma, bias=0.0, *, scale=1.0, activate=False):
@@ -199,7 +176,6 @@ def channel_norm_affine_channels_last(x, gamma, bias=0.0, *, scale=1.0, activate
     if has_bias and bias.shape != gamma.shape:
         raise ValueError("Channel bias shape mismatch")
     n = x.numel() // c
-    table = prepare_silu(x.device) if activate else gamma
     out = torch.empty_like(x)
     block_c = triton.next_power_of_2(c)
     block_n = 16 if block_c <= 128 else (8 if block_c <= 256 else 4)
@@ -208,7 +184,6 @@ def channel_norm_affine_channels_last(x, gamma, bias=0.0, *, scale=1.0, activate
             x,
             gamma,
             bias if has_bias else gamma,
-            table,
             out,
             n,
             C=c,
@@ -219,6 +194,5 @@ def channel_norm_affine_channels_last(x, gamma, bias=0.0, *, scale=1.0, activate
             BLOCK_N=block_n,
             BLOCK_C=block_c,
             num_warps=4,
-            enable_fp_fusion=False,
         )
     return out

@@ -3,7 +3,7 @@
 Covers:
   1. RMSNorm (+ optional AdaRMS modulation) -> INT8 / INT4 PackedActivations
      (Gemma/PI0.5 with scale_offset=1.0, Qwen2/Llama/DynamicVLA with scale_offset=0.0).
-  2. SiLU(gate) * up -> INT8 / INT4 PackedActivation (exact 16-bit LUT, Qwen2/Llama/DynamicVLA).
+  2. SiLU(gate) * up -> INT8 / INT4 PackedActivation (inline ALU, Qwen2/Llama/DynamicVLA).
   3. Dual-bit (INT4 + INT8) single-pass AdaLN (+ optional LayerNorm) -> PackedActivations
      (Cosmos progressive mixed-precision tiers, reading BF16 input once).
 """
@@ -15,23 +15,9 @@ import triton
 import triton.language as tl
 from triton.language.extra.cuda import libdevice
 
+from ..common.activations import silu_fp32
 from .integer import PackedActivation
 from .modulation import PackedActivations
-
-
-_SILU_LUTS: dict[tuple[torch.device, torch.dtype], torch.Tensor] = {}
-
-
-def prepare_silu(device, dtype):
-    key = (torch.device(device), dtype)
-    if key not in _SILU_LUTS:
-        values = (
-            torch.arange(65536, device=device, dtype=torch.int32)
-            .to(torch.int16)
-            .view(dtype)
-        )
-        _SILU_LUTS[key] = torch.nn.functional.silu(values)
-    return _SILU_LUTS[key]
 
 
 @triton.jit
@@ -48,7 +34,8 @@ def _store_quant_row(
     maximum = tl.max(tl.abs(value), 0)
     scale = tl.where(maximum > 0, maximum * (1.0 / limit), 1.0)
     tl.store(S + row, scale)
-    q = libdevice.nearbyint(tl.div_rn(value, scale))
+    inv_scale = 1.0 / scale
+    q = libdevice.nearbyint(value * inv_scale)
     q = tl.minimum(tl.maximum(q, -limit), limit).to(tl.int32)
     if BITS == 8:
         idx = tl.arange(0, BLOCK)
@@ -89,15 +76,11 @@ def _rmsnorm_quant_kernel(
         off = (row // TOKENS) * K + idx
         sc = tl.load(SCALE + off, valid, 0).to(tl.float32)
         sh = tl.load(SHIFT + off, valid, 0).to(tl.float32)
-        value = tl.where(
-            valid,
-            (normed * (1.0 + sc) + sh).to(tl.bfloat16).to(tl.float32),
-            0.0,
-        )
+        value = tl.where(valid, normed * (1.0 + sc) + sh, 0.0)
     else:
         w = tl.load(W + idx, valid, 0).to(tl.float32)
         normed = (xf * inv) * (SCALE_OFFSET + w)
-        value = tl.where(valid, normed.to(tl.bfloat16).to(tl.float32), 0.0)
+        value = tl.where(valid, normed, 0.0)
     _store_quant_row(value, row, Q, S, PAD, BITS, BLOCK)
 
 
@@ -105,7 +88,6 @@ def _rmsnorm_quant_kernel(
 def _silu_mul_quant_kernel(
     GATE,
     UP,
-    LUT,
     Q,
     S,
     K: tl.constexpr,
@@ -118,11 +100,9 @@ def _silu_mul_quant_kernel(
     row = tl.program_id(0)
     idx = tl.arange(0, BLOCK)
     valid = idx < K
-    g = tl.load(GATE + row * SG + idx, valid, 0)
-    u = tl.load(UP + row * SU + idx, valid, 0)
-    lut_idx = g.to(tl.uint16, bitcast=True).to(tl.int32)
-    act = tl.load(LUT + lut_idx).to(tl.float32)
-    val = tl.where(valid, (act * u.to(tl.float32)).to(g.dtype).to(tl.float32), 0.0)
+    g = tl.load(GATE + row * SG + idx, valid, 0).to(tl.float32)
+    u = tl.load(UP + row * SU + idx, valid, 0).to(tl.float32)
+    val = tl.where(valid, silu_fp32(g) * u, 0.0)
     _store_quant_row(val, row, Q, S, PAD, BITS, BLOCK)
 
 
@@ -145,31 +125,28 @@ def _dual_modulation_quant_kernel(
     row = tl.program_id(0)
     idx = tl.arange(0, BLOCK)
     valid = idx < K
-    x = tl.load(X + row * K + idx, valid, 0)
+    xf = tl.load(X + row * K + idx, valid, 0).to(tl.float32)
     if FUSE_NORM:
-        xf = x.to(tl.float32)
         mean = tl.sum(tl.where(valid, xf, 0.0), 0) / K
         centered = tl.where(valid, xf - mean, 0.0)
         var = tl.sum(centered * centered, 0) / K
-        x_in = (centered * tl.rsqrt(var + EPS)).to(x.dtype)
+        x_in = centered * tl.rsqrt(var + EPS)
     else:
-        x_in = x
+        x_in = xf
     off = (row // TOKENS) * K + idx
     sc = tl.load(SCALE + off, valid, 0).to(tl.float32)
     sh = tl.load(SHIFT + off, valid, 0).to(tl.float32)
-    factor = (1.0 + sc).to(x.dtype).to(tl.float32)
-    product = (x_in.to(tl.float32) * factor).to(x.dtype).to(tl.float32)
-    value = tl.where(valid, (product + sh).to(x.dtype).to(tl.float32), 0.0)
+    value = tl.where(valid, x_in * (1.0 + sc) + sh, 0.0)
     # Single max(|value|) reduction shared by both INT8 and INT4 outputs.
     maximum = tl.max(tl.abs(value), 0)
     s8 = tl.where(maximum > 0, maximum * (1.0 / 127.0), 1.0)
     s4 = tl.where(maximum > 0, maximum * (1.0 / 7.0), 1.0)
     tl.store(S8 + row, s8)
     tl.store(S4 + row, s4)
-    q8 = libdevice.nearbyint(tl.div_rn(value, s8))
+    q8 = libdevice.nearbyint(value * (1.0 / s8))
     q8 = tl.minimum(tl.maximum(q8, -127), 127).to(tl.int8)
     tl.store(Q8 + row * PAD + idx, q8, idx < PAD)
-    q4 = libdevice.nearbyint(tl.div_rn(value, s4))
+    q4 = libdevice.nearbyint(value * (1.0 / s4))
     q4 = tl.minimum(tl.maximum(q4, -7), 7).to(tl.int32) & 15
     pairs = tl.reshape(q4, (BLOCK // 2, 2))
     packed = tl.sum(pairs << (tl.arange(0, 2)[None, :] * 4), 1).to(tl.uint8)
@@ -242,7 +219,6 @@ def prepare_rmsnorm_quant(
             SCALE_OFFSET=float(scale_offset),
             HAS_MOD=has_mod,
             num_warps=4 if pad <= 2048 else 8,
-            enable_fp_fusion=False,
         )
     return PackedActivations(
         {bits: PackedActivation(q, s, tuple(x_c.shape[:-1]), k, bits)}
@@ -269,7 +245,6 @@ def prepare_silu_mul_quant(
     rows = g_c.numel() // k
     pad = triton.cdiv(k, 128) * 128
     block = max(128, triton.next_power_of_2(pad))
-    lut = prepare_silu(g_c.device, g_c.dtype)
     q, s = _alloc_packed(rows, pad, bits, g_c.device)
     sg = g_c.stride(-2) if g_c.ndim >= 2 else k
     su = u_c.stride(-2) if u_c.ndim >= 2 else k
@@ -277,7 +252,6 @@ def prepare_silu_mul_quant(
         _silu_mul_quant_kernel[(rows,)](
             g_c,
             u_c,
-            lut,
             q,
             s,
             K=k,
@@ -287,7 +261,6 @@ def prepare_silu_mul_quant(
             SG=sg,
             SU=su,
             num_warps=4 if pad <= 2048 else 8,
-            enable_fp_fusion=False,
         )
     return PackedActivation(q, s, tuple(g_c.shape[:-1]), k, bits)
 
@@ -328,7 +301,6 @@ def prepare_dual_modulation_quant(
             EPS=float(eps) if fuse_norm else 1e-6,
             FUSE_NORM=fuse_norm,
             num_warps=4 if pad <= 2048 else 8,
-            enable_fp_fusion=False,
         )
     return PackedActivations(
         {
@@ -366,7 +338,7 @@ def _layernorm_quant_kernel(
     if HAS_BIAS:
         b = tl.load(B + cols, mask=mask, other=0.0).to(tl.float32)
         y = y + b
-    y = tl.where(mask, y.to(tl.bfloat16).to(tl.float32), 0.0)
+    y = tl.where(mask, y, 0.0)
     _store_quant_row(y, row, Q, S, PAD, BITS, BLOCK)
 
 
@@ -389,13 +361,11 @@ def _residual_rmsnorm_quant_kernel(
     mask = cols < K
     x = tl.load(X + row * K + cols, mask=mask, other=0.0).to(tl.float32)
     d = tl.load(D + row * K + cols, mask=mask, other=0.0).to(tl.float32)
-    res_bf16 = (x + d).to(tl.bfloat16)
-    tl.store(OUT + row * K + cols, res_bf16, mask=mask)
-    rf = res_bf16.to(tl.float32)
+    rf = x + d
+    tl.store(OUT + row * K + cols, rf.to(tl.bfloat16), mask=mask)
     inv = tl.rsqrt(tl.sum(rf * rf, axis=0) / K + EPS)
     w = tl.load(W + cols, mask=mask, other=1.0).to(tl.float32)
-    y = (rf * inv).to(tl.bfloat16).to(tl.float32) * w
-    y = tl.where(mask, y.to(tl.bfloat16).to(tl.float32), 0.0)
+    y = tl.where(mask, rf * inv * w, 0.0)
     _store_quant_row(y, row, Q, S, PAD, BITS, BLOCK)
 
 
@@ -433,7 +403,6 @@ def prepare_layernorm_quant(
             EPS=float(eps),
             HAS_BIAS=has_bias,
             num_warps=4 if pad <= 2048 else 8,
-            enable_fp_fusion=False,
         )
     return PackedActivations(
         {bits: PackedActivation(q, s, tuple(x_c.shape[:-1]), k, bits)}
@@ -479,7 +448,6 @@ def prepare_residual_rmsnorm_quant(
             BLOCK=block,
             EPS=float(eps),
             num_warps=4 if pad <= 2048 else 8,
-            enable_fp_fusion=False,
         )
     return out, PackedActivations(
         {bits: PackedActivation(q, s, tuple(x_c.shape[:-1]), k, bits)}
@@ -548,7 +516,6 @@ def prepare_bhsd_quant(
             BITS=bits,
             BLOCK=block,
             num_warps=4 if pad <= 2048 else 8,
-            enable_fp_fusion=False,
         )
     shape = (length,) if squeeze_batch else (b, length)
     return PackedActivation(q, s, shape, k, bits)

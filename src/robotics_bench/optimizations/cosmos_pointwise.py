@@ -10,7 +10,6 @@ def optimize_vae_pointwise(model, *, fuse_silu=True, single_pass=False):
     from robotics_kernels.common.vae import (
         channel_norm_affine,
         channel_norm_affine_channels_last,
-        prepare_silu,
     )
 
     kernel = channel_norm_affine_channels_last if single_pass else channel_norm_affine
@@ -54,7 +53,6 @@ def optimize_vae_pointwise(model, *, fuse_silu=True, single_pass=False):
                 )
             activate = id(module) in paired
             if activate:
-                prepare_silu(module.gamma.device)
 
                 def identity(silu, value):
                     return value

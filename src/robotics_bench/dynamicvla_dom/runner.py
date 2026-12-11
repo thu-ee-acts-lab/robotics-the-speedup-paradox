@@ -35,21 +35,17 @@ def digest(path):
 
 
 def parser():
-    p = argparse.ArgumentParser(description=__doc__)
-    for name, variable in (
-        ("model-python", "ROBOTICS_DYNAMICVLA_PYTHON"),
-        ("sim-python", "ROBOTICS_DOM_PYTHON"),
-        ("checkpoint", "ROBOTICS_DYNAMICVLA_CHECKPOINT"),
-        ("scene-dir", "ROBOTICS_DOM_SCENES"),
-        ("object-dir", "ROBOTICS_DOM_OBJECTS"),
-        ("env-cfg", "ROBOTICS_DOM_ENV_CFG"),
-        ("franka-usd", "ROBOTICS_DYNAMICVLA_FRANKA_USD"),
+    p = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    for name in (
+        "model-python",
+        "sim-python",
+        "checkpoint",
+        "scene-dir",
+        "object-dir",
+        "env-cfg",
+        "franka-usd",
     ):
-        p.add_argument(
-            "--" + name,
-            default=os.environ.get(variable),
-            help=f"Explicit local path, or ${variable}",
-        )
+        p.add_argument("--" + name, required=True)
     p.add_argument("--output-dir", type=Path, required=True)
     p.add_argument("--episodes", type=int, default=1)
     p.add_argument("--seed", type=int, default=42)
@@ -94,9 +90,7 @@ def build_plan(args):
     ):
         value = getattr(args, key)
         if not value:
-            raise ValueError(
-                f"Missing --{key.replace('_', '-')} or matching environment variable"
-            )
+            raise ValueError(f"Missing --{key.replace('_', '-')}")
         # Do not dereference venv interpreter symlinks: their directory selects the environment.
         path = Path(value).expanduser().absolute()
         if not path.exists():

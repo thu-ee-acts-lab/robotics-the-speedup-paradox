@@ -37,7 +37,7 @@ flowchart LR
     validation --> report["比较预测与选点结果"]
 ```
 
-下面通过现有命令运行预测器。想了解拟合方法，可以查看[实现代码](../benchmarks/dynamic/kinetix/analyze_latency_study.py)。
+下面通过现有命令运行预测器。想了解拟合方法，可以查看[实现代码](../benchmarks/dynamic/kinetix/studies/analyze_latency_study.py)。
 
 ## 时间与实验条件
 
@@ -102,7 +102,7 @@ done
 ## 3. 生成固定实验计划
 
 ```bash
-"$ROBOTICS_CPU_PYTHON" benchmarks/dynamic/kinetix/latency_study.py plan \
+"$ROBOTICS_CPU_PYTHON" benchmarks/dynamic/kinetix/studies/latency_study.py plan \
   --quality-run "$KINETIX_QUALITY" \
   --policy-dir "$ROBOTICS_KINETIX_POLICY_DIR" \
   --tasks "$KINETIX_TASKS" --episodes "$KINETIX_EPISODES" \
@@ -114,7 +114,7 @@ done
 ## 4. 核对零延迟运行一致性
 
 ```bash
-"$ROBOTICS_CPU_PYTHON" benchmarks/dynamic/kinetix/latency_study.py run \
+"$ROBOTICS_CPU_PYTHON" benchmarks/dynamic/kinetix/studies/latency_study.py run \
   --study-dir "$KINETIX_STUDY" --phase verification \
   --python "$ROBOTICS_KINETIX_PYTHON" --gpus "$KINETIX_GPU"
 ```
@@ -124,7 +124,7 @@ done
 ## 5. 固定s=5，校准延迟响应
 
 ```bash
-"$ROBOTICS_CPU_PYTHON" benchmarks/dynamic/kinetix/latency_study.py run \
+"$ROBOTICS_CPU_PYTHON" benchmarks/dynamic/kinetix/studies/latency_study.py run \
   --study-dir "$KINETIX_STUDY" --phase calibration \
   --python "$ROBOTICS_KINETIX_PYTHON" --gpus "$KINETIX_GPU"
 ```
@@ -134,7 +134,7 @@ done
 ## 6. 冻结预测，先看推荐的采样步数
 
 ```bash
-"$KINETIX_ANALYSIS_PYTHON" benchmarks/dynamic/kinetix/analyze_latency_study.py freeze \
+"$KINETIX_ANALYSIS_PYTHON" benchmarks/dynamic/kinetix/studies/analyze_latency_study.py freeze \
   --study-dir "$KINETIX_STUDY"
 ```
 
@@ -168,7 +168,7 @@ PY
 ## 7. 运行硬件映射验证
 
 ```bash
-"$ROBOTICS_CPU_PYTHON" benchmarks/dynamic/kinetix/latency_study.py run \
+"$ROBOTICS_CPU_PYTHON" benchmarks/dynamic/kinetix/studies/latency_study.py run \
   --study-dir "$KINETIX_STUDY" --phase validation \
   --python "$ROBOTICS_KINETIX_PYTHON" --gpus "$KINETIX_GPU"
 ```
@@ -180,7 +180,7 @@ PY
 ## 8. 生成报告并解读四联图
 
 ```bash
-"$KINETIX_ANALYSIS_PYTHON" benchmarks/dynamic/kinetix/analyze_latency_study.py report \
+"$KINETIX_ANALYSIS_PYTHON" benchmarks/dynamic/kinetix/studies/analyze_latency_study.py report \
   --study-dir "$KINETIX_STUDY" --plots
 ```
 
@@ -222,7 +222,7 @@ PY
 | `analysis/` | 误差、选点、成功率、图表与来源记录 |
 
 ```bash
-"$ROBOTICS_CPU_PYTHON" benchmarks/dynamic/kinetix/latency_study.py status --study-dir "$KINETIX_STUDY"
+"$ROBOTICS_CPU_PYTHON" benchmarks/dynamic/kinetix/studies/latency_study.py status --study-dir "$KINETIX_STUDY"
 ```
 
 中断后，重新执行原来的 `run --phase ...` 命令即可。已完成的 job 会跳过，未完成的 job 会从头重跑，并把新结果放到新的 attempt 目录中，保留之前的文件。需要复用另一组实验时，加上 `--reuse-study /path/to/previous-study`，并保留那个目录。
@@ -230,7 +230,7 @@ PY
 熟悉分阶段操作后，可让控制器按顺序完成verification、calibration、freeze、validation和report：
 
 ```bash
-"$ROBOTICS_CPU_PYTHON" benchmarks/dynamic/kinetix/latency_study.py finish \
+"$ROBOTICS_CPU_PYTHON" benchmarks/dynamic/kinetix/studies/latency_study.py finish \
   --study-dir "$KINETIX_STUDY" \
   --python "$ROBOTICS_KINETIX_PYTHON" \
   --analysis-python "$KINETIX_ANALYSIS_PYTHON" --gpus "$KINETIX_GPU"

@@ -42,7 +42,7 @@ def main():
         HF_HUB_OFFLINE="1",
         TRANSFORMERS_OFFLINE="1",
     )
-    root = Path(__file__).resolve().parents[2]
+    root = Path(__file__).resolve().parents[3]
     sys.path.insert(0, str(root / "src"))
     import numpy as np
     from libero.libero import benchmark

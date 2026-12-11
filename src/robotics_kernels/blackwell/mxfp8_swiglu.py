@@ -41,20 +41,13 @@ def load_mxfp8_swiglu_extension(
     return loaded
 
 
-def make_bf16_silu_table(device: torch.device | str = "cuda") -> torch.Tensor:
-    raw = torch.arange(65536, device=device, dtype=torch.int32).to(torch.uint16)
-    values = raw.view(torch.bfloat16)
-    return torch.nn.functional.silu(values).contiguous()
-
-
 def silu_mul_pack_mxfp8(
     gate_up: torch.Tensor,
     intermediate_size: int,
-    silu_table: torch.Tensor,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     if not load_mxfp8_swiglu_extension():
         raise RuntimeError(f"MXFP8 SwiGLU extension is unavailable: {_LOAD_ERROR}")
     output = torch.ops.robotics_mxfp8_swiglu.silu_mul_pack(
-        gate_up, int(intermediate_size), silu_table
+        gate_up, int(intermediate_size)
     )
     return output[0], output[1]

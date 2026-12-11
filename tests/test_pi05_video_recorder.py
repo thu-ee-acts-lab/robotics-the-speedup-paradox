@@ -1,24 +1,18 @@
 """CPU-only episode video selection, frame ownership, and write accounting."""
 
-import importlib.util
 from pathlib import Path
 import subprocess
 import sys
 
 import pytest
 
-MODULE = (
-    Path(__file__).resolve().parents[1]
-    / "benchmarks/static/pi05_libero/video_recorder.py"
-)
+from robotics_bench.protocols import video_recorder as _video_recorder
+
+MODULE = Path(_video_recorder.__file__)
 
 
 def api():
-    assert MODULE.is_file(), "video_recorder.py is not implemented"
-    spec = importlib.util.spec_from_file_location("video_recorder_tested", MODULE)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
+    return _video_recorder
 
 
 class FakeEnv:

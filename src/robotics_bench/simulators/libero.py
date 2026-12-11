@@ -8,6 +8,13 @@ from importlib import import_module
 from numbers import Integral
 from pathlib import Path
 
+SUITE_STEP_LIMITS = {
+    "libero_spatial": 220,
+    "libero_object": 280,
+    "libero_goal": 300,
+    "libero_10": 520,
+}
+
 
 def _integer(value, name):
     if isinstance(value, bool) or not isinstance(value, Integral) or value < 0:

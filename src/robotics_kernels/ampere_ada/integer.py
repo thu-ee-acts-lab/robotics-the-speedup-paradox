@@ -16,6 +16,8 @@ import triton
 import triton.language as tl
 from triton.language.extra.cuda import libdevice
 
+from ..common.activations import gelu_exact_fp32, gelu_tanh_fp32
+
 
 @lru_cache(maxsize=1)
 def load_integer_extension():
@@ -40,7 +42,6 @@ def load_integer_extension():
             "-O3",
             "-std=c++17",
             "--expt-relaxed-constexpr",
-            "--fmad=false",
             "-lineinfo",
         ],
         is_python_module=False,
@@ -53,36 +54,36 @@ def load_integer_extension():
 def _activation_values(
     X,
     UP,
-    LUT,
     row,
     idx,
     K: tl.constexpr,
     MODE: tl.constexpr,
+    GELU_TANH: tl.constexpr,
     SX: tl.constexpr,
     SU: tl.constexpr,
 ):
-    x = tl.load(X + row * SX + idx, idx < K, 0)
+    valid = idx < K
+    xf = tl.load(X + row * SX + idx, valid, 0).to(tl.float32)
     if MODE != 0:
-        index = x.to(tl.uint16, bitcast=True).to(tl.int32)
-        value = tl.load(LUT + index).to(tl.float32)
+        value = gelu_tanh_fp32(xf) if GELU_TANH else gelu_exact_fp32(xf)
         if MODE == 1:
-            up = tl.load(UP + row * SU + idx, idx < K, 0).to(tl.float32)
-            value = (value * up).to(x.dtype).to(tl.float32)
-        return value
-    return x.to(tl.float32)
+            up = tl.load(UP + row * SU + idx, valid, 0).to(tl.float32)
+            value = value * up
+        return tl.where(valid, value, 0.0)
+    return xf
 
 
 @triton.jit
 def _prepare(
     X,
     UP,
-    LUT,
     Q,
     S,
     K: tl.constexpr,
     PAD: tl.constexpr,
     BITS: tl.constexpr,
     MODE: tl.constexpr,
+    GELU_TANH: tl.constexpr,
     BLOCK: tl.constexpr,
     REUSE: tl.constexpr,
     SX: tl.constexpr,
@@ -90,30 +91,31 @@ def _prepare(
 ):
     row = tl.program_id(0)
     idx = tl.arange(0, BLOCK)
-    x = _activation_values(X, UP, LUT, row, idx, K, MODE, SX, SU)
+    x = _activation_values(X, UP, row, idx, K, MODE, GELU_TANH, SX, SU)
     limit: tl.constexpr = (1 << (BITS - 1)) - 1
     maximum = tl.max(tl.abs(x), 0)
     scale = tl.where(maximum > 0, maximum * (1.0 / limit), 1.0)
     tl.store(S + row, scale)
+    inv_scale = 1.0 / scale
     if BITS == 8:
-        q = libdevice.nearbyint(tl.div_rn(x, scale))
+        q = libdevice.nearbyint(x * inv_scale)
         q = tl.minimum(tl.maximum(q, -limit), limit).to(tl.int8)
         tl.store(Q + row * PAD + idx, q, idx < PAD)
     elif REUSE:
-        q = libdevice.nearbyint(tl.div_rn(x, scale))
+        q = libdevice.nearbyint(x * inv_scale)
         q = tl.minimum(tl.maximum(q, -limit), limit).to(tl.int32) & 15
         pairs = tl.reshape(q, (BLOCK // 2, 2))
         packed = tl.sum(pairs << (tl.arange(0, 2)[None, :] * 4), 1).to(tl.uint8)
         pair_idx = tl.arange(0, BLOCK // 2)
         tl.store(Q + row * (PAD // 2) + pair_idx, packed, pair_idx < PAD // 2)
     else:
-        lo = _activation_values(X, UP, LUT, row, idx * 2, K, MODE, SX, SU)
-        hi = _activation_values(X, UP, LUT, row, idx * 2 + 1, K, MODE, SX, SU)
+        lo = _activation_values(X, UP, row, idx * 2, K, MODE, GELU_TANH, SX, SU)
+        hi = _activation_values(X, UP, row, idx * 2 + 1, K, MODE, GELU_TANH, SX, SU)
         qlo = tl.minimum(
-            tl.maximum(libdevice.nearbyint(tl.div_rn(lo, scale)), -limit), limit
+            tl.maximum(libdevice.nearbyint(lo * inv_scale), -limit), limit
         ).to(tl.int32)
         qhi = tl.minimum(
-            tl.maximum(libdevice.nearbyint(tl.div_rn(hi, scale)), -limit), limit
+            tl.maximum(libdevice.nearbyint(hi * inv_scale), -limit), limit
         ).to(tl.int32)
         packed = ((qlo & 15) | ((qhi & 15) << 4)).to(tl.uint8)
         tl.store(Q + row * (PAD // 2) + idx, packed, idx < PAD // 2)
@@ -141,13 +143,11 @@ def prepare_activation(x, bits, *, up=None, gelu=None, pack_reuse=False):
             "Expected CUDA BF16 rows with unit feature stride and bits=4 or 8"
         )
     mode = 0
-    lut = x
+    gelu_tanh = False
     if gelu is not None:
         if gelu not in ("tanh", "none"):
             raise ValueError("Unsupported GELU approximation")
-        from ..common.fused import prepare_gelu
-
-        lut = prepare_gelu(x.device, x.dtype, gelu)
+        gelu_tanh = gelu == "tanh"
         mode = 1 if up is not None else 2
     if up is not None and (
         gelu is None
@@ -181,19 +181,18 @@ def prepare_activation(x, bits, *, up=None, gelu=None, pack_reuse=False):
         _prepare[(rows,)](
             x,
             up if up is not None else x,
-            lut,
             data,
             scales,
             k,
             pad,
             bits,
             mode,
+            gelu_tanh,
             triton.next_power_of_2(pad),
             pack_reuse,
             matrix.stride(0),
             up_matrix.stride(0),
             num_warps=4 if pad <= 2048 else 8,
-            enable_fp_fusion=False,
         )
     return PackedActivation(data, scales, tuple(x.shape[:-1]), k, bits)
 

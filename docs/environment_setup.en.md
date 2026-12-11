@@ -254,21 +254,19 @@ bash benchmarks/static/pi05_libero/run.sh \
   --output-dir runs/static/pi05_libero/setup-001 --dry-run
 ```
 
-**You should see:** dry-run accepts the evaluator interface, LIBERO task files and model/processor configuration. Remove `--dry-run` and add `--gpu 0` to run the episode. For an existing checkpoint/tokenizer, fill [paths.env.example](../benchmarks/static/pi05_libero/paths.env.example) instead of downloading.
+**You should see:** dry-run resolves the task and resource paths. Remove `--dry-run` and add `--gpu 0` to run one episode; see the [π0.5 guide](../benchmarks/static/pi05_libero/README.md) for CLI flags.
 
 ### LingBot + RoboTwin
 
 Use the [LingBot model installation](https://github.com/Robbyant/lingbot-va#installation) and [RoboTwin installation](https://robotwin-platform.github.io/doc/usage/robotwin-install.html) in two environments. The checked model stack uses Python 3.10.16, Torch 2.9.0+cu126, Diffusers 0.36.0, Transformers 5.0.0 and FlashAttention 2.8.3; the simulator uses SAPIEN 3.0.0b1, mplib 0.2.1, cuRobo and Vulkan. Prepare the [RoboTwin posttrain checkpoint](https://huggingface.co/robbyant/lingbot-va-posttrain-robotwin), including `transformer/`, `text_encoder/`, `vae/` and `tokenizer/`, and RoboTwin's objects, aloha-agilex and background-texture assets.
 
 ```bash
-# After upstream model and RoboTwin setup, fill all five absolute paths.
-cp -n benchmarks/static/lingbot_robotwin/paths.env.example .local/lingbot-robotwin.env
-${EDITOR:-vi} .local/lingbot-robotwin.env
-source .local/lingbot-robotwin.env
-"$ROBOTICS_LINGBOT_PYTHON" -c 'import torch, diffusers, transformers, flash_attn, websockets; print(torch.__version__)'
-"$ROBOTICS_ROBOTWIN_PYTHON" -c 'import sapien, mplib, curobo; print(sapien.__version__)'
 bash benchmarks/static/lingbot_robotwin/run.sh \
-  --task adjust_bottle --episodes 1 --start-seed 10000 --model-seed 0 \
+  --lingbot-source /path/to/lingbot-va \
+  --robotwin-source /path/to/RoboTwin \
+  --checkpoint /path/to/lingbot_checkpoint \
+  --model-python /path/to/lingbot-env/bin/python \
+  --task adjust_bottle --episodes 1 --env-seed 10000 --seed 0 \
   --output-dir runs/static/lingbot_robotwin/setup-001 --dry-run
 ```
 

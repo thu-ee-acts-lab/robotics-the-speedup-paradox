@@ -182,8 +182,8 @@ def test_all_rule1_prequant_producers_match_unfused(precision):
     res_out, pq_m = prepare_residual_norm_modulation(
         x_m, y_m, g_m, sc_m, sh_m, precision, eps=1e-6
     )
-    ref_r = x_m + g_m * y_m
-    assert torch.equal(res_out, ref_r)
+    ref_r = (x_m.float() + g_m.float() * y_m.float()).to(torch.bfloat16)
+    torch.testing.assert_close(res_out, ref_r, atol=2e-2, rtol=1e-2)
     ref_nm = F.layer_norm(ref_r, (1536,), eps=1e-6) * (1 + sc_m) + sh_m
     out_ref = lin_m.forward_packed(prepare_fp_activation(ref_nm, precision))
     out_fused = lin_m.forward_packed(pq_m)

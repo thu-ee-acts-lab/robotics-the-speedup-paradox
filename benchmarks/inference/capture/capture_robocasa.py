@@ -7,7 +7,9 @@ import os
 from pathlib import Path
 import sys
 
-ROOT = Path(__file__).resolve().parents[2]
+import numpy as np
+
+ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT / "src"))
 from robotics_bench.simulators.robocasa import (  # noqa: E402
     NativeRoboCasaSimulator,
@@ -52,7 +54,6 @@ def main(argv=None):
         HF_HUB_OFFLINE="1",
         TRANSFORMERS_OFFLINE="1",
     )
-    import numpy as np
 
     output = args.output_dir.expanduser().resolve()
     output.mkdir(parents=True, exist_ok=False)

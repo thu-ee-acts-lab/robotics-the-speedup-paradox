@@ -116,7 +116,7 @@ def setup(tmp_path):
             "env_seed": 0,
             "schedule": "paper_async",
             "overlap_actions": 2,
-            "video_episodes_per_task": 0,
+            "record_video": False,
             "video_fps": 30,
         },
     }
@@ -182,7 +182,7 @@ def test_infrastructure_error_does_not_become_a_failed_trial(setup):
 
 def test_video_encoder_receives_keyword_fps_and_complete_episode(setup, monkeypatch):
     plan, engine, suite, *_ = setup
-    plan["options"]["video_episodes_per_task"] = "all"
+    plan["options"]["record_video"] = True
     calls = []
 
     def encode(path, frames, *, fps):

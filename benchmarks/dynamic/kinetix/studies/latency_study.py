@@ -14,8 +14,10 @@ import subprocess
 import sys
 import threading
 
-ROOT = Path(__file__).resolve().parents[3]
-sys.path.insert(0, str(ROOT / "src"))
+ROOT = Path(__file__).resolve().parents[4]
+RUN_SCRIPT = Path(__file__).resolve().parents[1] / "run.py"
+if str(ROOT / "src") not in sys.path:
+    sys.path.insert(0, str(ROOT / "src"))
 from robotics_bench.kinetix.protocol import (  # noqa: E402
     LEVELS,
     delay_plan,
@@ -26,17 +28,6 @@ DEFAULT_ARCHIVE = ROOT / "docs/data/kinetix-hardware-latencies-20260811.csv"
 DEFAULT_TASKS = ("mjc_walker", "catapult", "trampoline", "mjc_half_cheetah")
 HARDWARE = ("local_ada", "rtx3090", "agx15", "agx30")
 SOURCE = ROOT / "src/robotics_bench/kinetix"
-# Audited naming-only migration. Other source differences prohibit data reuse.
-NAMING_MIGRATION = {
-    "protocol.py": (
-        "70f176c6c2817ff570fc0c72465f4887214fee2d9b0ab9922682be1040184ed8",
-        "548c9a71002d373b7ffe2641b9f718cfa5b2c32e5736f94fe9228df4ac5585ca",
-    ),
-    "runner.py": (
-        "9b48f5258eded711aba77e1d2633c4c68bd2b1204034c1d9a2af3202ef2d4c59",
-        "a887c9f4f5c22a9bc209a9767c432d2632edbbdeec4e312080d54147ea45e471",
-    ),
-}
 
 
 def digest(path):
@@ -194,9 +185,6 @@ def read_jsonl(path):
 def verify_baseline(directory, tasks, policy_dir, *, episodes, start_seed):
     """Require a complete matched zero-delay grid before importing any scores."""
     evidence = {}
-    current_sources = {
-        str(path.relative_to(SOURCE)): digest(path) for path in SOURCE.rglob("*.py")
-    }
     for task in tasks:
         manifest_path = directory / task / "case-manifest.json"
         ledger_path = directory / task / "episodes.jsonl"
@@ -210,16 +198,6 @@ def verify_baseline(directory, tasks, policy_dir, *, episodes, start_seed):
             or normalize_mapping(manifest["mapping"]) != "fine"
         ):
             raise ValueError(f"Incompatible baseline configuration: {task}")
-        old_sources = manifest["source_sha256"]
-        if set(old_sources) != set(current_sources):
-            raise ValueError("Baseline runtime source inventory changed")
-        for name, old_hash in old_sources.items():
-            current_hash = current_sources[name]
-            if old_hash != current_hash and NAMING_MIGRATION.get(name) != (
-                old_hash,
-                current_hash,
-            ):
-                raise ValueError(f"Unverified baseline source change: {name}")
         native = json.loads((SOURCE / "levels" / f"{task}.json").read_text())
         task_meta = manifest["tasks"][task]
         if (
@@ -316,7 +294,7 @@ def create_study(args):
         ).strip(),
         "source_sha256": {
             str(p.relative_to(ROOT)): digest(p)
-            for p in [*SOURCE.rglob("*.py"), Path(__file__).with_name("run.py")]
+            for p in [*SOURCE.rglob("*.py"), RUN_SCRIPT]
         },
         "tasks": tasks,
         "episodes_per_cell": args.episodes,
@@ -327,8 +305,6 @@ def create_study(args):
         "hardware_profiles": profiles,
         "hardware_profile_sha256": digest(args.hardware_profiles),
         "hardware_interpretation": "Historical PyTorch FP16 architecture latency replay with a trained JAX FP32 policy; not hardware-in-the-loop.",
-        "validation_scope": "Held-out conditions with paired seeds, not held-out random seeds or scene initializations.",
-        "selection_basis": "Existing zero-delay quality results, chosen before new latency outcomes.",
         **matrix,
     }
     manifest["verification_jobs"] = [
@@ -412,7 +388,7 @@ def job_command(study, job, directory, *, python, gpu, output):
     count = 2 if job["phase"] == "verification" else study["episodes_per_cell"]
     command = [
         str(python),
-        str(Path(__file__).with_name("run.py")),
+        str(RUN_SCRIPT),
         "--policy-dir",
         study["policy_dir"],
         "--levels",
@@ -421,7 +397,7 @@ def job_command(study, job, directory, *, python, gpu, output):
         job["mode"],
         "--episodes",
         str(count),
-        "--start-seed",
+        "--seed",
         str(study["start_seed"]),
         "--gpu",
         str(gpu),

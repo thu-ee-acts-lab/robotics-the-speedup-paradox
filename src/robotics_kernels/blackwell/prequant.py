@@ -29,10 +29,14 @@ import torch
 import triton
 import triton.language as tl
 
+from ..common.activations import (
+    gelu_exact_fp32 as _gelu_exact,
+    gelu_tanh_fp32 as _gelu_tanh,
+    silu_fp32,
+)
+
 _FP8_MAX = 448.0
 _FP8_MIN_SCALE = 1.0e-12
-_SQRT_2_INV = 0.7071067811865476
-_SQRT_2_OVER_PI = 0.7978845608028654
 
 
 @dataclass
@@ -278,11 +282,10 @@ def _store_fp8_single_row(
 ):
     idx = tl.arange(0, BLOCK)
     valid = idx < PAD
-    bf16_f32 = value.to(tl.bfloat16).to(tl.float32)
-    row_max = tl.max(tl.abs(bf16_f32), 0)
+    row_max = tl.max(tl.abs(value), 0)
     scale = tl.maximum(row_max * (1.0 / 448.0), 1.0e-12)
     tl.store(S, scale)
-    scaled = tl.minimum(tl.maximum(bf16_f32 * (1.0 / scale), -448.0), 448.0)
+    scaled = tl.minimum(tl.maximum(value * (1.0 / scale), -448.0), 448.0)
     tl.store(Q + idx, scaled.to(tl.float8e4nv), valid)
 
 
@@ -404,23 +407,6 @@ def _dispatch_fp_finish(
 
 
 # ---------------------------------------------------------------------------
-# Inline ALU activations (zero 128 KB LUT random gathers!)
-# ---------------------------------------------------------------------------
-
-
-@triton.jit
-def _gelu_exact(x):
-    return 0.5 * x * (1.0 + tl.math.erf(x * 0.7071067811865476))
-
-
-@triton.jit
-def _gelu_tanh(x):
-    inner = 0.7978845608028654 * (x + 0.044715 * x * x * x)
-    t = 2.0 * tl.sigmoid(2.0 * inner) - 1.0
-    return 0.5 * x * (1.0 + t)
-
-
-# ---------------------------------------------------------------------------
 # 1. 2D-Tiled Raw Activation / GELU / Gated GELU -> FP8 / MXFP8 / NVFP4
 #    Zero register spilling even for K = 4304 / 6144 / 8192 / 16384!
 # ---------------------------------------------------------------------------
@@ -445,22 +431,19 @@ def _prepare_fp_act_tiled_kernel(
     col_start = tl.program_id(1) * TILE_K
     idx = col_start + tl.arange(0, TILE_K)
     valid = idx < K
-    x = tl.load(X + row * SX + idx, valid, 0)
-    xf = x.to(tl.float32)
+    xf = tl.load(X + row * SX + idx, valid, 0).to(tl.float32)
     if ACT_MODE == 0:
         val = tl.where(valid, xf, 0.0)
     elif ACT_MODE == 1:
-        val = tl.where(valid, _gelu_exact(xf).to(x.dtype).to(tl.float32), 0.0)
+        val = tl.where(valid, _gelu_exact(xf), 0.0)
     elif ACT_MODE == 2:
-        val = tl.where(valid, _gelu_tanh(xf).to(x.dtype).to(tl.float32), 0.0)
+        val = tl.where(valid, _gelu_tanh(xf), 0.0)
     elif ACT_MODE == 3:
         up = tl.load(UP + row * SU + idx, valid, 0).to(tl.float32)
-        g = _gelu_exact(xf).to(x.dtype).to(tl.float32)
-        val = tl.where(valid, (g * up).to(x.dtype).to(tl.float32), 0.0)
+        val = tl.where(valid, _gelu_exact(xf) * up, 0.0)
     else:
         up = tl.load(UP + row * SU + idx, valid, 0).to(tl.float32)
-        g = _gelu_tanh(xf).to(x.dtype).to(tl.float32)
-        val = tl.where(valid, (g * up).to(x.dtype).to(tl.float32), 0.0)
+        val = tl.where(valid, _gelu_tanh(xf) * up, 0.0)
     _emit_fp_tile(val, row, col_start, Q, S, PAD, TILE_K, BLOCKS_K, OUT_MODE)
 
 
@@ -532,7 +515,6 @@ def prepare_fp_activation(
             SX=matrix.stride(0),
             SU=up_matrix.stride(0),
             num_warps=4,
-            enable_fp_fusion=False,
         )
     return _dispatch_fp_finish(
         out_mode, q_or_tmp, s_or_amax, tuple(x.shape[:-1]), k, precision, use_mx
@@ -573,18 +555,10 @@ def _rmsnorm_fp_kernel(
         off = (row // TOKENS) * K + idx
         sc = tl.load(SCALE + off, valid, 0).to(tl.float32)
         sh = tl.load(SHIFT + off, valid, 0).to(tl.float32)
-        val = tl.where(
-            valid,
-            (normed * (1.0 + sc) + sh).to(tl.bfloat16).to(tl.float32),
-            0.0,
-        )
+        val = tl.where(valid, normed * (1.0 + sc) + sh, 0.0)
     else:
         w = tl.load(W + idx, valid, 0).to(tl.float32)
-        val = tl.where(
-            valid,
-            ((xf * inv) * (SCALE_OFFSET + w)).to(tl.bfloat16).to(tl.float32),
-            0.0,
-        )
+        val = tl.where(valid, (xf * inv) * (SCALE_OFFSET + w), 0.0)
     _emit_fp_tile(val, row, 0, Q, S, PAD, BLOCK, BLOCKS_K, OUT_MODE)
 
 
@@ -637,7 +611,6 @@ def prepare_rmsnorm_quant(
             SCALE_OFFSET=float(scale_offset),
             HAS_MOD=has_mod,
             num_warps=4 if pad_k <= 2048 else 8,
-            enable_fp_fusion=False,
         )
     packed = _dispatch_fp_finish(
         out_mode, q_or_tmp, s_or_amax, tuple(x_c.shape[:-1]), k, precision, use_mx
@@ -671,16 +644,11 @@ def _residual_rmsnorm_fp_kernel(
     valid = idx < K
     r = tl.load(RES + row * K + idx, valid, 0).to(tl.float32)
     x = tl.load(X + row * K + idx, valid, 0).to(tl.float32)
-    added_bf16 = (r + x).to(tl.bfloat16)
-    tl.store(OUT_RES + row * K + idx, added_bf16, valid)
-    af = tl.where(valid, added_bf16.to(tl.float32), 0.0)
+    af = tl.where(valid, r + x, 0.0)
+    tl.store(OUT_RES + row * K + idx, af.to(tl.bfloat16), valid)
     inv = tl.rsqrt(tl.sum(af * af, 0) / K + EPS)
     w = tl.load(W + idx, valid, 0).to(tl.float32)
-    val = tl.where(
-        valid,
-        ((af * inv) * (SCALE_OFFSET + w)).to(tl.bfloat16).to(tl.float32),
-        0.0,
-    )
+    val = tl.where(valid, (af * inv) * (SCALE_OFFSET + w), 0.0)
     _emit_fp_tile(val, row, 0, Q, S, PAD, BLOCK, BLOCKS_K, OUT_MODE)
 
 
@@ -720,7 +688,6 @@ def prepare_residual_rmsnorm_quant(
             EPS=float(eps),
             SCALE_OFFSET=float(scale_offset),
             num_warps=4 if pad_k <= 2048 else 8,
-            enable_fp_fusion=False,
         )
     packed = _dispatch_fp_finish(
         out_mode, q_or_tmp, s_or_amax, tuple(r_c.shape[:-1]), k, precision, use_mx
@@ -759,9 +726,9 @@ def _layernorm_fp_kernel(
     if HAS_AFFINE:
         w = tl.load(W + idx, valid, 0).to(tl.float32)
         b = tl.load(B + idx, valid, 0).to(tl.float32)
-        val = tl.where(valid, (normed * w + b).to(tl.bfloat16).to(tl.float32), 0.0)
+        val = tl.where(valid, normed * w + b, 0.0)
     else:
-        val = tl.where(valid, normed.to(tl.bfloat16).to(tl.float32), 0.0)
+        val = tl.where(valid, normed, 0.0)
     _emit_fp_tile(val, row, 0, Q, S, PAD, BLOCK, BLOCKS_K, OUT_MODE)
 
 
@@ -799,7 +766,6 @@ def prepare_layernorm_quant(
             EPS=float(eps),
             HAS_AFFINE=has_affine,
             num_warps=4 if pad_k <= 2048 else 8,
-            enable_fp_fusion=False,
         )
     packed = _dispatch_fp_finish(
         out_mode, q_or_tmp, s_or_amax, tuple(x_c.shape[:-1]), k, precision, use_mx
@@ -831,21 +797,18 @@ def _norm_modulation_fp_kernel(
     row = tl.program_id(0)
     idx = tl.arange(0, BLOCK)
     valid = idx < K
-    x = tl.load(X + row * K + idx, valid, 0)
+    xf = tl.load(X + row * K + idx, valid, 0).to(tl.float32)
     if FUSE_NORM:
-        xf = x.to(tl.float32)
         mean = tl.sum(tl.where(valid, xf, 0.0), 0) / K
         centered = tl.where(valid, xf - mean, 0.0)
         var = tl.sum(centered * centered, 0) / K
-        x_in = (centered * tl.rsqrt(var + EPS)).to(x.dtype)
+        x_in = centered * tl.rsqrt(var + EPS)
     else:
-        x_in = x
+        x_in = xf
     off = (row // TOKENS) * K + idx
     sc = tl.load(SCALE + off, valid, 0).to(tl.float32)
     sh = tl.load(SHIFT + off, valid, 0).to(tl.float32)
-    factor = (1.0 + sc).to(x.dtype).to(tl.float32)
-    product = (x_in.to(tl.float32) * factor).to(x.dtype).to(tl.float32)
-    val = tl.where(valid, (product + sh).to(x.dtype).to(tl.float32), 0.0)
+    val = tl.where(valid, x_in * (1.0 + sc) + sh, 0.0)
     _emit_fp_tile(val, row, 0, Q, S, PAD, BLOCK, BLOCKS_K, OUT_MODE)
 
 
@@ -885,7 +848,6 @@ def prepare_norm_modulation(
             EPS=float(eps),
             FUSE_NORM=fuse_norm,
             num_warps=4 if pad_k <= 2048 else 8,
-            enable_fp_fusion=False,
         )
     return _dispatch_fp_finish(
         out_mode, q_or_tmp, s_or_amax, tuple(x_c.shape[:-1]), k, precision, use_mx
@@ -915,23 +877,19 @@ def _residual_norm_modulation_fp_kernel(
     valid = idx < K
     off = (row // TOKENS) * K + idx
     x = tl.load(X + row * K + idx, valid, 0)
-    y = tl.load(Y + row * K + idx, valid, 0)
-    g = tl.load(GATE + off, valid, 0)
-    prod = (g.to(tl.float32) * y.to(tl.float32)).to(x.dtype)
-    res_bf16 = (x.to(tl.float32) + prod.to(tl.float32)).to(x.dtype)
-    tl.store(OUT_RES + row * K + idx, res_bf16, valid)
+    y = tl.load(Y + row * K + idx, valid, 0).to(tl.float32)
+    g = tl.load(GATE + off, valid, 0).to(tl.float32)
+    rf = x.to(tl.float32) + g * y
+    tl.store(OUT_RES + row * K + idx, rf.to(x.dtype), valid)
 
-    rf = res_bf16.to(tl.float32)
     mean = tl.sum(tl.where(valid, rf, 0.0), 0) / K
     centered = tl.where(valid, rf - mean, 0.0)
     var = tl.sum(centered * centered, 0) / K
-    normed = (centered * tl.rsqrt(var + EPS)).to(x.dtype)
+    normed = centered * tl.rsqrt(var + EPS)
 
     sc = tl.load(SCALE + off, valid, 0).to(tl.float32)
     sh = tl.load(SHIFT + off, valid, 0).to(tl.float32)
-    factor = (1.0 + sc).to(x.dtype).to(tl.float32)
-    mprod = (normed.to(tl.float32) * factor).to(x.dtype).to(tl.float32)
-    val = tl.where(valid, (mprod + sh).to(x.dtype).to(tl.float32), 0.0)
+    val = tl.where(valid, normed * (1.0 + sc) + sh, 0.0)
     _emit_fp_tile(val, row, 0, Q, S, PAD, BLOCK, BLOCKS_K, OUT_MODE)
 
 
@@ -977,7 +935,6 @@ def prepare_residual_norm_modulation(
             BLOCKS_K=blocks_k,
             EPS=float(eps),
             num_warps=4 if pad_k <= 2048 else 8,
-            enable_fp_fusion=False,
         )
     packed = _dispatch_fp_finish(
         out_mode, q_or_tmp, s_or_amax, tuple(x_c.shape[:-1]), k, precision, use_mx
@@ -1056,7 +1013,6 @@ def prepare_bhsd_quant(
             TILE_K=tile_k,
             BLOCKS_K=blocks_k,
             num_warps=4,
-            enable_fp_fusion=False,
         )
     leading = (length,) if squeeze_batch and bsz == 1 else (bsz, length)
     return _dispatch_fp_finish(
@@ -1087,11 +1043,9 @@ def _silu_mul_fp_tiled_kernel(
     col_start = tl.program_id(1) * TILE_K
     idx = col_start + tl.arange(0, TILE_K)
     valid = idx < K
-    g = tl.load(GATE + row * SG + idx, valid, 0)
+    gf = tl.load(GATE + row * SG + idx, valid, 0).to(tl.float32)
     u = tl.load(UP + row * SU + idx, valid, 0).to(tl.float32)
-    gf = g.to(tl.float32)
-    act = (gf * tl.sigmoid(gf)).to(g.dtype).to(tl.float32)
-    val = tl.where(valid, (act * u).to(g.dtype).to(tl.float32), 0.0)
+    val = tl.where(valid, silu_fp32(gf) * u, 0.0)
     _emit_fp_tile(val, row, col_start, Q, S, PAD, TILE_K, BLOCKS_K, OUT_MODE)
 
 
@@ -1124,7 +1078,6 @@ def prepare_silu_mul_quant(
             SG=g2.stride(0),
             SU=u2.stride(0),
             num_warps=4,
-            enable_fp_fusion=False,
         )
     return _dispatch_fp_finish(
         out_mode, q_or_tmp, s_or_amax, tuple(gate.shape[:-1]), k, precision, use_mx

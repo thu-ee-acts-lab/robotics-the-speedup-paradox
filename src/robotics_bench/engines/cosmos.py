@@ -20,6 +20,50 @@ BASE_CHECKPOINT_REFERENCES = (
 )
 
 
+def _find_single(directory: Path, pattern: str, label: str) -> Path:
+    matches = sorted(directory.glob(pattern))
+    if len(matches) != 1:
+        raise FileNotFoundError(
+            f"Expected 1 {label} matching {pattern!r} in {directory}, found {len(matches)}; pass it explicitly"
+        )
+    return matches[0]
+
+
+def resolve_cosmos_assets(
+    checkpoint: Path,
+    dataset_stats: Path | None = None,
+    text_embeddings: Path | None = None,
+) -> tuple[Path, Path, Path]:
+    """Resolve Cosmos policy checkpoint, stats JSON, and T5 embeddings pickle.
+
+    ``checkpoint`` may be a policy directory (auto-discovering ``*.pt``,
+    ``*dataset_statistics.json``, and ``*t5_embeddings.pkl``) or a ``.pt`` file
+    whose parent directory supplies any omitted companion files.
+    """
+    ckpt = checkpoint.expanduser().resolve()
+    if not ckpt.exists():
+        raise FileNotFoundError(f"Missing checkpoint: {ckpt}")
+    if ckpt.is_dir():
+        policy_dir = ckpt
+        ckpt = _find_single(policy_dir, "*.pt", "checkpoint")
+    else:
+        policy_dir = ckpt.parent
+    stats = (
+        dataset_stats.expanduser().resolve()
+        if dataset_stats is not None
+        else _find_single(policy_dir, "*dataset_statistics.json", "dataset_stats")
+    )
+    embeddings = (
+        text_embeddings.expanduser().resolve()
+        if text_embeddings is not None
+        else _find_single(policy_dir, "*t5_embeddings.pkl", "text_embeddings")
+    )
+    for path in (ckpt, stats, embeddings):
+        if not path.is_file():
+            raise FileNotFoundError(f"Missing required Cosmos asset: {path}")
+    return ckpt, stats, embeddings
+
+
 @contextmanager
 def _checkpoint_registration_context(registry, checkpoint):
     """Resolve the unused training base to the actual inference checkpoint.

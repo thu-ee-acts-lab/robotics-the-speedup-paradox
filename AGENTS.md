@@ -27,7 +27,7 @@ Cosmos＋RoboCasa使用三相机、H=32及独立robosuite1.5.1环境，reset后�
 
 - 一个任务一个 owner；只改约定文件。公共接口、时间语义或数值门槛变化须说明影响，并更新对应文档和案例。
 - 默认CPU检查和公共文档链接须在干净克隆中自包含。模型试跑可通过显式参数使用case声明的外部源码、checkpoint和资产；不得硬编码、自动扫描或发布父目录私有资料、凭据、本机路径和外部软链接。
-- 未来通用核心不依赖机器人专用 adapter；Torch、CUDA 和模拟器不进入当前 CPU 契约工具的默认依赖。
+- 未来通用核心不依赖机器人专用 adapter；CPU CI 仅安装轻量 CPU 版 PyTorch 与开发依赖，CUDA 和模拟器不进入公共 CPU CI。
 - 区分 wall time、sim time、device duration、result release、boundary wait 和 observation age。
 - 静态 `paper_async` 按论文历史观测 `t−n′` 与周期模型验收，`history_observation` 是其实现方式；真实并发是可选扩展。state/warmup规则由case显式声明；论文模型的 `Tact` 不修改physics dt，缺少 `Tinf` 时不生成周期/加速比，host `eval_s` 不充当论文周期。
 - 保留真实 backend、dtype 和 fallback 证据。fake quant、GPU enqueue 返回和单个 GEMM 数字不代表真实端到端加速。
@@ -49,11 +49,11 @@ python -m compileall -q tools benchmarks src
 
 交接时检查diff，在Issue/PR记录事实、证据和下一步。代码、稳定协议、使用说明和小样例进入Git；过程记录、综述和生成图表放 `.local/`、`docs/handoffs/` 或研究目录。公共文档链接须可共享；合并与发布由维护者负责。
 
-## 算子优化与可视化
+## 算子优化与记录
 
 推理优化入口见 `benchmarks/inference/README.md`。每项优化保留独立开关；默认不开启。每轮以实际无优化BF16锚点直接计算完整policy时延比；低精度另外对照共享优化相同的BF16。先验证实际加载的源码、算子命中及动作差异，再报告性能；单个输入的逐值一致不等于任务集成功率已验证。
 
-每轮通过外部 `profile-visualizer` skill生成历史图和可审阅记录，包含变慢/数值失败的候选。skill只渲染实测数据，不启动GPU、不估造缺失比较。实验ledger、trace、输入和生成图留在 `runs/`；稳定代码、来源记录和命令说明进入Git。
+每轮在 `runs/` 保留完整实测记录（`measurements.json`、`profile-breakdown.json`、trace 与输入），包含变慢/数值失败的候选，不估造缺失比较；稳定代码、来源记录和命令说明进入Git。
 
 INT实现参照本仓独立FP副本的loader/Linear/pack/prepare/forward_packed分层；不导入父目录VLM代码。格式、scale、zero-point、pack版本和实际硬件后端显式区分，不能把INT4称为FP4。
 

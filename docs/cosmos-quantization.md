@@ -33,7 +33,7 @@ The recipe keeps native DiT normalization and attention. Check a fusion against 
 
 Start with tactic `1` on the measured Ada setup (`TORCH_CUDA_ARCH_LIST=8.9`); benchmark tactics on the target device.
 
-Activate the case environment from the [setup guide](environment_setup.en.md). Capture inputs with [capture_libero.py](../benchmarks/inference/capture_libero.py) or [capture_robocasa.py](../benchmarks/inference/capture_robocasa.py), using the actual reset instruction saved in its manifest.
+Activate the case environment from the [setup guide](environment_setup.en.md). Capture inputs with [capture_libero.py](../benchmarks/inference/capture/capture_libero.py) or [capture_robocasa.py](../benchmarks/inference/capture/capture_robocasa.py), using the actual reset instruction saved in its manifest.
 
 ```bash
 python benchmarks/inference/run.py \

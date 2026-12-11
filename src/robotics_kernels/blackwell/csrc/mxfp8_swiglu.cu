@@ -18,7 +18,6 @@ namespace {
 using F8 = cutlass::float_e4m3_t;
 
 __global__ void silu_mul_pack_mxfp8_kernel(const __nv_bfloat16 *gate_up,
-                                           const __nv_bfloat16 *silu_table,
                                            uint32_t *packed, uint8_t *scales,
                                            int64_t rows, int64_t columns) {
   int64_t groups_padded = ((columns + 127) / 128) * 4;
@@ -47,11 +46,8 @@ __global__ void silu_mul_pack_mxfp8_kernel(const __nv_bfloat16 *gate_up,
   for (int item = 0; item < 4; ++item) {
     int64_t column = group * 32 + lane * 4 + item;
     __nv_bfloat16 up = gate_up[row_offset + columns + column];
-    uint16_t gate_bits =
-        reinterpret_cast<const uint16_t *>(gate_up)[row_offset + column];
-    __nv_bfloat16 activated = __float2bfloat16_rn(
-        __bfloat162float(silu_table[gate_bits]) * __bfloat162float(up));
-    float value = __bfloat162float(activated);
+    float gate_f = __bfloat162float(gate_up[row_offset + column]);
+    float value = (gate_f / (1.0f + expf(-gate_f))) * __bfloat162float(up);
     values[item] = value;
     maximum = fmaxf(maximum, fabsf(value));
     invalid |= !isfinite(value);
@@ -76,8 +72,7 @@ __global__ void silu_mul_pack_mxfp8_kernel(const __nv_bfloat16 *gate_up,
 }
 
 std::vector<at::Tensor> silu_mul_pack_mxfp8(const at::Tensor &gate_up,
-                                            int64_t intermediate_size,
-                                            const at::Tensor &silu_table) {
+                                            int64_t intermediate_size) {
   TORCH_CHECK(gate_up.is_cuda() && gate_up.scalar_type() == at::kBFloat16 &&
                   gate_up.is_contiguous() && gate_up.dim() >= 2,
               "gate_up must be contiguous CUDA BF16");
@@ -85,10 +80,6 @@ std::vector<at::Tensor> silu_mul_pack_mxfp8(const at::Tensor &gate_up,
       intermediate_size > 0 && intermediate_size % 32 == 0 &&
           gate_up.size(-1) == 2 * intermediate_size,
       "gate_up last dimension must be twice a K32-aligned intermediate size");
-  TORCH_CHECK(silu_table.is_cuda() && silu_table.device() == gate_up.device() &&
-                  silu_table.scalar_type() == at::kBFloat16 &&
-                  silu_table.is_contiguous() && silu_table.numel() == 65536,
-              "silu_table must be contiguous CUDA BF16 with 65536 entries");
 
   int64_t rows = gate_up.numel() / gate_up.size(-1);
   std::vector<int64_t> output_shape(gate_up.sizes().begin(),
@@ -108,8 +99,6 @@ std::vector<at::Tensor> silu_mul_pack_mxfp8(const at::Tensor &gate_up,
   cudaStream_t stream = at::cuda::getCurrentCUDAStream(gate_up.get_device());
   silu_mul_pack_mxfp8_kernel<<<blocks, threads, 0, stream>>>(
       reinterpret_cast<const __nv_bfloat16 *>(gate_up.data_ptr<at::BFloat16>()),
-      reinterpret_cast<const __nv_bfloat16 *>(
-          silu_table.data_ptr<at::BFloat16>()),
       reinterpret_cast<uint32_t *>(packed.data_ptr()),
       scales.data_ptr<uint8_t>(), rows, intermediate_size);
   C10_CUDA_KERNEL_LAUNCH_CHECK();
@@ -119,8 +108,7 @@ std::vector<at::Tensor> silu_mul_pack_mxfp8(const at::Tensor &gate_up,
 } // namespace
 
 TORCH_LIBRARY(robotics_mxfp8_swiglu, m) {
-  m.def("silu_mul_pack(Tensor gate_up, int intermediate_size, "
-        "Tensor silu_table) -> Tensor[]");
+  m.def("silu_mul_pack(Tensor gate_up, int intermediate_size) -> Tensor[]");
 }
 
 TORCH_LIBRARY_IMPL(robotics_mxfp8_swiglu, CUDA, m) {
