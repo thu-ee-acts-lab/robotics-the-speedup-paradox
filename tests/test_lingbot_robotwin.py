@@ -1,10 +1,22 @@
 """Critical LingBot cache, budget and action-coordinate behavior."""
 
-from types import SimpleNamespace
 from copy import deepcopy
+import importlib.util
+from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
+
+_RUNNER_PATH = (
+    Path(__file__).resolve().parents[1]
+    / "benchmarks/static/lingbot_robotwin/lingbot_runner.py"
+)
+_SPEC = importlib.util.spec_from_file_location("lingbot_runner", _RUNNER_PATH)
+assert _SPEC and _SPEC.loader
+_LINGBOT_RUNNER = importlib.util.module_from_spec(_SPEC)
+_SPEC.loader.exec_module(_LINGBOT_RUNNER)
+run_episode = _LINGBOT_RUNNER.run_episode
 
 
 @pytest.mark.parametrize(
@@ -13,8 +25,6 @@ import pytest
 def test_sync_runner_preserves_conditioning_prefix_and_stops_inside_chunk(
     success_at, expected_steps, expected_updates
 ):
-    from robotics_bench.protocols.lingbot_runner import run_episode
-
     executed, updates, frames = [], [], []
     simulator = SimpleNamespace(description="adjust the bottle", step_count=0)
 
@@ -95,8 +105,6 @@ def test_text_encoder_restores_only_the_checkpoint_shared_embedding_alias():
 def test_history_policy_delays_entire_cache_without_leaking_live_observations(
     schedule, delay
 ):
-    from robotics_bench.protocols.lingbot_runner import run_episode
-
     observation = {"image": np.array([0]), "state": np.array([0])}
     simulator = SimpleNamespace(description="adjust the bottle", step_count=0)
     inputs, updates, events, executed, frames = [], [], [], [], []
@@ -179,8 +187,6 @@ def test_history_policy_delays_entire_cache_without_leaking_live_observations(
     ],
 )
 def test_invalid_history_policy_fails_before_model_or_environment_use(schedule, delay):
-    from robotics_bench.protocols.lingbot_runner import run_episode
-
     with pytest.raises(ValueError, match="schedule|overlap_actions"):
         run_episode(
             None, None, {}, max_steps=10, schedule=schedule, overlap_actions=delay

@@ -6,7 +6,7 @@ import sys
 
 import pytest
 
-from robotics_bench.protocols import video_recorder as _video_recorder
+from robotics_bench.runtime import video_recorder as _video_recorder
 
 MODULE = Path(_video_recorder.__file__)
 
@@ -179,7 +179,7 @@ def test_invalid_recording_options_fail_early(tmp_path, limit, fps):
 
 
 def test_start_single_records_frames_without_frame_batch_wrapper(tmp_path):
-    from robotics_bench.protocols.video_recorder import EpisodeVideoRecorder
+    EpisodeVideoRecorder = _video_recorder.EpisodeVideoRecorder
 
     written = []
 

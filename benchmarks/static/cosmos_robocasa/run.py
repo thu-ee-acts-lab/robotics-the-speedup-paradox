@@ -22,10 +22,10 @@ from robotics_bench.optimizations.entry import (  # noqa: E402
     configuration,
     from_dict,
 )
-from robotics_bench.protocols import case_run as shared  # noqa: E402
 from robotics_bench.protocols.paper_async import paper_async_contract  # noqa: E402
 from robotics_bench.protocols.static_runner import run_episode  # noqa: E402
-from robotics_bench.protocols.video_recorder import EpisodeVideoRecorder  # noqa: E402
+from robotics_bench.runtime import case_run as shared  # noqa: E402
+from robotics_bench.runtime.video_recorder import EpisodeVideoRecorder  # noqa: E402
 from robotics_bench.simulators.robocasa import TASK_MAX_STEPS  # noqa: E402
 
 

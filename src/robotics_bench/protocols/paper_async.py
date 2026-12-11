@@ -3,12 +3,6 @@
 import math
 
 
-def required_field(mapping: dict, key: str, context: str):
-    if key not in mapping:
-        raise ValueError(f"{context}.{key} is required")
-    return mapping[key]
-
-
 def nonempty_text(value, name: str) -> str:
     if not isinstance(value, str) or not value.strip():
         raise ValueError(f"{name} must be a nonempty string")
@@ -29,10 +23,6 @@ def positive_float(value, name: str) -> float:
 
 def positive_product(left, right, name: str) -> float:
     return positive_float(left * right, name)
-
-
-def positive_ratio(numerator: float, denominator: float, name: str) -> float:
-    return positive_float(numerator / denominator, name)
 
 
 def chunk_timing(inference_time_ms, n_actions, action_time_ms, overlap_actions) -> dict:

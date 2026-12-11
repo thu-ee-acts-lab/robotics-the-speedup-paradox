@@ -15,14 +15,16 @@ import sys
 import time
 import traceback
 
-ROOT = Path(__file__).resolve().parents[3]
-if str(ROOT / "src") not in sys.path:
-    sys.path.insert(0, str(ROOT / "src"))
+CASE_DIR = Path(__file__).resolve().parent
+ROOT = CASE_DIR.parents[2]
+for _path in (str(ROOT / "src"), str(CASE_DIR)):
+    if _path not in sys.path:
+        sys.path.insert(0, _path)
 
+import lingbot_runner as protocol  # noqa: E402
 from robotics_bench import summary as summaries  # noqa: E402
-from robotics_bench.protocols import case_run as common  # noqa: E402
-from robotics_bench.protocols import lingbot_runner as protocol  # noqa: E402
-from robotics_bench.protocols.video_recorder import EpisodeVideoRecorder  # noqa: E402
+from robotics_bench.runtime import case_run as common  # noqa: E402
+from robotics_bench.runtime.video_recorder import EpisodeVideoRecorder  # noqa: E402
 
 RESOURCE_FLAGS = (
     "lingbot_source",
@@ -90,7 +92,7 @@ def build_plan(args: argparse.Namespace) -> dict:
         raise ValueError("Actual execution requires --gpu")
 
     schedule = args.schedule or ("paper_async" if args.overlap_actions > 0 else "sync")
-    paper = protocol.paper_async_contract(schedule, args.overlap_actions)
+    paper = protocol.schedule_metadata(schedule, args.overlap_actions)
 
     paths = {
         name: getattr(args, name).expanduser().resolve()

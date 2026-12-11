@@ -5,7 +5,7 @@ from copy import deepcopy
 import time
 
 
-def paper_async_contract(schedule: str = "sync", overlap_actions: int = 0) -> dict:
+def schedule_metadata(schedule: str = "sync", overlap_actions: int = 0) -> dict:
     """Validate LingBot schedule/overlap settings and return schedule metadata."""
     if schedule not in {"sync", "paper_async"}:
         raise ValueError("schedule must be sync or paper_async")
@@ -35,7 +35,7 @@ def run_episode(
     on_event=None,
 ) -> dict:
     """Run one LingBot RoboTwin episode (16 steps on chunk 1, 32 on subsequent chunks)."""
-    paper_async_contract(schedule, overlap_actions)
+    schedule_metadata(schedule, overlap_actions)
     description = simulator.description
     engine.reset(description)
     steps = calls = cache_updates = 0

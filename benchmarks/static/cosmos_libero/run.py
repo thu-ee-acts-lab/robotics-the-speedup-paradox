@@ -22,16 +22,16 @@ from robotics_bench.optimizations.entry import (  # noqa: E402
     configuration,
     from_dict,
 )
-from robotics_bench.protocols.case_run import (  # noqa: E402
+from robotics_bench.protocols.paper_async import paper_async_contract  # noqa: E402
+from robotics_bench.protocols.static_runner import run_episode  # noqa: E402
+from robotics_bench.runtime.case_run import (  # noqa: E402
     console_log,
     coverage_report,
     egl_index,
     evaluation_results,
     write_json,
 )
-from robotics_bench.protocols.paper_async import paper_async_contract  # noqa: E402
-from robotics_bench.protocols.static_runner import run_episode  # noqa: E402
-from robotics_bench.protocols.video_recorder import EpisodeVideoRecorder  # noqa: E402
+from robotics_bench.runtime.video_recorder import EpisodeVideoRecorder  # noqa: E402
 from robotics_bench.simulators.libero import SUITE_STEP_LIMITS  # noqa: E402
 
 
