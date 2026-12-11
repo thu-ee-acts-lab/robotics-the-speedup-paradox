@@ -31,7 +31,7 @@ from robotics_bench.runtime.case_run import (  # noqa: E402
     evaluation_results,
     write_json,
 )
-from robotics_bench.runtime.video_recorder import EpisodeVideoRecorder  # noqa: E402
+from robotics_bench.runtime.video_recorder import make_imageio_recorder  # noqa: E402
 from robotics_bench.simulators.libero import SUITE_STEP_LIMITS  # noqa: E402
 
 
@@ -163,19 +163,6 @@ def build_plan(args: argparse.Namespace) -> dict:
     }
 
 
-def _make_video_recorder(
-    output: Path, max_episodes: int, fps: float
-) -> EpisodeVideoRecorder:
-    import imageio.v2 as imageio
-
-    return EpisodeVideoRecorder(
-        output,
-        max_episodes,
-        fps,
-        lambda path, frames, fps: imageio.mimsave(path, frames, fps=fps),
-    )
-
-
 def _request_logger(requests_file, task: str, init_state_id: int, env_seed: int):
     def log(request: dict) -> None:
         requests_file.write(
@@ -271,7 +258,7 @@ def execute(plan: dict, *, engine_type=None, suite_type=None) -> None:
             write_json(output / "case-manifest.json", manifest)
 
             video = (
-                _make_video_recorder(output, len(planned), options["video_fps"])
+                make_imageio_recorder(output, len(planned), options["video_fps"])
                 if options.get("record_video")
                 else None
             )

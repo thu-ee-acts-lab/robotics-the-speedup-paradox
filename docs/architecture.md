@@ -66,7 +66,7 @@ KINETIX 每次读取 symbolic 观测并预测 8 条动作，执行前 4 条后�
 | --- | --- |
 | [资源工具](../tools/prepare_resources.py) | 下载计划、本地复用、版本和文件检查、生成env配置 |
 | [π0.5入口](../benchmarks/static/pi05_libero/run.py) | 参数解析、纯命令行运行计划与外部evaluator调用 |
-| [π0.5环境适配](../benchmarks/static/pi05_libero/libero_adapter.py) | 指定初态、reset顺序和终止后的行为 |
+| [π0.5环境适配](../src/robotics_bench/simulators/libero_lerobot.py) | 指定初态、reset顺序和终止后的行为 |
 | [Cosmos LIBERO入口](../benchmarks/static/cosmos_libero/run.py) | 单环境运行生命周期、任务分配、纯命令行预检及报告 |
 | [Cosmos RoboCasa入口](../benchmarks/static/cosmos_robocasa/run.py) | 固定任务/场景清单、初始化保存和reference比对 |
 | [LingBot RoboTwin入口](../benchmarks/static/lingbot_robotwin/run.py) | 双环境模型worker启停、RoboTwin仿真与缓存调度 |

@@ -10,10 +10,12 @@ import subprocess
 import sys
 
 
-def write_json(path: Path, value) -> None:
+def write_json(path: Path, value, *, default=None) -> None:
     target = Path(path)
     temporary = target.with_name(target.name + ".tmp")
-    temporary.write_text(json.dumps(value, indent=2, allow_nan=False) + "\n")
+    temporary.write_text(
+        json.dumps(value, indent=2, allow_nan=False, default=default) + "\n"
+    )
     temporary.replace(target)
 
 

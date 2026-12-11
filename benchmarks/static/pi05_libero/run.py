@@ -24,8 +24,10 @@ from robotics_bench.optimizations.entry import (  # noqa: E402
 from robotics_bench.optimizations.pi05 import owned_pi05_factory  # noqa: E402
 from robotics_bench.protocols.paper_async import paper_async_contract  # noqa: E402
 from robotics_bench.runtime.case_run import egl_index, write_json  # noqa: E402
-
-SUITES = ("libero_spatial", "libero_object", "libero_goal", "libero_10", "libero_90")
+from robotics_bench.simulators.libero import LIBERO_SUITES as SUITES  # noqa: E402
+from robotics_bench.simulators.libero_lerobot import (  # noqa: E402
+    make_lerobot_libero_env,
+)
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -136,11 +138,6 @@ def build_plan(args: argparse.Namespace) -> dict:
 
 
 def execute(plan: dict) -> None:
-    case_dir = str(Path(__file__).resolve().parent)
-    if case_dir not in sys.path:
-        sys.path.insert(0, case_dir)
-    from libero_adapter import make_lerobot_libero_env
-
     output = Path(plan["output_dir"])
     output.mkdir(parents=True, exist_ok=False)
     options, resources = plan["options"], plan["resources"]

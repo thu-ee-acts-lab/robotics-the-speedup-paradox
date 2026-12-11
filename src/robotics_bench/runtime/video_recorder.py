@@ -89,3 +89,15 @@ class EpisodeVideoRecorder:
                 }
             )
         self._pending = None
+
+
+def make_imageio_recorder(output_dir, limit: int, fps: float) -> EpisodeVideoRecorder:
+    """Build an EpisodeVideoRecorder backed by imageio.mimsave."""
+    import imageio.v2 as imageio  # lazy import: keep module stdlib-only on CPU CI
+
+    return EpisodeVideoRecorder(
+        output_dir,
+        limit,
+        fps,
+        lambda path, frames, rate: imageio.mimsave(path, frames, fps=rate),
+    )

@@ -1,13 +1,14 @@
 """Read-only RoboTwin source/asset adapter for the LingBot static case."""
 
 from copy import deepcopy
-import hashlib
 import importlib
-import json
 import os
 from pathlib import Path
 import random
 import sys
+
+from robotics_bench.runtime.case_run import write_json
+from robotics_bench.simulators import observation_sha256
 
 
 def absolute_eef_action(relative, initial):
@@ -181,11 +182,6 @@ class RoboTwinSimulator:
             dtype=np.float64,
         )
         self.step_count = 0
-        digest = hashlib.sha256()
-        for key, value in observation.items():
-            if hasattr(value, "tobytes"):
-                digest.update(key.encode())
-                digest.update(value.tobytes())
         self.metadata = {
             "task": self.task_name,
             "task_config": self.task_config,
@@ -195,14 +191,14 @@ class RoboTwinSimulator:
             "initialization_attempts": attempts,
             "description": self.description,
             "initial_eef_pose": self._initial_pose.tolist(),
-            "initial_observation_sha256": digest.hexdigest(),
+            "initial_observation_sha256": observation_sha256(observation),
             "native_step_limit": int(self._env.step_lim),
             "physics_timestep_seconds": float(self._env.scene.get_timestep()),
             "step_unit": "robotwin_take_action_commands",
         }
         self.output.mkdir(parents=True, exist_ok=True)
-        (self.output / f"initialization-{episode_index:06d}.json").write_text(
-            json.dumps(self.metadata, indent=2, allow_nan=False) + "\n"
+        write_json(
+            self.output / f"initialization-{episode_index:06d}.json", self.metadata
         )
         return observation
 

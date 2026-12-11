@@ -10,7 +10,10 @@ import sys
 import numpy as np
 
 ROOT = Path(__file__).resolve().parents[3]
-sys.path.insert(0, str(ROOT / "src"))
+if str(ROOT / "src") not in sys.path:
+    sys.path.insert(0, str(ROOT / "src"))
+
+from robotics_bench.runtime.case_run import write_json  # noqa: E402
 from robotics_bench.simulators.robocasa import (  # noqa: E402
     NativeRoboCasaSimulator,
     TASK_MAX_STEPS,
@@ -27,26 +30,9 @@ def main(argv=None):
     parser.add_argument("--env-seeds", type=int, nargs="+", default=[0])
     parser.add_argument("--gpu", required=True)
     parser.add_argument("--output-dir", type=Path, required=True)
-    parser.add_argument("--robocasa-source", type=Path)
-    parser.add_argument("--controller-config", type=Path)
+    parser.add_argument("--robocasa-source", type=Path, required=True)
+    parser.add_argument("--controller-config", type=Path, required=True)
     args = parser.parse_args(argv)
-    if not args.gpu.isdigit():
-        parser.error("Use a physical numeric GPU index for RoboCasa EGL capture")
-    if min([args.layout_id, args.style_id, *args.env_seeds]) < 0 or len(
-        set(args.env_seeds)
-    ) != len(args.env_seeds):
-        parser.error("Layout, style and unique seeds must be nonnegative")
-    resources = {}
-    for name, variable in (
-        ("robocasa_source", "ROBOTICS_ROBOCASA_SOURCE"),
-        ("controller_config", "ROBOTICS_ROBOCASA_CONTROLLER_CONFIG"),
-    ):
-        value = getattr(args, name) or os.environ.get(variable)
-        if not value:
-            parser.error(f"Provide --{name.replace('_', '-')} or ${variable}")
-        resources[name] = Path(value).expanduser().resolve()
-        if not resources[name].exists():
-            raise FileNotFoundError(resources[name])
     os.environ.update(
         CUDA_VISIBLE_DEVICES=args.gpu,
         MUJOCO_GL="egl",
@@ -58,8 +44,8 @@ def main(argv=None):
     output = args.output_dir.expanduser().resolve()
     output.mkdir(parents=True, exist_ok=False)
     simulator = NativeRoboCasaSimulator(
-        resources["robocasa_source"],
-        resources["controller_config"],
+        args.robocasa_source.expanduser().resolve(),
+        args.controller_config.expanduser().resolve(),
         args.task,
         layout_id=args.layout_id,
         style_id=args.style_id,
@@ -87,9 +73,9 @@ def main(argv=None):
                     key: list(value.shape) for key, value in observation.items()
                 },
             }
-            target.with_suffix(".json").write_text(json.dumps(record, indent=2) + "\n")
+            write_json(target.with_suffix(".json"), record)
             records.append(record)
-        (output / "manifest.json").write_text(json.dumps(records, indent=2) + "\n")
+        write_json(output / "manifest.json", records)
         print(json.dumps(records, indent=2))
     finally:
         simulator.close()
