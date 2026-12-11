@@ -21,6 +21,12 @@ from robotics_kernels.blackwell.extension_loader import (
     load_extension,
     operator_namespace,
 )
+from robotics_kernels.common.packed import PackedInput, PackedInputBundle
+
+try:
+    from robotics_kernels.blackwell.prequant import prepare_fp_activation
+except ImportError:  # triton is optional on CPU-only environments
+    prepare_fp_activation = None
 
 
 OP_NAMESPACE = "robotics_cutlass_fp4"
@@ -459,9 +465,9 @@ class Fp4CutlassLinear(nn.Module):
         return out
 
     def forward(self, input_tensor: Any) -> torch.Tensor:
-        if getattr(input_tensor, "_robotics_packed_input", False):
+        if isinstance(input_tensor, PackedInputBundle):
             return self.forward_packed(input_tensor.for_precision("fp4"))
-        if hasattr(input_tensor, "data") and hasattr(input_tensor, "scales"):
+        if isinstance(input_tensor, PackedInput):
             return self.forward_packed(input_tensor)
         leading_shape = input_tensor.shape[:-1]
         _, forward_op = IMPL_OPS[self.fp4_impl]
@@ -493,11 +499,7 @@ class Fp4CutlassLinear(nn.Module):
         input_scale: torch.Tensor | None = None,
         leading_shape: tuple[int, ...] | torch.Size | None = None,
     ) -> torch.Tensor:
-        if (
-            input_scale is None
-            and hasattr(packed_input, "data")
-            and hasattr(packed_input, "scales")
-        ):
+        if input_scale is None and isinstance(packed_input, PackedInput):
             leading_shape = packed_input.shape
             input_scale = packed_input.scales
             packed_input = packed_input.data
@@ -525,8 +527,6 @@ class Fp4CutlassLinear(nn.Module):
         approximate: str = "tanh",
     ) -> torch.Tensor:
         """Fuse GELU (or gated GELU * up) + NVFP4 block-16 packing + GEMM."""
-        from robotics_kernels.blackwell.prequant import prepare_fp_activation
-
         packed = prepare_fp_activation(input_tensor, "fp4", up=up, gelu=approximate)
         return self.forward_packed(packed)
 

@@ -6,7 +6,7 @@ No worldmodel runtime import or cross-request cache is introduced.
 """
 
 from contextlib import contextmanager
-from .patching import Patches
+from ..patching import Patches
 
 
 @contextmanager

@@ -5,7 +5,7 @@ import sys
 
 import pytest
 
-from robotics_bench.optimizations import cosmos_attention as _cosmos_attention
+from robotics_bench.optimizations.cosmos import attention as _cosmos_attention
 
 
 def api():
@@ -66,7 +66,7 @@ def test_instance_backend_change_restores_after_failure(owned_attention, monkeyp
             assert isinstance(first.attn_op, module.AttentionOperator)
             assert second.attn_op is original_attention
             assert report["backend"] == "sdpa_flash"
-            assert report["adapter"] == "robotics_bench.optimizations.cosmos_attention"
+            assert report["adapter"] == "robotics_bench.optimizations.cosmos.attention"
             assert report["coverage"]["blocks.0.self_attn"]["original_backend"] == "i4"
             raise RuntimeError("inference failed")
     assert first.attn_op is original_attention

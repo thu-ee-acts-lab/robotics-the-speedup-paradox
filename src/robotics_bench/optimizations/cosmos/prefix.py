@@ -6,7 +6,7 @@ not be used by planning/visualization callers that consume those private values.
 """
 
 from contextlib import contextmanager
-from .patching import Patches
+from ..patching import Patches
 
 
 # Bind model geometry to the engine contract; camera layouts are not interchangeable.

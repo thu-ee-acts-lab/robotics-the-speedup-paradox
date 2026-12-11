@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 
-from .patching import Patches
+from ..patching import Patches
 
 
 def _unwrap_block(block):

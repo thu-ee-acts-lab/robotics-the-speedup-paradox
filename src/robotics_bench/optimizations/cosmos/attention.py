@@ -11,7 +11,7 @@ from importlib import import_module
 from math import isfinite
 import sys
 
-from .patching import Patches
+from ..patching import Patches
 
 
 BACKENDS = ("sdpa_flash", "sdpa_efficient", "sdpa_math", "flash_attn")

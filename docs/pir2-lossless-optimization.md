@@ -13,8 +13,8 @@
 | 完整路径 | 角色与职责 | 关键符号 |
 | --- | --- | --- |
 | [`src/robotics_bench/models/pir2/modeling_pir2.py`](../src/robotics_bench/models/pir2/modeling_pir2.py) | **独立纯 PyTorch 原版 πR² 模型定义**（零优化代码耦合） | `PiR2Config.libero_spatial`、`PiR2Model`、`encode_vlm`、`step_streaming_dit` |
-| [`src/robotics_kernels/common/pir2_fused.py`](../src/robotics_kernels/common/pir2_fused.py) | **可移植单趟 Triton BF16 无损算子库**（支持 Ampere / Ada / Blackwell Thor） | `fused_vision_qkv_rope_bhsd`、`fused_qkv_qknorm_rope_bhsd`、`fused_rmsnorm`、`fused_residual_rmsnorm`、`fused_residual_layernorm`、`fused_layernorm_modulation`、`fused_swiglu_merged`、`fused_gelu_tanh`、`fused_qkv_split_bhsd_any`、`fused_kv_split_bhsd_any` |
-| [`src/robotics_bench/optimizations/pir2.py`](../src/robotics_bench/optimizations/pir2.py) | **三协议优化适配入口**（`Patches` 动态注入，退出自动回滚） | `optimize_pir2`（支持 `bf16` 无损 + `int8`/`int4`/`fp8`/`fp4` 分范围量化） |
+| [`src/robotics_kernels/common/attention.py`](../src/robotics_kernels/common/attention.py) / [`fused.py`](../src/robotics_kernels/common/fused.py) | **可移植单趟 Triton BF16 通用算子库**（支持 Ampere / Ada / Blackwell Thor） | `fused_qkv_rope_bhsd`、`fused_qkv_rmsnorm_rope_gqa_bhsd`、`fused_qkv_split_bhsd`、`fused_kv_split_bhsd`、`fused_rmsnorm`、`fused_residual_rmsnorm`、`fused_residual_layernorm`、`fused_layernorm_modulation`、`fused_swiglu`、`fused_gelu_tanh` |
+| [`src/robotics_bench/optimizations/pir2/adapter.py`](../src/robotics_bench/optimizations/pir2/adapter.py) | **三协议优化适配入口**（`Patches` 动态注入，退出自动回滚） | `optimize_pir2`（支持 `bf16` 无损 + `int8`/`int4`/`fp8`/`fp4` 分范围量化） |
 | [`src/robotics_bench/optimizations/config.py`](../src/robotics_bench/optimizations/config.py) | **开关与预设契约**（纯 CPU，无 torch 顶层依赖） | `PIR2_SWITCHES`、`MODEL_SWITCHES["pir2"]`、`PRESETS["pir2-bf16"]` |
 | [`benchmarks/inference/bench_synthetic.py`](../benchmarks/inference/bench_synthetic.py) | **三协议合成基准与 `--profile` 算子分类入口** | `PIR2_MODELS`、`_build_pir2`、`build_variant_plan` |
 | [`tests/test_pir2_synthetic.py`](../tests/test_pir2_synthetic.py) | **CPU 契约、线性层计数、无损一致性与逐位回滚单测** | `test_pir2_small_forward_lossless_parity_and_rollback_cpu` |

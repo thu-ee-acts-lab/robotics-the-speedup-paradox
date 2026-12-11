@@ -17,6 +17,8 @@ import triton.language as tl
 from triton.language.extra.cuda import libdevice
 
 from ..common.activations import gelu_exact_fp32, gelu_tanh_fp32
+from ..common.packed import PackedInput, PackedInputBundle
+from .build import build_inputs
 
 
 @lru_cache(maxsize=1)
@@ -27,10 +29,10 @@ def load_integer_extension():
                 "Restart the process after updating the robotics integer extension"
             )
         return torch.ops.robotics_integer
-    from .build import build_inputs
-
     inputs = build_inputs()
-    from torch.utils.cpp_extension import load
+    from torch.utils.cpp_extension import (
+        load,
+    )  # lazy import: compile-only extension loader
 
     os.environ.setdefault("MAX_JOBS", "2")
     load(
@@ -74,6 +76,33 @@ def _activation_values(
 
 
 @triton.jit
+def store_quant_row(
+    value,
+    row,
+    Q,
+    S,
+    PAD: tl.constexpr,
+    BITS: tl.constexpr,
+    BLOCK: tl.constexpr,
+):
+    limit: tl.constexpr = (1 << (BITS - 1)) - 1
+    maximum = tl.max(tl.abs(value), 0)
+    scale = tl.where(maximum > 0, maximum * (1.0 / limit), 1.0)
+    tl.store(S + row, scale)
+    inv_scale = 1.0 / scale
+    q = libdevice.nearbyint(value * inv_scale)
+    q = tl.minimum(tl.maximum(q, -limit), limit).to(tl.int32)
+    if BITS == 8:
+        idx = tl.arange(0, BLOCK)
+        tl.store(Q + row * PAD + idx, q.to(tl.int8), idx < PAD)
+    else:
+        pairs = tl.reshape(q & 15, (BLOCK // 2, 2))
+        packed = tl.sum(pairs << (tl.arange(0, 2)[None, :] * 4), 1).to(tl.uint8)
+        pair_idx = tl.arange(0, BLOCK // 2)
+        tl.store(Q + row * (PAD // 2) + pair_idx, packed, pair_idx < PAD // 2)
+
+
+@triton.jit
 def _prepare(
     X,
     UP,
@@ -92,23 +121,14 @@ def _prepare(
     row = tl.program_id(0)
     idx = tl.arange(0, BLOCK)
     x = _activation_values(X, UP, row, idx, K, MODE, GELU_TANH, SX, SU)
-    limit: tl.constexpr = (1 << (BITS - 1)) - 1
-    maximum = tl.max(tl.abs(x), 0)
-    scale = tl.where(maximum > 0, maximum * (1.0 / limit), 1.0)
-    tl.store(S + row, scale)
-    inv_scale = 1.0 / scale
-    if BITS == 8:
-        q = libdevice.nearbyint(x * inv_scale)
-        q = tl.minimum(tl.maximum(q, -limit), limit).to(tl.int8)
-        tl.store(Q + row * PAD + idx, q, idx < PAD)
-    elif REUSE:
-        q = libdevice.nearbyint(x * inv_scale)
-        q = tl.minimum(tl.maximum(q, -limit), limit).to(tl.int32) & 15
-        pairs = tl.reshape(q, (BLOCK // 2, 2))
-        packed = tl.sum(pairs << (tl.arange(0, 2)[None, :] * 4), 1).to(tl.uint8)
-        pair_idx = tl.arange(0, BLOCK // 2)
-        tl.store(Q + row * (PAD // 2) + pair_idx, packed, pair_idx < PAD // 2)
+    if BITS == 8 or REUSE:
+        store_quant_row(x, row, Q, S, PAD, BITS, BLOCK)
     else:
+        limit: tl.constexpr = (1 << (BITS - 1)) - 1
+        maximum = tl.max(tl.abs(x), 0)
+        scale = tl.where(maximum > 0, maximum * (1.0 / limit), 1.0)
+        tl.store(S + row, scale)
+        inv_scale = 1.0 / scale
         lo = _activation_values(X, UP, row, idx * 2, K, MODE, GELU_TANH, SX, SU)
         hi = _activation_values(X, UP, row, idx * 2 + 1, K, MODE, GELU_TANH, SX, SU)
         qlo = tl.minimum(
@@ -121,8 +141,20 @@ def _prepare(
         tl.store(Q + row * (PAD // 2) + idx, packed, idx < PAD // 2)
 
 
+def alloc_packed_activation(
+    rows: int, pad: int, bits: int, device: torch.device
+) -> tuple[torch.Tensor, torch.Tensor]:
+    data = torch.empty(
+        (rows, pad if bits == 8 else pad // 2),
+        device=device,
+        dtype=torch.int8 if bits == 8 else torch.uint8,
+    )
+    scales = torch.empty(rows, device=device, dtype=torch.float32)
+    return data, scales
+
+
 @dataclass
-class PackedActivation:
+class PackedActivation(PackedInput):
     data: torch.Tensor
     scales: torch.Tensor
     shape: tuple
@@ -171,12 +203,7 @@ def prepare_activation(x, bits, *, up=None, gelu=None, pack_reuse=False):
             "Activation leading dimensions must form regularly strided rows"
         ) from error
     pad = triton.cdiv(k, 128) * 128
-    data = torch.empty(
-        (rows, pad if bits == 8 else pad // 2),
-        device=x.device,
-        dtype=torch.int8 if bits == 8 else torch.uint8,
-    )
-    scales = torch.empty(rows, device=x.device, dtype=torch.float32)
+    data, scales = alloc_packed_activation(rows, pad, bits, x.device)
     with torch.cuda.device(x.device):
         _prepare[(rows,)](
             x,
@@ -280,11 +307,15 @@ class IntegerLinear(torch.nn.Module):
         )
 
     def pack_input(self, x):
-        if getattr(x, "_robotics_packed_input", False):
+        if isinstance(x, PackedInputBundle):
             packed = x.for_bits(self.bits)
             if packed.logical_k != self.in_features:
                 raise ValueError("Wrong prepared input feature count")
             return packed
+        if isinstance(x, PackedInput):
+            if x.logical_k != self.in_features:
+                raise ValueError("Wrong prepared input feature count")
+            return x
         if x.shape[-1] != self.in_features:
             raise ValueError("Wrong input feature count")
         return prepare_activation(x, self.bits, pack_reuse=self.pack_reuse)

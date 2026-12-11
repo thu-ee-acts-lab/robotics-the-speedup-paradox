@@ -3,7 +3,7 @@
 Uses `Patches` to dynamically attach opt-in optimizations and fully restore the
 original model on context exit. Supports:
 - Lossless BF16 (`projection_fusion`, `condition_cache`, `modulation`, `rope`, `cuda_graph`)
-  via portable Triton kernels (`robotics_kernels.common.pir2_fused`).
+  via portable Triton kernels (`robotics_kernels.common.{fused,attention}`).
 - Lossy quantization on Ampere/Ada (`int8`, `int4` via `robotics_kernels.ampere_ada`)
   and Blackwell / Jetson AGX Thor (`fp8`, `fp4` via `robotics_kernels.blackwell`),
   selectable by scope (`vision`, `text`, `dit`).
@@ -21,6 +21,7 @@ import torch.nn.functional as F
 
 from robotics_bench.optimizations.config import MODEL_SWITCHES, OptimizationConfig
 from robotics_bench.optimizations.patching import Patches
+from robotics_kernels.common.packed import PackedInput, PackedInputBundle
 
 
 def _pack_linear_module(linears) -> nn.Linear:
@@ -86,21 +87,15 @@ def _prequant_module(precision: str):
 
 
 def _call_linear(linear, x):
-    if hasattr(x, "data") and hasattr(x, "scales"):
+    if isinstance(x, PackedInput):
         return linear.forward_packed(x)
-    if getattr(x, "_robotics_packed_input", False):
-        if hasattr(x, "for_precision"):
-            return linear.forward_packed(x.for_precision(linear.precision))
-        return linear.forward_packed(x.for_bits(linear.bits))
+    if isinstance(x, PackedInputBundle):
+        return linear.forward_packed(x.select_for(linear))
     return linear(x)
 
 
 def _with_leading_shape(packed, shape: tuple[int, ...]):
-    if hasattr(packed, "with_leading_shape"):
-        return packed.with_leading_shape(shape)
-    from dataclasses import replace
-
-    return replace(packed, shape=tuple(shape))
+    return packed.with_leading_shape(shape)
 
 
 def _prepare_raw_activation(x: torch.Tensor, quant_spec):
@@ -158,9 +153,13 @@ def optimize_pir2(model, config: OptimizationConfig):
         next(model.parameters()).dtype == torch.bfloat16
     )
 
-    triton_kernels = None
+    fused_kernels = None
+    attn_kernels = None
     if is_cuda_bf16 and (use_proj or use_rope or use_mod):
-        from robotics_kernels.common import pir2_fused as triton_kernels
+        from robotics_kernels.common import (
+            attention as attn_kernels,
+            fused as fused_kernels,
+        )
 
     q_kw = (
         dict(
@@ -330,7 +329,7 @@ def optimize_pir2(model, config: OptimizationConfig):
         "scopes": list(scopes),
         "switches": list(config.switches),
         "tactic": config.tactic if config.precision in ("int8", "int4") else None,
-        "triton_active": triton_kernels is not None,
+        "triton_active": fused_kernels is not None,
         "quantized_counts": {
             "vision": (len(vis_linears) * 4 + (1 + len(ds_merger_linears)) * 2)
             if quant_vision
@@ -489,7 +488,7 @@ def optimize_pir2(model, config: OptimizationConfig):
         ds_map = {idx: k for k, idx in enumerate(vis.deepstack_visual_indexes)}
         deepstack = []
         n_vb = len(vis.blocks)
-        use_tk = triton_kernels is not None
+        use_tk = fused_kernels is not None
         do_vis_q = quant_vision and pq is not None and is_cuda_bf16
         do_ln_q = do_vis_q and use_rmsnorm_q
         do_act_q = do_vis_q and use_act_q
@@ -510,8 +509,8 @@ def optimize_pir2(model, config: OptimizationConfig):
             attn = blk.attn
             qkv = _call_linear(qkv_m, h_norm)
             if use_tk and use_rope:
-                q, k, v = triton_kernels.fused_vision_qkv_rope_bhsd(
-                    qkv, v_cos, v_sin, attn.num_heads, attn.head_dim, num_cams
+                q, k, v = attn_kernels.fused_qkv_rope_bhsd(
+                    qkv, v_cos, v_sin, attn.num_heads, num_images=num_cams
                 )
             else:
                 q, k, v = (
@@ -558,18 +557,18 @@ def optimize_pir2(model, config: OptimizationConfig):
                 if do_act_q and hasattr(fc2_m, "forward_gelu"):
                     mlp_out = fc2_m.forward_gelu(fc1_out, approximate="tanh")
                 elif use_tk:
-                    mlp_out = fc2_m(triton_kernels.fused_gelu_tanh(fc1_out))
+                    mlp_out = fc2_m(fused_kernels.fused_gelu_tanh(fc1_out))
                 else:
                     mlp_out = fc2_m(F.gelu(fc1_out, approximate="tanh"))
             elif use_tk and use_proj:
-                x, h2 = triton_kernels.fused_residual_layernorm(
+                x, h2 = fused_kernels.fused_residual_layernorm(
                     attn_proj, x, blk.norm2.eps, blk.norm2.weight, blk.norm2.bias
                 )
                 fc1_out = fc1_m(h2)
                 if do_act_q and hasattr(fc2_m, "forward_gelu"):
                     mlp_out = fc2_m.forward_gelu(fc1_out, approximate="tanh")
                 else:
-                    mlp_out = fc2_m(triton_kernels.fused_gelu_tanh(fc1_out))
+                    mlp_out = fc2_m(fused_kernels.fused_gelu_tanh(fc1_out))
             else:
                 x = x + attn_proj
                 mlp_out = fc2_m(F.gelu(fc1_m(blk.norm2(x)), approximate="tanh"))
@@ -611,7 +610,7 @@ def optimize_pir2(model, config: OptimizationConfig):
                         eps=nb.norm1.eps,
                     )
                 elif use_tk and use_proj:
-                    x, h_norm = triton_kernels.fused_residual_layernorm(
+                    x, h_norm = fused_kernels.fused_residual_layernorm(
                         mlp_out, x, nb.norm1.eps, nb.norm1.weight, nb.norm1.bias
                     )
                 else:
@@ -640,7 +639,7 @@ def optimize_pir2(model, config: OptimizationConfig):
         bsz, seq, _ = h.shape
         l_cos, l_sin = meta["l_cos"], meta["l_sin"]
         n_ll = len(lang.layers)
-        use_tk = triton_kernels is not None
+        use_tk = fused_kernels is not None
         do_rms_q = quant_text and use_rmsnorm_q and pq is not None and is_cuda_bf16
         do_act_q = quant_text and use_act_q and pq is not None and is_cuda_bf16
 
@@ -652,10 +651,11 @@ def optimize_pir2(model, config: OptimizationConfig):
                 eps=lang.layers[0].input_layernorm.eps,
             )
         elif use_tk and use_proj:
-            l_norm = triton_kernels.fused_rmsnorm(
+            l_norm = fused_kernels.fused_rmsnorm(
                 h,
                 lang.layers[0].input_layernorm.weight,
                 lang.layers[0].input_layernorm.eps,
+                round_bf16=True,
             )
         else:
             l_norm = lang.layers[0].input_layernorm(h)
@@ -667,7 +667,7 @@ def optimize_pir2(model, config: OptimizationConfig):
             if use_proj:
                 qkv = _call_linear(qkv_m, l_norm)
                 if use_tk and use_rope:
-                    q, k, v = triton_kernels.fused_qkv_qknorm_rope_bhsd(
+                    q, k, v = attn_kernels.fused_qkv_rmsnorm_rope_gqa_bhsd(
                         qkv,
                         attn.q_norm.weight,
                         attn.k_norm.weight,
@@ -675,8 +675,8 @@ def optimize_pir2(model, config: OptimizationConfig):
                         l_sin,
                         attn.num_heads,
                         attn.num_kv_heads,
-                        attn.head_dim,
-                        attn.q_norm.eps,
+                        eps=attn.q_norm.eps,
+                        round_bf16=True,
                     )
                 else:
                     qw = attn.num_heads * attn.head_dim
@@ -749,15 +749,18 @@ def optimize_pir2(model, config: OptimizationConfig):
                     )
                     mlp_out = _call_linear(down_m, packed_act)
                 else:
-                    mlp_out = down_m(triton_kernels.fused_swiglu_merged(gu))
+                    mlp_out = down_m(fused_kernels.fused_swiglu(gu, round_bf16=True))
             elif use_tk and use_proj:
-                h, mlp_in = triton_kernels.fused_residual_rmsnorm(
+                h, mlp_in = fused_kernels.fused_residual_rmsnorm(
                     attn_proj,
                     h,
                     layer.post_attention_layernorm.weight,
                     layer.post_attention_layernorm.eps,
+                    round_bf16=True,
                 )
-                mlp_out = down_m(triton_kernels.fused_swiglu_merged(gu_m(mlp_in)))
+                mlp_out = down_m(
+                    fused_kernels.fused_swiglu(gu_m(mlp_in), round_bf16=True)
+                )
             else:
                 h = h + attn_proj
                 mlp_in = layer.post_attention_layernorm(h)
@@ -791,8 +794,11 @@ def optimize_pir2(model, config: OptimizationConfig):
                             eps=nl.input_layernorm.eps,
                         )
                     elif use_tk and use_proj:
-                        l_norm = triton_kernels.fused_rmsnorm(
-                            h, nl.input_layernorm.weight, nl.input_layernorm.eps
+                        l_norm = fused_kernels.fused_rmsnorm(
+                            h,
+                            nl.input_layernorm.weight,
+                            nl.input_layernorm.eps,
+                            round_bf16=True,
                         )
                     else:
                         l_norm = nl.input_layernorm(h)
@@ -807,8 +813,12 @@ def optimize_pir2(model, config: OptimizationConfig):
                         eps=nl.input_layernorm.eps,
                     )
                 elif use_tk and use_proj:
-                    h, l_norm = triton_kernels.fused_residual_rmsnorm(
-                        mlp_out, h, nl.input_layernorm.weight, nl.input_layernorm.eps
+                    h, l_norm = fused_kernels.fused_residual_rmsnorm(
+                        mlp_out,
+                        h,
+                        nl.input_layernorm.weight,
+                        nl.input_layernorm.eps,
+                        round_bf16=True,
                     )
                 else:
                     h = h + mlp_out
@@ -818,7 +828,7 @@ def optimize_pir2(model, config: OptimizationConfig):
         return h
 
     def _run_derived_vl(vl_raw, image_mask):
-        use_tk = triton_kernels is not None
+        use_tk = fused_kernels is not None
         do_dit_q = quant_dit and pq is not None and is_cuda_bf16
         do_ln_q = do_dit_q and use_rmsnorm_q
         do_act_q = do_dit_q and use_act_q
@@ -842,7 +852,7 @@ def optimize_pir2(model, config: OptimizationConfig):
                 if use_proj:
                     qkv = _call_linear(qkv_m, h_norm)
                     if use_tk:
-                        q, k, v = triton_kernels.fused_qkv_split_bhsd_any(
+                        q, k, v = attn_kernels.fused_qkv_split_bhsd(
                             qkv, blk.heads, blk.head_dim
                         )
                     else:
@@ -888,18 +898,18 @@ def optimize_pir2(model, config: OptimizationConfig):
                     if do_act_q and hasattr(ff_out_m, "forward_gelu"):
                         ff_out = ff_out_m.forward_gelu(ff_in_out, approximate="tanh")
                     elif use_tk:
-                        ff_out = ff_out_m(triton_kernels.fused_gelu_tanh(ff_in_out))
+                        ff_out = ff_out_m(fused_kernels.fused_gelu_tanh(ff_in_out))
                     else:
                         ff_out = ff_out_m(F.gelu(ff_in_out, approximate="tanh"))
                 elif use_tk and use_proj:
-                    x, h3 = triton_kernels.fused_residual_layernorm(
+                    x, h3 = fused_kernels.fused_residual_layernorm(
                         attn_out, x, blk.norm3.eps, blk.norm3.weight, blk.norm3.bias
                     )
                     ff_in_out = ff_in_m(h3)
                     if do_act_q and hasattr(ff_out_m, "forward_gelu"):
                         ff_out = ff_out_m.forward_gelu(ff_in_out, approximate="tanh")
                     else:
-                        ff_out = ff_out_m(triton_kernels.fused_gelu_tanh(ff_in_out))
+                        ff_out = ff_out_m(fused_kernels.fused_gelu_tanh(ff_in_out))
                 else:
                     x = x + attn_out
                     ff_out = ff_out_m(F.gelu(ff_in_m(blk.norm3(x)), approximate="tanh"))
@@ -915,7 +925,7 @@ def optimize_pir2(model, config: OptimizationConfig):
                             eps=nb.norm1.eps,
                         )
                     elif use_tk and use_proj:
-                        x, h_norm = triton_kernels.fused_residual_layernorm(
+                        x, h_norm = fused_kernels.fused_residual_layernorm(
                             ff_out, x, nb.norm1.eps, nb.norm1.weight, nb.norm1.bias
                         )
                     else:
@@ -949,9 +959,7 @@ def optimize_pir2(model, config: OptimizationConfig):
             if use_proj:
                 kv = _call_linear(kv_m, vl_kv_in)
                 if use_tk:
-                    k, v = triton_kernels.fused_kv_split_bhsd_any(
-                        kv, blk.heads, blk.head_dim
-                    )
+                    k, v = attn_kernels.fused_kv_split_bhsd(kv, blk.heads, blk.head_dim)
                 else:
                     k, v = (
                         kv.view(bsz, seq, 2, blk.heads, blk.head_dim)
@@ -977,7 +985,7 @@ def optimize_pir2(model, config: OptimizationConfig):
     def _run_dit_body(
         state, embodiment_id, buf, buf_t, new_noise, im_mask, nm_mask, ks, vs, emb_slice
     ):
-        use_tk = triton_kernels is not None
+        use_tk = fused_kernels is not None
         do_mod_q = quant_dit and use_mod_q and is_cuda_bf16
         cfg = model.cfg
         bsz = state.shape[0]
@@ -1043,14 +1051,14 @@ def optimize_pir2(model, config: OptimizationConfig):
                         prepare_norm_modulation,
                     )
                 else:
-                    from robotics_kernels.ampere_ada.modulation import (
+                    from robotics_kernels.ampere_ada.prequant import (
                         prepare_norm_modulation,
                     )
                 normed = prepare_norm_modulation(
                     x, scale, shift, quant_spec, eps=blk.norm1_norm.eps
                 )
             elif use_tk and use_mod:
-                normed = triton_kernels.fused_layernorm_modulation(
+                normed = fused_kernels.fused_layernorm_modulation(
                     x, scale, shift, blk.norm1_norm.eps
                 )
             else:
@@ -1073,7 +1081,7 @@ def optimize_pir2(model, config: OptimizationConfig):
                 if use_proj:
                     qkv = _call_linear(qkv_pair, normed)
                     if use_tk:
-                        q, k, v = triton_kernels.fused_qkv_split_bhsd_any(
+                        q, k, v = attn_kernels.fused_qkv_split_bhsd(
                             qkv, blk.heads, blk.head_dim
                         )
                     else:
@@ -1113,18 +1121,18 @@ def optimize_pir2(model, config: OptimizationConfig):
                 if do_act_q and hasattr(ff_out_m, "forward_gelu"):
                     ff_out = ff_out_m.forward_gelu(ff_in_out, approximate="tanh")
                 elif use_tk:
-                    ff_out = ff_out_m(triton_kernels.fused_gelu_tanh(ff_in_out))
+                    ff_out = ff_out_m(fused_kernels.fused_gelu_tanh(ff_in_out))
                 else:
                     ff_out = ff_out_m(F.gelu(ff_in_out, approximate="tanh"))
             elif use_tk and use_proj:
-                x, h3 = triton_kernels.fused_residual_layernorm(
+                x, h3 = fused_kernels.fused_residual_layernorm(
                     attn_out, x, blk.norm3.eps
                 )
                 ff_in_out = ff_in_m(h3)
                 if do_act_q and hasattr(ff_out_m, "forward_gelu"):
                     ff_out = ff_out_m.forward_gelu(ff_in_out, approximate="tanh")
                 else:
-                    ff_out = ff_out_m(triton_kernels.fused_gelu_tanh(ff_in_out))
+                    ff_out = ff_out_m(fused_kernels.fused_gelu_tanh(ff_in_out))
             else:
                 x = x + attn_out
                 ff_out = ff_out_m(F.gelu(ff_in_m(blk.norm3(x)), approximate="tanh"))
@@ -1132,7 +1140,7 @@ def optimize_pir2(model, config: OptimizationConfig):
 
         shift_out, scale_out = _call_linear(dit_proj_out_1, act_in).chunk(2, dim=-1)
         if use_tk and use_mod:
-            x = triton_kernels.fused_layernorm_modulation(
+            x = fused_kernels.fused_layernorm_modulation(
                 x, scale_out, shift_out, dit.norm_out.eps
             )
         else:

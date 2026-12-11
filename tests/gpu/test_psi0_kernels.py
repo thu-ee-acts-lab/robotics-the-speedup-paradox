@@ -13,10 +13,12 @@ import torch.nn.functional as F
 
 def test_psi0_fused_common_kernels_gpu_parity():
     from robotics_bench.models.psi0.modeling_psi0 import Psi0RMSNorm, apply_rope
-    from robotics_kernels.common.psi_fused import (
-        fused_joint_qkv_bhsd,
+    from robotics_bench.optimizations.psi0.kernels import fused_joint_qkv_bhsd
+    from robotics_kernels.common.attention import (
         fused_qkv_rmsnorm_rope_gqa_bhsd,
         fused_qkv_rope_bhsd,
+    )
+    from robotics_kernels.common.fused import (
         fused_residual_rmsnorm,
         fused_swiglu,
     )

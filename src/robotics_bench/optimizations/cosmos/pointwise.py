@@ -1,13 +1,13 @@
 """Optional Wan VAE normalization/affine/SiLU fusion, local to one model."""
 
 from contextlib import contextmanager
-from .patching import Patches
+from ..patching import Patches
 
 
 @contextmanager
 def optimize_vae_pointwise(model, *, fuse_silu=True, single_pass=False):
     import torch
-    from robotics_kernels.common.vae import (
+    from .kernels import (
         channel_norm_affine,
         channel_norm_affine_channels_last,
     )

@@ -16,7 +16,7 @@ from __future__ import annotations
 from contextlib import contextmanager
 import hashlib
 
-from .patching import Patches
+from ..patching import Patches
 
 
 class _FastCosmosPreprocess:

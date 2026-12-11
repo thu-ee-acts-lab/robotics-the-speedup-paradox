@@ -19,8 +19,8 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 
-from .cosmos_prefix import _ACTION_BOUNDARIES
-from .patching import Patches
+from .prefix import _ACTION_BOUNDARIES
+from ..patching import Patches
 
 
 class _ReadOnlyCache:
