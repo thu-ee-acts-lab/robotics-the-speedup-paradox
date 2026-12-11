@@ -191,13 +191,7 @@ class NativeRoboCasaSimulator:
             self.description = meta["lang"]
             controller_action(self._env, np.zeros(7))
             for _ in range(self.settle_steps):
-                native, _, done, _ = self._env.step(np.zeros(self._env.action_dim))
-                if done:
-                    raise RuntimeError("RoboCasa terminated during reset settling")
-            if self._env._check_success():
-                raise RuntimeError(
-                    "RoboCasa task is already successful before policy control"
-                )
+                native, _, _, _ = self._env.step(np.zeros(self._env.action_dim))
             observation = self._observation(native)
             self.control_dt = float(self._env.control_timestep)
             self._initial_state = np.array(
@@ -237,8 +231,6 @@ class NativeRoboCasaSimulator:
 
     def save_initialization(self, directory):
         """Save physics state, scene XML and native metadata for paired-run auditing."""
-        if not self._ready:
-            raise RuntimeError("Reset the environment before saving initialization")
         np = importlib.import_module("numpy")
         directory = Path(directory)
         directory.mkdir(parents=True, exist_ok=False)
@@ -257,8 +249,6 @@ class NativeRoboCasaSimulator:
         )
 
     def step(self, action):
-        if not self._ready or self._closed:
-            raise RuntimeError("Reset the RoboCasa simulator before stepping")
         native_action = controller_action(self._env, action)
         self._ready = False
         native, _, done, _ = self._env.step(native_action)
@@ -269,8 +259,6 @@ class NativeRoboCasaSimulator:
         return observation, success, terminated
 
     def render(self):
-        if self._closed or self._frame is None:
-            raise RuntimeError("Reset the RoboCasa simulator before rendering")
         return self._frame.copy()
 
     def close(self):

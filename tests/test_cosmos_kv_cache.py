@@ -8,7 +8,7 @@ import pytest
 
 torch = pytest.importorskip("torch")
 
-from robotics_bench.optimizations import cosmos_kv_cache as _cosmos_kv_cache  # noqa: E402
+from robotics_bench.optimizations.cosmos import kv_cache as _cosmos_kv_cache  # noqa: E402
 
 
 def api():

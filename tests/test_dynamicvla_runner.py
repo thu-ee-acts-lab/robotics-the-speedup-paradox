@@ -73,8 +73,8 @@ def test_reject_incompatible_checkpoint_and_ports(options):
         build_plan(options)
     options.img_port += 1
     config = Path(options.checkpoint) / "config.json"
-    config.write_text(json.dumps({"type": "cosmos"}))
-    with pytest.raises(ValueError, match="DynamicVLA"):
+    config.write_text(json.dumps({"chunk_size": 8, "n_action_steps": 4}))
+    with pytest.raises(ValueError, match="chunk_size"):
         build_plan(options)
 
 
@@ -109,7 +109,6 @@ def test_completed_status_cannot_mask_failed_worker_exit(options, monkeypatch):
     from robotics_bench.dynamicvla_dom import runner
 
     plan = build_plan(options)
-    monkeypatch.setattr(runner, "require_idle_gpus", lambda selectors: [])
 
     class FailedWorker:
         pid = 999999999

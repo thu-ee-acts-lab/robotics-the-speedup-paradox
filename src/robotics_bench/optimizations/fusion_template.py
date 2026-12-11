@@ -15,6 +15,7 @@ from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, field
 from typing import Any
 
+from .helpers import resolve_prequant
 from .patching import Patches
 
 
@@ -52,22 +53,12 @@ class ActQuantBoundary:
 
 
 @dataclass(frozen=True)
-class SiblingLinearGroup:
-    """Declares sibling Linear modules sharing the exact same input activation."""
-
-    name: str
-    parent_module: Any
-    member_names: tuple[str, ...]
-
-
-@dataclass(frozen=True)
 class ModelFusionSpec:
     """Declarative structural description of a model's quantized fusion boundaries."""
 
     model_name: str
     norm_boundaries: tuple[NormQuantBoundary, ...] = ()
     act_boundaries: tuple[ActQuantBoundary, ...] = ()
-    sibling_groups: tuple[SiblingLinearGroup, ...] = ()
     candidate_selector: Callable[[str], str | None] | None = None
     extra_metadata: dict[str, Any] = field(default_factory=dict)
 
@@ -127,27 +118,21 @@ def _bind_rmsnorm_quant(
         patches.bind(norm, "forward", forward_rmsnorm)
 
 
-def _bind_act_quant(boundary: ActQuantBoundary, patches: Patches):
+def _bind_act_quant(boundary: ActQuantBoundary, precision: str, patches: Patches):
     parent = boundary.parent_module
     consumer_name = boundary.consumer_name
 
     if boundary.act_kind == "silu_mul":
         gate_name, up_name = boundary.producer_names
+        prepare_silu_mul_quant = resolve_prequant(precision).prepare_silu_mul_quant
+        is_fp = precision in ("fp8", "fp4")
 
         def forward_silu_mlp(module, x):
             gate = getattr(module, gate_name)(x)
             up = getattr(module, up_name)(x)
             down = getattr(module, consumer_name)
-            prec = getattr(down, "precision", None)
-            if prec in ("fp8", "fp4"):
-                from robotics_kernels.blackwell.prequant import prepare_silu_mul_quant
-
-                packed = prepare_silu_mul_quant(gate, up, prec)
-            else:
-                from robotics_kernels.ampere_ada.prequant import prepare_silu_mul_quant
-
-                packed = prepare_silu_mul_quant(gate, up, down.bits)
-            return down.forward_packed(packed)
+            spec = precision if is_fp else down.bits
+            return down.forward_packed(prepare_silu_mul_quant(gate, up, spec))
 
         patches.bind(parent, "forward", forward_silu_mlp)
     elif boundary.act_kind == "gelu_mul":
@@ -212,7 +197,7 @@ def apply_fusion_spec(
     report: dict[str, Any] = {
         "model": spec.model_name,
         "precision": precision,
-        "coverage": {"norm_quant": [], "act_quant": [], "sibling_groups": []},
+        "coverage": {"norm_quant": [], "act_quant": []},
     }
     try:
         if precision != "bf16":
@@ -272,7 +257,7 @@ def apply_fusion_spec(
                     if (is_fp and isinstance(consumer, fp_cls)) or (
                         not is_fp and isinstance(consumer, IntegerLinear)
                     ):
-                        _bind_act_quant(boundary, patches)
+                        _bind_act_quant(boundary, precision, patches)
                         report["coverage"]["act_quant"].append(
                             {
                                 "name": boundary.name,

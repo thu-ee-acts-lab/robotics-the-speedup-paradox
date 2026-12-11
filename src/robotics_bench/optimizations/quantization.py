@@ -1,6 +1,13 @@
 """Model-specific selection above independently owned precision backends."""
 
 from contextlib import contextmanager
+
+import torch
+
+from robotics_kernels.common.packed import PackedInput, PackedInputBundle
+
+from .config import SCOPES
+from .helpers import quantize_linear
 from .patching import Patches
 
 
@@ -27,16 +34,22 @@ class ActivationCache:
         return packed
 
 
-def pi05_scope(name):
-    if ".vision_model.encoder.layers." in name:
-        return "vision"
-    if ".paligemma.model.language_model.layers." in name:
-        return "text"
-    if ".gemma_expert.model.layers." in name:
-        return "expert"
-    if ".multi_modal_projector." in name:
-        return "projector"
-    return None
+def _make_cached_int_forward(cache: ActivationCache):
+    def forward(linear, x):
+        return linear.forward_packed(cache.get(x))
+
+    return forward
+
+
+def _make_cached_fp_forward(cache: ActivationCache, precision: str):
+    def forward(linear, x):
+        if isinstance(x, PackedInputBundle):
+            return linear.forward_packed(x.for_precision(precision))
+        if isinstance(x, PackedInput):
+            return linear.forward_packed(x)
+        return linear.forward_packed(cache.get(x))
+
+    return forward
 
 
 def _infer_blackwell_role(name: str) -> str:
@@ -67,7 +80,7 @@ def quantize_linears(
     scopes=("text",),
     shared_quant=False,
     tactic=0,
-    selector=pi05_scope,
+    selector=None,
     grouped=False,
     pack_reuse=False,
     site_bits=None,
@@ -76,41 +89,24 @@ def quantize_linears(
     group_views=False,
     biasless_epilogue=False,
 ):
-    import torch
-
+    if selector is None:
+        raise ValueError("quantize_linears requires an explicit scope selector")
     if precision not in ("int8", "int4", "fp8", "fp4"):
         raise ValueError("Unknown low-precision backend")
-    if not scopes or any(
-        s not in ("text", "expert", "vision", "projector", "dit") for s in scopes
-    ):
+    if not scopes or any(s not in SCOPES for s in scopes):
         raise ValueError("Explicit supported module scopes are required")
-    if precision.startswith("int"):
-        from robotics_kernels.ampere_ada.integer import IntegerLinear
 
-        bits = 8 if precision == "int8" else 4
-
-        def make(m, n):
-            return IntegerLinear.from_linear(
-                m,
-                bits=site_bits[n] if site_bits is not None else bits,
-                tactic=tactic,
-                pack_reuse=pack_reuse,
-                biasless_epilogue=biasless_epilogue,
-            )
-    elif precision == "fp8":
-        from robotics_kernels.blackwell.fp8_linear import Fp8CutlassLinear
-
-        def make(m, n):
-            return Fp8CutlassLinear.from_linear(
-                m, role=_infer_blackwell_role(n), target_name=n
-            )
-    else:
-        from robotics_kernels.blackwell.fp4_linear import Fp4CutlassLinear
-
-        def make(m, n):
-            return Fp4CutlassLinear.from_linear(
-                m, role=_infer_blackwell_role(n), target_name=n
-            )
+    def make(m, n):
+        return quantize_linear(
+            m,
+            precision=precision,
+            tactic=tactic,
+            pack_reuse=pack_reuse,
+            biasless=biasless_epilogue,
+            role=_infer_blackwell_role(n),
+            target_name=n,
+            bits_override=site_bits[n] if site_bits is not None else None,
+        )
 
     p = Patches()
     report = {
@@ -158,6 +154,7 @@ def quantize_linears(
                 )
             if precision.startswith("int"):
                 from robotics_kernels.ampere_ada.integer import (
+                    IntegerLinear,
                     IntegerProjectionGroup,
                     IntegerProjectionSlice,
                 )
@@ -210,13 +207,12 @@ def quantize_linears(
                             cache = ActivationCache(
                                 siblings[0].pack_input, len(siblings)
                             )
+                            cached_forward = _make_cached_int_forward(cache)
                             for m in siblings:
-
-                                def forward(linear, x, cache=cache):
-                                    return linear.forward_packed(cache.get(x))
-
-                                p.bind(m, "forward", forward)
+                                p.bind(m, "forward", cached_forward)
             else:
+                from robotics_kernels.blackwell.fp4_linear import Fp4CutlassLinear
+                from robotics_kernels.blackwell.fp8_linear import Fp8CutlassLinear
                 from robotics_kernels.blackwell.prequant import prepare_fp_activation
 
                 fp_cls = Fp8CutlassLinear if precision == "fp8" else Fp4CutlassLinear
@@ -244,18 +240,9 @@ def quantize_linears(
                                 ),
                                 len(siblings),
                             )
+                            cached_forward = _make_cached_fp_forward(cache, precision)
                             for m in siblings:
-
-                                def forward_fp(linear, x, cache=cache, prec=precision):
-                                    if getattr(x, "_robotics_packed_input", False):
-                                        return linear.forward_packed(
-                                            x.for_precision(prec)
-                                        )
-                                    if hasattr(x, "data") and hasattr(x, "scales"):
-                                        return linear.forward_packed(x)
-                                    return linear.forward_packed(cache.get(x))
-
-                                p.bind(m, "forward", forward_fp)
+                                p.bind(m, "forward", cached_forward)
         yield report
     finally:
         p.restore()

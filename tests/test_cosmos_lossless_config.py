@@ -6,7 +6,7 @@ from robotics_bench.optimizations.config import (
     COSMOS_HOTSPOT_SWITCHES,
     OptimizationConfig,
 )
-from robotics_bench.optimizations.cosmos_adaln import optimize_cosmos_adaln_batch
+from robotics_bench.optimizations.cosmos.adaln import optimize_cosmos_adaln_batch
 
 
 def test_cosmos_lossless_switches_registered():

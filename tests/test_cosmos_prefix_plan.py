@@ -4,7 +4,7 @@ import pytest
 
 
 def test_prefix_keeps_native_chunk_boundaries_and_full_latent_shape():
-    from robotics_bench.optimizations.cosmos_prefix import prefix_plan
+    from robotics_bench.optimizations.cosmos.prefix import prefix_plan
 
     plan = prefix_plan(41, 5, 4, 16)
     assert plan == {
@@ -23,7 +23,7 @@ def test_prefix_keeps_native_chunk_boundaries_and_full_latent_shape():
     "values", [(40, 5, 4, 16), (41, 12, 4, 16), (41, 5, 4, 3), (41, 0, 4, 16)]
 )
 def test_invalid_prefix_geometry_is_rejected(values):
-    from robotics_bench.optimizations.cosmos_prefix import prefix_plan
+    from robotics_bench.optimizations.cosmos.prefix import prefix_plan
 
     with pytest.raises(ValueError):
         prefix_plan(*values)

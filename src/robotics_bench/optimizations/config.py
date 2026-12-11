@@ -1,9 +1,7 @@
 """CPU-only optimization settings and direct measured comparisons."""
 
 from dataclasses import dataclass
-import math
 import re
-from statistics import median
 from robotics_kernels.ampere_ada.tactics import TACTIC_IDS
 from robotics_kernels.ampere_ada.convolution import TACTICS as CONVOLUTION_TACTICS
 
@@ -142,11 +140,23 @@ PIR2_SWITCHES = (
     "integer_biasless",
 )
 
+DYNAMICVLA_SWITCHES = (
+    "rmsnorm_quant",
+    "shared_quant",
+    "activation_quant_fusion",
+    "integer_grouped",
+    "integer_group_views",
+    "integer_pack_reuse",
+    "integer_biasless",
+    "cuda_graph",
+)
+
 MODEL_SWITCHES = {
     "pi05": PI05_SWITCHES,
     "cosmos": COSMOS_SWITCHES,
     "psi0": PSI0_SWITCHES,
     "pir2": PIR2_SWITCHES,
+    "dynamicvla": DYNAMICVLA_SWITCHES,
 }
 
 PRESETS = {
@@ -322,19 +332,6 @@ class OptimizationConfig:
         return data
 
 
-def _samples(values):
-    values = list(values)
-    if not values or any(
-        isinstance(v, bool)
-        or not isinstance(v, (int, float))
-        or not math.isfinite(v)
-        or v <= 0
-        for v in values
-    ):
-        raise ValueError("Timing samples must be nonempty finite positive numbers")
-    return values
-
-
 def measurement_configurations(config, variants=None, *, allow_shared_variants=False):
     """Build an explicit common-anchor cohort before loading the model."""
     rows = [("original", OptimizationConfig())]
@@ -406,23 +403,3 @@ def measurement_configurations(config, variants=None, *, allow_shared_variants=F
         used.add(name)
         rows.append((name, current))
     return rows
-
-
-def compare_samples(baseline, candidate, *, exact, max_abs):
-    baseline, candidate = _samples(baseline), _samples(candidate)
-    if type(exact) is not bool or not math.isfinite(max_abs) or max_abs < 0:
-        raise ValueError("Invalid numerical comparison")
-    if exact and max_abs != 0:
-        raise ValueError("Exact comparison must have zero error")
-    before, after = median(baseline), median(candidate)
-    return {
-        "statistic": "median",
-        "baseline_samples_ms": baseline,
-        "candidate_samples_ms": candidate,
-        "baseline_ms": before,
-        "candidate_ms": after,
-        "speedup_vs_baseline": before / after,
-        "saved_ms": before - after,
-        "exact": exact,
-        "max_abs": max_abs,
-    }

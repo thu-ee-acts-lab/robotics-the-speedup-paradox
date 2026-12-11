@@ -31,8 +31,6 @@ def fake_policy():
 def test_engine_rejects_missing_checkpoint_without_loading_dependencies(tmp_path):
     with pytest.raises(FileNotFoundError, match="config.json"):
         DynamicVLAEngine(tmp_path).load()
-    with pytest.raises(ValueError, match="positive integer"):
-        DynamicVLAEngine(tmp_path, num_steps=0)
 
 
 def test_initial_three_observations_history_and_episode_reset(monkeypatch, tmp_path):

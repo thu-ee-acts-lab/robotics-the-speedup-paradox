@@ -24,7 +24,7 @@ CausalConv3d.__module__ = "cosmos_policy._src.predict2.tokenizers.wan2pt1"
 
 @pytest.mark.parametrize("previous_frames", [0, 1, 2])
 def test_spatial_padding_preserves_causal_cache_and_restores(previous_frames):
-    from robotics_bench.optimizations.cosmos_vae_memory import (
+    from robotics_bench.optimizations.cosmos.vae_memory import (
         optimize_vae_spatial_padding,
     )
 
@@ -46,7 +46,7 @@ def test_spatial_padding_preserves_causal_cache_and_restores(previous_frames):
 
 
 def test_asymmetric_spatial_padding_is_rejected_without_partial_changes():
-    from robotics_bench.optimizations.cosmos_vae_memory import (
+    from robotics_bench.optimizations.cosmos.vae_memory import (
         optimize_vae_spatial_padding,
     )
 

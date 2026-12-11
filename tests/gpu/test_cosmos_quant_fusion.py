@@ -12,9 +12,9 @@ import torch
 
 def api():
     assert (
-        Path(__file__).parents[2] / "src/robotics_kernels/ampere_ada/modulation.py"
+        Path(__file__).parents[2] / "src/robotics_kernels/ampere_ada/prequant.py"
     ).exists(), "Fused modulation packing is missing"
-    return importlib.import_module("robotics_kernels.ampere_ada.modulation")
+    return importlib.import_module("robotics_kernels.ampere_ada.prequant")
 
 
 def _unpack(pack):

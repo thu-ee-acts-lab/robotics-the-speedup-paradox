@@ -63,7 +63,6 @@ def test_dynamicvla_fusion_spec_discovers_all_4_rule_boundaries():
         isinstance(b, ActQuantBoundary) and b.act_kind == "silu_mul"
         for b in spec.act_boundaries
     )
-    assert len(spec.sibling_groups) == 4
     selected = [
         n
         for n, m in model.named_modules()
@@ -76,3 +75,4 @@ def test_dynamicvla_fusion_spec_discovers_all_4_rule_boundaries():
 def test_rmsnorm_quant_switch_is_registered():
     cfg = OptimizationConfig(switches=("rmsnorm_quant",), precision="int8")
     assert "rmsnorm_quant" in cfg.enabled
+    cfg.validate_for_model("dynamicvla")

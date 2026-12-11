@@ -14,7 +14,7 @@ if os.environ.get("ROBOTICS_GPU_TESTS") != "1":
 
 import torch
 
-from robotics_bench.optimizations.cosmos_kv_cache import cache_cross_attention
+from robotics_bench.optimizations.cosmos.kv_cache import cache_cross_attention
 from robotics_bench.optimizations.quantization import quantize_linears
 from robotics_kernels.common.graph import CudaGraphCall
 

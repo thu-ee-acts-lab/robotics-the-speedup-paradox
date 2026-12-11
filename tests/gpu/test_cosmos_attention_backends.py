@@ -12,7 +12,7 @@ if os.environ.get("ROBOTICS_GPU_TESTS") != "1":
 import torch
 from torch.nn.attention import SDPBackend, sdpa_kernel
 
-from robotics_bench.optimizations.cosmos_attention import (
+from robotics_bench.optimizations.cosmos.attention import (
     AttentionOperator,
     cosmos_attention_backend,
 )

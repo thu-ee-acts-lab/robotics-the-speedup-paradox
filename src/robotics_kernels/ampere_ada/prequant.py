@@ -4,11 +4,15 @@ Covers:
   1. RMSNorm (+ optional AdaRMS modulation) -> INT8 / INT4 PackedActivations
      (Gemma/PI0.5 with scale_offset=1.0, Qwen2/Llama/DynamicVLA with scale_offset=0.0).
   2. SiLU(gate) * up -> INT8 / INT4 PackedActivation (inline ALU, Qwen2/Llama/DynamicVLA).
-  3. Dual-bit (INT4 + INT8) single-pass AdaLN (+ optional LayerNorm) -> PackedActivations
-     (Cosmos progressive mixed-precision tiers, reading BF16 input once).
+  3. AdaLN modulation (+ optional LayerNorm + optional gated residual) and dual-bit
+     (INT4 + INT8) single-pass modulation -> PackedActivation / PackedActivations.
+  4. Affine LayerNorm, residual + RMSNorm, and SDPA BHSD transpose -> PackedActivation(s).
 """
 
 from __future__ import annotations
+
+from dataclasses import dataclass, replace
+import math
 
 import torch
 import triton
@@ -16,35 +20,37 @@ import triton.language as tl
 from triton.language.extra.cuda import libdevice
 
 from ..common.activations import silu_fp32
-from .integer import PackedActivation
-from .modulation import PackedActivations
+from ..common.packed import PackedInputBundle
+from .integer import PackedActivation, alloc_packed_activation, store_quant_row
 
 
-@triton.jit
-def _store_quant_row(
-    value,
-    row,
-    Q,
-    S,
-    PAD: tl.constexpr,
-    BITS: tl.constexpr,
-    BLOCK: tl.constexpr,
-):
-    limit: tl.constexpr = (1 << (BITS - 1)) - 1
-    maximum = tl.max(tl.abs(value), 0)
-    scale = tl.where(maximum > 0, maximum * (1.0 / limit), 1.0)
-    tl.store(S + row, scale)
-    inv_scale = 1.0 / scale
-    q = libdevice.nearbyint(value * inv_scale)
-    q = tl.minimum(tl.maximum(q, -limit), limit).to(tl.int32)
-    if BITS == 8:
-        idx = tl.arange(0, BLOCK)
-        tl.store(Q + row * PAD + idx, q.to(tl.int8), idx < PAD)
-    else:
-        pairs = tl.reshape(q & 15, (BLOCK // 2, 2))
-        packed = tl.sum(pairs << (tl.arange(0, 2)[None, :] * 4), 1).to(tl.uint8)
-        pair_idx = tl.arange(0, BLOCK // 2)
-        tl.store(Q + row * (PAD // 2) + pair_idx, packed, pair_idx < PAD // 2)
+@dataclass
+class PackedActivations(PackedInputBundle):
+    """Internal model boundary carrying only the requested integer formats."""
+
+    packs: dict[int, PackedActivation]
+
+    def for_bits(self, bits: int) -> PackedActivation:
+        if bits not in self.packs:
+            raise ValueError("A consumer requested an unprepared integer format")
+        return self.packs[bits]
+
+    def select_for(self, consumer) -> PackedActivation:
+        return self.for_bits(consumer.bits)
+
+    def with_leading_shape(self, shape: tuple[int, ...]) -> PackedActivations:
+        shape = tuple(shape)
+        if (
+            not shape
+            or min(shape) < 1
+            or any(
+                math.prod(shape) != pack.data.shape[0] for pack in self.packs.values()
+            )
+        ):
+            raise ValueError("Packed leading shape must preserve the row count")
+        return PackedActivations(
+            {bits: replace(pack, shape=shape) for bits, pack in self.packs.items()}
+        )
 
 
 @triton.jit
@@ -81,7 +87,7 @@ def _rmsnorm_quant_kernel(
         w = tl.load(W + idx, valid, 0).to(tl.float32)
         normed = (xf * inv) * (SCALE_OFFSET + w)
         value = tl.where(valid, normed, 0.0)
-    _store_quant_row(value, row, Q, S, PAD, BITS, BLOCK)
+    store_quant_row(value, row, Q, S, PAD, BITS, BLOCK)
 
 
 @triton.jit
@@ -103,7 +109,7 @@ def _silu_mul_quant_kernel(
     g = tl.load(GATE + row * SG + idx, valid, 0).to(tl.float32)
     u = tl.load(UP + row * SU + idx, valid, 0).to(tl.float32)
     val = tl.where(valid, silu_fp32(g) * u, 0.0)
-    _store_quant_row(val, row, Q, S, PAD, BITS, BLOCK)
+    store_quant_row(val, row, Q, S, PAD, BITS, BLOCK)
 
 
 @triton.jit
@@ -154,15 +160,6 @@ def _dual_modulation_quant_kernel(
     tl.store(Q4 + row * (PAD // 2) + pair_idx, packed, pair_idx < PAD // 2)
 
 
-def _alloc_packed(rows: int, pad: int, bits: int, device: torch.device):
-    if bits == 8:
-        q = torch.empty((rows, pad), device=device, dtype=torch.int8)
-    else:
-        q = torch.empty((rows, pad // 2), device=device, dtype=torch.uint8)
-    s = torch.empty((rows,), device=device, dtype=torch.float32)
-    return q, s
-
-
 def prepare_rmsnorm_quant(
     x: torch.Tensor,
     weight: torch.Tensor | None,
@@ -201,7 +198,7 @@ def prepare_rmsnorm_quant(
         scale_t = x_c
         shift_t = x_c
         tokens = 1
-    q, s = _alloc_packed(rows, pad, bits, x_c.device)
+    q, s = alloc_packed_activation(rows, pad, bits, x_c.device)
     with torch.cuda.device(x_c.device):
         _rmsnorm_quant_kernel[(rows,)](
             x_c,
@@ -245,7 +242,7 @@ def prepare_silu_mul_quant(
     rows = g_c.numel() // k
     pad = triton.cdiv(k, 128) * 128
     block = max(128, triton.next_power_of_2(pad))
-    q, s = _alloc_packed(rows, pad, bits, g_c.device)
+    q, s = alloc_packed_activation(rows, pad, bits, g_c.device)
     sg = g_c.stride(-2) if g_c.ndim >= 2 else k
     su = u_c.stride(-2) if u_c.ndim >= 2 else k
     with torch.cuda.device(g_c.device):
@@ -282,8 +279,8 @@ def prepare_dual_modulation_quant(
     x_c = x.contiguous()
     s_c = scale.reshape(b, k).contiguous()
     sh_c = shift.reshape(b, k).contiguous()
-    q8, s8 = _alloc_packed(rows, pad, 8, x_c.device)
-    q4, s4 = _alloc_packed(rows, pad, 4, x_c.device)
+    q8, s8 = alloc_packed_activation(rows, pad, 8, x_c.device)
+    q4, s4 = alloc_packed_activation(rows, pad, 4, x_c.device)
     fuse_norm = eps is not None
     with torch.cuda.device(x_c.device):
         _dual_modulation_quant_kernel[(rows,)](
@@ -339,7 +336,7 @@ def _layernorm_quant_kernel(
         b = tl.load(B + cols, mask=mask, other=0.0).to(tl.float32)
         y = y + b
     y = tl.where(mask, y, 0.0)
-    _store_quant_row(y, row, Q, S, PAD, BITS, BLOCK)
+    store_quant_row(y, row, Q, S, PAD, BITS, BLOCK)
 
 
 @triton.jit
@@ -366,7 +363,7 @@ def _residual_rmsnorm_quant_kernel(
     inv = tl.rsqrt(tl.sum(rf * rf, axis=0) / K + EPS)
     w = tl.load(W + cols, mask=mask, other=1.0).to(tl.float32)
     y = tl.where(mask, rf * inv * w, 0.0)
-    _store_quant_row(y, row, Q, S, PAD, BITS, BLOCK)
+    store_quant_row(y, row, Q, S, PAD, BITS, BLOCK)
 
 
 def prepare_layernorm_quant(
@@ -388,7 +385,7 @@ def prepare_layernorm_quant(
     w_c = weight.contiguous()
     has_bias = bias is not None
     b_c = bias.contiguous() if has_bias else w_c
-    q, s = _alloc_packed(rows, pad, bits, x_c.device)
+    q, s = alloc_packed_activation(rows, pad, bits, x_c.device)
     with torch.cuda.device(x_c.device):
         _layernorm_quant_kernel[(rows,)](
             x_c,
@@ -433,7 +430,7 @@ def prepare_residual_rmsnorm_quant(
     block = max(128, triton.next_power_of_2(pad))
     w_c = weight.contiguous()
     out = torch.empty_like(x_c)
-    q, s = _alloc_packed(rows, pad, bits, x_c.device)
+    q, s = alloc_packed_activation(rows, pad, bits, x_c.device)
     with torch.cuda.device(x_c.device):
         _residual_rmsnorm_quant_kernel[(rows,)](
             x_c,
@@ -479,7 +476,7 @@ def _bhsd_quant_kernel(
     y_off = ((b * H + h) * T_TOTAL + t) * D + d
     y = tl.load(Y + y_off, mask=mask, other=0.0).to(tl.float32)
     y = tl.where(mask, y, 0.0)
-    _store_quant_row(y, row, Q, S, PAD, BITS, BLOCK)
+    store_quant_row(y, row, Q, S, PAD, BITS, BLOCK)
 
 
 def prepare_bhsd_quant(
@@ -500,7 +497,7 @@ def prepare_bhsd_quant(
     rows = b * length
     pad = triton.cdiv(k, 128) * 128
     block = max(128, triton.next_power_of_2(pad))
-    q, s = _alloc_packed(rows, pad, bits, y_c.device)
+    q, s = alloc_packed_activation(rows, pad, bits, y_c.device)
     with torch.cuda.device(y_c.device):
         _bhsd_quant_kernel[(rows,)](
             y_c,
@@ -519,3 +516,249 @@ def prepare_bhsd_quant(
         )
     shape = (length,) if squeeze_batch else (b, length)
     return PackedActivation(q, s, shape, k, bits)
+
+
+@triton.jit
+def _pack_modulated_row(
+    x,
+    row,
+    SCALE,
+    SHIFT,
+    Q,
+    S,
+    K: tl.constexpr,
+    PAD: tl.constexpr,
+    TOKENS: tl.constexpr,
+    SS: tl.constexpr,
+    HS: tl.constexpr,
+    BITS: tl.constexpr,
+    BLOCK: tl.constexpr,
+):
+    index = tl.arange(0, BLOCK)
+    valid = index < K
+    cond_row = row // TOKENS
+    scale = tl.load(SCALE + cond_row * SS + index, valid, 0).to(tl.float32)
+    shift = tl.load(SHIFT + cond_row * HS + index, valid, 0).to(tl.float32)
+    value = tl.where(valid, x.to(tl.float32) * (1.0 + scale) + shift, 0.0)
+    store_quant_row(value, row, Q, S, PAD, BITS, BLOCK)
+
+
+@triton.jit
+def _prepare_modulation_kernel(
+    X,
+    SCALE,
+    SHIFT,
+    Q,
+    S,
+    K: tl.constexpr,
+    PAD: tl.constexpr,
+    TOKENS: tl.constexpr,
+    SS: tl.constexpr,
+    HS: tl.constexpr,
+    BITS: tl.constexpr,
+    BLOCK: tl.constexpr,
+):
+    row = tl.program_id(0)
+    index = tl.arange(0, BLOCK)
+    x = tl.load(X + row * K + index, index < K, 0)
+    _pack_modulated_row(x, row, SCALE, SHIFT, Q, S, K, PAD, TOKENS, SS, HS, BITS, BLOCK)
+
+
+@triton.jit
+def _normalize_pack_row(
+    x,
+    row,
+    SCALE,
+    SHIFT,
+    Q,
+    S,
+    K: tl.constexpr,
+    PAD: tl.constexpr,
+    TOKENS: tl.constexpr,
+    SS: tl.constexpr,
+    HS: tl.constexpr,
+    BITS: tl.constexpr,
+    BLOCK: tl.constexpr,
+    EPS: tl.constexpr,
+):
+    index = tl.arange(0, BLOCK)
+    valid = index < K
+    value = x.to(tl.float32)
+    mean = tl.sum(value, 0) / K
+    centered = tl.where(valid, value - mean, 0.0)
+    variance = tl.sum(centered * centered, 0) / K
+    normalized = centered * tl.rsqrt(variance + EPS)
+    _pack_modulated_row(
+        normalized, row, SCALE, SHIFT, Q, S, K, PAD, TOKENS, SS, HS, BITS, BLOCK
+    )
+
+
+@triton.jit
+def _prepare_norm_modulation_kernel(
+    X,
+    SCALE,
+    SHIFT,
+    Q,
+    S,
+    K: tl.constexpr,
+    PAD: tl.constexpr,
+    TOKENS: tl.constexpr,
+    SS: tl.constexpr,
+    HS: tl.constexpr,
+    BITS: tl.constexpr,
+    BLOCK: tl.constexpr,
+    EPS: tl.constexpr,
+):
+    row = tl.program_id(0)
+    index = tl.arange(0, BLOCK)
+    x = tl.load(X + row * K + index, index < K, 0)
+    _normalize_pack_row(
+        x, row, SCALE, SHIFT, Q, S, K, PAD, TOKENS, SS, HS, BITS, BLOCK, EPS
+    )
+
+
+@triton.jit
+def _prepare_residual_norm_modulation_kernel(
+    X,
+    SCALE,
+    SHIFT,
+    Q,
+    S,
+    K: tl.constexpr,
+    PAD: tl.constexpr,
+    TOKENS: tl.constexpr,
+    SS: tl.constexpr,
+    HS: tl.constexpr,
+    BITS: tl.constexpr,
+    BLOCK: tl.constexpr,
+    EPS: tl.constexpr,
+    Y,
+    GATE,
+    GS: tl.constexpr,
+    RESIDUAL,
+):
+    row = tl.program_id(0)
+    index = tl.arange(0, BLOCK)
+    valid = index < K
+    x = tl.load(X + row * K + index, valid, 0)
+    y = tl.load(Y + row * K + index, valid, 0).to(tl.float32)
+    gate = tl.load(GATE + (row // TOKENS) * GS + index, valid, 0).to(tl.float32)
+    residual = x.to(tl.float32) + y * gate
+    tl.store(RESIDUAL + row * K + index, residual.to(x.dtype), valid)
+    _normalize_pack_row(
+        residual, row, SCALE, SHIFT, Q, S, K, PAD, TOKENS, SS, HS, BITS, BLOCK, EPS
+    )
+
+
+def prepare_modulation(
+    x: torch.Tensor, scale: torch.Tensor, shift: torch.Tensor, bits: int
+) -> PackedActivation:
+    return _prepare_modulation_impl(x, scale, shift, bits)
+
+
+def prepare_norm_modulation(
+    x: torch.Tensor,
+    scale: torch.Tensor,
+    shift: torch.Tensor,
+    bits: int,
+    *,
+    eps: float,
+) -> PackedActivation:
+    """Fuse non-affine LayerNorm into packing; FP32 reduction order may differ."""
+    if eps is None:
+        raise ValueError("LayerNorm epsilon must be finite and positive")
+    return _prepare_modulation_impl(x, scale, shift, bits, eps=eps)
+
+
+def prepare_residual_norm_modulation(
+    x: torch.Tensor,
+    y: torch.Tensor,
+    gate: torch.Tensor,
+    scale: torch.Tensor,
+    shift: torch.Tensor,
+    bits: int,
+    *,
+    eps: float,
+) -> tuple[torch.Tensor, PackedActivation]:
+    """Return the exact BF16 residual and its fused normalized integer pack."""
+    if eps is None:
+        raise ValueError("LayerNorm epsilon must be finite and positive")
+    return _prepare_modulation_impl(x, scale, shift, bits, eps=eps, residual=(y, gate))
+
+
+def _prepare_modulation_impl(x, scale, shift, bits, *, eps=None, residual=None):
+    if eps is not None:
+        if not isinstance(eps, (int, float)) or not math.isfinite(eps) or eps <= 0:
+            raise ValueError("LayerNorm epsilon must be finite and positive")
+        eps = float(eps)
+    if (
+        bits not in (4, 8)
+        or x.ndim != 3
+        or not x.is_cuda
+        or x.dtype != torch.bfloat16
+        or not x.is_contiguous()
+    ):
+        raise ValueError(
+            "Modulation packing requires contiguous CUDA BF16 B,T,D and bits=4 or 8"
+        )
+    b, tokens, k = x.shape
+    if min(b, tokens, k) < 1 or k > 65536:
+        raise ValueError("Unsupported modulation dimensions")
+    for value in (scale, shift):
+        if (
+            value.shape != (b, 1, k)
+            or value.dtype != x.dtype
+            or value.device != x.device
+        ):
+            raise ValueError(
+                "Modulation scale and shift must match B,1,D, dtype and device"
+            )
+    if scale.stride(-1) != 1:
+        scale = scale.contiguous()
+    if shift.stride(-1) != 1:
+        shift = shift.contiguous()
+    if residual is not None:
+        y, gate = residual
+        if (
+            y.shape != x.shape
+            or y.dtype != x.dtype
+            or y.device != x.device
+            or not y.is_contiguous()
+            or gate.shape != (b, 1, k)
+            or gate.dtype != x.dtype
+            or gate.device != x.device
+        ):
+            raise ValueError("Residual operands must match BF16 input and B,1,D gate")
+        if gate.stride(-1) != 1:
+            gate = gate.contiguous()
+        residual_out = torch.empty_like(x)
+    rows, padded = b * tokens, triton.cdiv(k, 128) * 128
+    data, scales = alloc_packed_activation(rows, padded, bits, x.device)
+    with torch.cuda.device(x.device):
+        kernel = (
+            _prepare_modulation_kernel
+            if eps is None
+            else _prepare_norm_modulation_kernel
+        )
+        extra = {} if eps is None else {"EPS": eps}
+        if residual is not None:
+            kernel = _prepare_residual_norm_modulation_kernel
+            extra.update(Y=y, GATE=gate, GS=gate.stride(0), RESIDUAL=residual_out)
+        kernel[(rows,)](
+            x,
+            scale,
+            shift,
+            data,
+            scales,
+            k,
+            padded,
+            tokens,
+            scale.stride(0),
+            shift.stride(0),
+            bits,
+            triton.next_power_of_2(padded),
+            num_warps=4 if padded <= 2048 else 8,
+            **extra,
+        )
+    packed = PackedActivation(data, scales, (b, tokens), k, bits)
+    return packed if residual is None else (residual_out, packed)

@@ -38,7 +38,7 @@ def test_cutlass_convolution_matches_native_on_current_stream(tactic, dimensions
 
 
 def test_causal_cache_padding_and_patch_restoration():
-    from robotics_bench.optimizations.cosmos_convolution import optimize_convolutions
+    from robotics_bench.optimizations.cosmos.convolution import optimize_convolutions
 
     class CausalConv3d(torch.nn.Conv3d):
         def forward(self, x, cache_x=None):
@@ -121,7 +121,7 @@ def test_convolution_preserves_channels_last_without_output_copy(dimensions):
 
 
 def test_c96_policy_keeps_contiguous_layout_native_and_records_fallback():
-    from robotics_bench.optimizations.cosmos_convolution import optimize_convolutions
+    from robotics_bench.optimizations.cosmos.convolution import optimize_convolutions
 
     module = torch.nn.Conv3d(96, 96, 3, device="cuda", dtype=torch.bfloat16).eval()
     x = torch.randn(1, 96, 3, 12, 14, device="cuda", dtype=torch.bfloat16)

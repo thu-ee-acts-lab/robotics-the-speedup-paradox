@@ -12,7 +12,7 @@ import torch
 @pytest.mark.parametrize("layout", ["contiguous", "channels_last", "strided"])
 @pytest.mark.parametrize("activate", [False, True])
 def test_native_channel_reduction_and_rounding(shape, layout, activate):
-    from robotics_kernels.common.vae import channel_norm_affine
+    from robotics_bench.optimizations.cosmos.kernels import channel_norm_affine
 
     torch.manual_seed(17)
     x = torch.randn(shape, device="cuda", dtype=torch.bfloat16)
@@ -35,7 +35,7 @@ def test_native_channel_reduction_and_rounding(shape, layout, activate):
 
 @pytest.mark.parametrize("magnitude", [0.0, 1e-20, 1e-13])
 def test_normalize_epsilon_and_scalar_bias(magnitude):
-    from robotics_kernels.common.vae import channel_norm_affine
+    from robotics_bench.optimizations.cosmos.kernels import channel_norm_affine
 
     x = torch.full((1, 8, 3, 7), magnitude, device="cuda", dtype=torch.bfloat16)
     gamma = torch.ones((8, 1, 1), device=x.device, dtype=x.dtype)
@@ -48,7 +48,9 @@ def test_normalize_epsilon_and_scalar_bias(magnitude):
 )
 @pytest.mark.parametrize("activate", [False, True])
 def test_single_pass_channels_last_matches_reference(shape, activate):
-    from robotics_kernels.common.vae import channel_norm_affine_channels_last
+    from robotics_bench.optimizations.cosmos.kernels import (
+        channel_norm_affine_channels_last,
+    )
 
     torch.manual_seed(23)
     fmt = torch.channels_last if len(shape) == 4 else torch.channels_last_3d

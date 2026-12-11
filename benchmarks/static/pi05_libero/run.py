@@ -20,8 +20,8 @@ from robotics_bench.optimizations.entry import (  # noqa: E402
     add_arguments,
     configuration,
     from_dict,
-    owned_pi05_factory,
 )
+from robotics_bench.optimizations.pi05 import owned_pi05_factory  # noqa: E402
 from robotics_bench.protocols.case_run import egl_index, write_json  # noqa: E402
 from robotics_bench.protocols.paper_async import paper_async_contract  # noqa: E402
 

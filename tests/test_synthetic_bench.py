@@ -45,7 +45,7 @@ def test_bench_synthetic_cosmos_full_includes_vae_switches():
 
 def test_vae_exact_prefix_config_validation():
     from robotics_bench.optimizations.config import OptimizationConfig
-    from robotics_bench.optimizations.cosmos_vae_fast import exact_prefix_plan
+    from robotics_bench.optimizations.cosmos.vae_fast import exact_prefix_plan
 
     lb = exact_prefix_plan(33, 4, 4)
     assert lb["prefix_frames"] == 5 and lb["active_frames"] == 8
@@ -69,7 +69,7 @@ def test_vae_exact_prefix_config_validation():
 def test_synthetic_wan_vae_shapes_and_prefix_equivalence():
     torch = pytest.importorskip("torch")
     from robotics_bench.models.cosmos import synthetic_wan_vae as wan
-    from robotics_bench.optimizations.cosmos_prefix import optimize_conditioning_prefix
+    from robotics_bench.optimizations.cosmos.prefix import optimize_conditioning_prefix
 
     for suite, t_lat, cond_frames, raw_frames, horizon, images in (
         (
@@ -151,7 +151,7 @@ def test_synthetic_wan_vae_shapes_and_prefix_equivalence():
 def test_vae_exact_prefix_cache_hit_miss_and_channels_last_restore():
     torch = pytest.importorskip("torch")
     from robotics_bench.models.cosmos import synthetic_wan_vae as wan
-    from robotics_bench.optimizations.cosmos_vae_fast import (
+    from robotics_bench.optimizations.cosmos.vae_fast import (
         optimize_vae_channels_last,
         optimize_vae_exact_prefix,
     )

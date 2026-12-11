@@ -9,12 +9,10 @@ if not torch.cuda.is_available():
     )
 
 from robotics_kernels.ampere_ada.integer import prepare_activation
-from robotics_kernels.ampere_ada.modulation import (
-    prepare_modulation,
-    prepare_norm_modulation,
-)
 from robotics_kernels.ampere_ada.prequant import (
     prepare_dual_modulation_quant,
+    prepare_modulation,
+    prepare_norm_modulation,
     prepare_rmsnorm_quant,
     prepare_silu_mul_quant,
 )

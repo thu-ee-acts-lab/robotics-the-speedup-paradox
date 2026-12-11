@@ -10,9 +10,11 @@ existing wrapper and pass its already-padded tensor to the convolution.
 
 from dataclasses import dataclass
 from functools import lru_cache
-import json
-import os
-from pathlib import Path
+
+import torch
+
+from .build import build_inputs as _build_inputs
+from .loader import compile_extension
 
 
 TACTICS = {
@@ -77,29 +79,11 @@ def convolution_plan(
 
 def build_inputs():
     """Resolve only the separately maintained package-owned CUDA and headers."""
-    package = Path(__file__).resolve().parent
-    dependency = package / "third_party/cutlass"
-    sources = [package / "csrc/convolution_fprop.cu"]
-    includes = [dependency / "include", dependency / "tools/util/include"]
-    provenance = dependency / "PROVENANCE.json"
-    paths = [*sources, *includes, provenance]
-    if any(not path.exists() for path in paths):
-        raise FileNotFoundError(
-            "Owned convolution sources or CUTLASS headers are missing"
-        )
-    if any(not path.resolve().is_relative_to(package) for path in paths):
-        raise ValueError("Convolution build inputs must reside inside robotics")
-    return {
-        "sources": [str(path) for path in sources],
-        "include_paths": [str(path) for path in includes],
-        "cutlass_revision": json.loads(provenance.read_text())["revision"],
-    }
+    return _build_inputs("convolution_fprop.cu")
 
 
 @lru_cache(maxsize=1)
 def load_convolution_extension():
-    import torch
-
     def validated_ops():
         if (
             not hasattr(torch.ops.robotics_convolution, "fprop")
@@ -111,24 +95,7 @@ def load_convolution_extension():
 
     if hasattr(torch.ops.robotics_convolution, "fprop"):
         return validated_ops()
-    from torch.utils.cpp_extension import load
-
-    inputs = build_inputs()
-    os.environ.setdefault("MAX_JOBS", "2")
-    load(
-        name="robotics_convolution_ext",
-        sources=inputs["sources"],
-        extra_include_paths=inputs["include_paths"],
-        extra_cflags=["-O3", "-std=c++17"],
-        extra_cuda_cflags=[
-            "-O3",
-            "-std=c++17",
-            "--expt-relaxed-constexpr",
-            "-lineinfo",
-        ],
-        is_python_module=False,
-        verbose=False,
-    )
+    compile_extension("robotics_convolution_ext", "convolution_fprop.cu")
     return validated_ops()
 
 
@@ -143,8 +110,6 @@ class PackedConvolution:
 
     @classmethod
     def from_module(cls, module, *, tactic=0):
-        import torch
-
         weight = module.weight
         if module.training:
             raise ValueError("CUTLASS convolution is inference-only; call eval() first")
@@ -175,8 +140,6 @@ class PackedConvolution:
         return cls(packed, bias, plan)
 
     def pack_input(self, x):
-        import torch
-
         if (
             x.ndim != self.plan["dimensions"] + 2
             or x.shape[1] != self.plan["in_channels"]
@@ -202,8 +165,6 @@ class PackedConvolution:
         )
 
     def __call__(self, x):
-        import torch
-
         memory_format = torch.channels_last if x.ndim == 4 else torch.channels_last_3d
         channels_last = x.is_contiguous(memory_format=memory_format)
         result = self.forward_packed(self.pack_input(x)).permute(0, 4, 1, 2, 3)
