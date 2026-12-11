@@ -6,12 +6,12 @@
 
 ```text
 optimizations/
-  config.py / entry.py / patching.py / quantization.py / fusion_template.py / progressive.py
-  cosmos/        # Cosmos DiT + Wan VAE 适配与专属 kernel（kernels.py: 3D RoPE BSHD, VAE channel norm）
+  config.py / entry.py / helpers.py / patching.py / quantization.py / fusion_template.py
+  cosmos/        # Cosmos DiT + Wan VAE 适配、渐进量化（progressive.py）与专属 kernel（kernels.py）
   psi0/          # Ψ₀ 适配与专属 kernel（kernels.py: 双流 MMDiT joint QKV）
   pir2/          # πR² (GR00T-N1.7) 适配
-  pi05/          # π0.5 适配
-  dynamicvla/    # DynamicVLA 适配
+  pi05/          # π0.5 适配、scope 选择器、常量投影缓存（constant_projection.py）与 owned_pi05_factory
+  dynamicvla/    # DynamicVLA 适配（统一接入 OptimizationConfig）
 ```
 
 ## 通用算子 vs 模型专属算子边界

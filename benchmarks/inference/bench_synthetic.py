@@ -1259,19 +1259,7 @@ def _build_dynamicvla(*, steps: int, device: str):
             )
 
     def apply_opt(opt_cfg):
-        return optimize_dynamicvla(
-            model,
-            precision=opt_cfg.precision,
-            scopes=opt_cfg.scopes,
-            tactic=opt_cfg.tactic,
-            shared_quant=True,
-            group_siblings=False,
-            biasless_epilogue=True,
-            fuse_norm_quant=True,
-            fuse_act_quant=True,
-            pack_reuse=True,
-            cuda_graph="cuda_graph" in opt_cfg.enabled,
-        )
+        return optimize_dynamicvla(model, opt_cfg)
 
     meta = {
         "architecture": "DynamicVLA-FastVLM0.5B-16L-Expert",

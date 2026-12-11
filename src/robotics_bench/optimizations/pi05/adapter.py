@@ -5,6 +5,18 @@ from contextlib import contextmanager
 from ..patching import Patches
 
 
+def pi05_scope(name: str) -> str | None:
+    if ".vision_model.encoder.layers." in name:
+        return "vision"
+    if ".paligemma.model.language_model.layers." in name:
+        return "text"
+    if ".gemma_expert.model.layers." in name:
+        return "expert"
+    if ".multi_modal_projector." in name:
+        return "projector"
+    return None
+
+
 @contextmanager
 def optimize_pi05(model, config):
     """Apply independent switches to one model; restore every patch on exit.
@@ -59,6 +71,7 @@ def optimize_pi05(model, config):
                     model,
                     config.precision,
                     scopes=tuple(getattr(config, "scopes", ("text",))),
+                    selector=pi05_scope,
                     shared_quant="shared_quant" in config.enabled,
                     grouped="integer_grouped" in config.enabled,
                     pack_reuse="integer_pack_reuse" in config.enabled,
@@ -353,7 +366,7 @@ def optimize_pi05(model, config):
 
             p.bind(model, "embed_suffix", cached_suffix)
         if "condition_projection_cache" in config.enabled:
-            from ..constant_projection import ConstantProjectionCache
+            from .constant_projection import ConstantProjectionCache
 
             def eligible(condition):
                 return any(condition is value for value in condition_values.values())

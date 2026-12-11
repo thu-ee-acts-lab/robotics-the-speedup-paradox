@@ -19,79 +19,17 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
-from robotics_bench.optimizations.config import MODEL_SWITCHES, OptimizationConfig
-from robotics_bench.optimizations.patching import Patches
-from robotics_kernels.common.packed import PackedInput, PackedInputBundle
-
-
-def _pack_linear_module(linears) -> nn.Linear:
-    first = linears[0]
-    has_bias = all(m.bias is not None for m in linears)
-    if not has_bias and any(m.bias is not None for m in linears):
-        raise ValueError("Cannot pack linears with mixed bias presence")
-    weight = torch.cat([m.weight.detach() for m in linears], dim=0).contiguous()
-    merged = nn.Linear(
-        first.in_features,
-        weight.shape[0],
-        bias=has_bias,
-        device=weight.device,
-        dtype=weight.dtype,
-    )
-    merged.weight.data.copy_(weight)
-    if has_bias:
-        merged.bias.data.copy_(
-            torch.cat([m.bias.detach() for m in linears], dim=0).contiguous()
-        )
-    return merged.eval()
-
-
-def _quantize_linear(
-    module: nn.Linear,
-    *,
-    precision: str,
-    tactic: int,
-    pack_reuse: bool,
-    biasless: bool,
-    role: str = "linear",
-    target_name: str = "",
-):
-    if precision in ("int8", "int4"):
-        from robotics_kernels.ampere_ada.integer import IntegerLinear
-
-        return IntegerLinear.from_linear(
-            module,
-            bits=8 if precision == "int8" else 4,
-            tactic=tactic,
-            pack_reuse=pack_reuse,
-            biasless_epilogue=biasless and module.bias is None,
-        )
-    if precision == "fp8":
-        from robotics_kernels.blackwell.fp8_linear import Fp8CutlassLinear
-
-        return Fp8CutlassLinear.from_linear(module, role=role, target_name=target_name)
-    if precision == "fp4":
-        from robotics_kernels.blackwell.fp4_linear import Fp4CutlassLinear
-
-        return Fp4CutlassLinear.from_linear(module, role=role, target_name=target_name)
-    raise ValueError(f"Unsupported piR2 quantization precision: {precision!r}")
-
-
-def _prequant_module(precision: str):
-    if precision in ("fp8", "fp4"):
-        from robotics_kernels.blackwell import prequant as pq
-
-        return pq
-    from robotics_kernels.ampere_ada import prequant as pq
-
-    return pq
-
-
-def _call_linear(linear, x):
-    if isinstance(x, PackedInput):
-        return linear.forward_packed(x)
-    if isinstance(x, PackedInputBundle):
-        return linear.forward_packed(x.select_for(linear))
-    return linear(x)
+from ..config import MODEL_SWITCHES, OptimizationConfig
+from ..helpers import (
+    StageGraphCache,
+    call_linear as _call_linear,
+    capture_cuda_graph,
+    pack_linears as _pack_linear_module,
+    quantize_linear as _quantize_linear,
+    resolve_prequant as _prequant_module,
+    resolve_quant_spec,
+)
+from ..patching import Patches
 
 
 def _with_leading_shape(packed, shape: tuple[int, ...]):
@@ -136,12 +74,7 @@ def optimize_pir2(model, config: OptimizationConfig):
     pack_reuse = "integer_pack_reuse" in enabled
     biasless = "integer_biasless" in enabled
 
-    quant_spec: int | str | None = {
-        "int8": 8,
-        "int4": 4,
-        "fp8": "fp8",
-        "fp4": "fp4",
-    }.get(config.precision)
+    quant_spec = resolve_quant_spec(config.precision)
     scopes = set(config.scopes) if quant_spec is not None else set()
     quant_vision = "vision" in scopes and quant_spec is not None
     quant_text = "text" in scopes and quant_spec is not None
@@ -321,7 +254,7 @@ def optimize_pir2(model, config: OptimizationConfig):
     stream_tables: dict = {}
     vision_graphs: OrderedDict = OrderedDict()
     lang_graphs: OrderedDict = OrderedDict()
-    derived_graphs: OrderedDict = OrderedDict()
+    derived_graphs = StageGraphCache(warmup=3)
     dit_graphs: OrderedDict = OrderedDict()
     report = {
         "model": "pir2",
@@ -1168,17 +1101,7 @@ def optimize_pir2(model, config: OptimizationConfig):
         return next_buf, shifted_buf, shifted_buf_t
 
     def _capture_graph(fn, dev):
-        cur = torch.cuda.current_stream(dev)
-        cap = torch.cuda.Stream(device=dev)
-        cap.wait_stream(cur)
-        with torch.cuda.stream(cap):
-            for _ in range(3):
-                fn()
-        cur.wait_stream(cap)
-        g = torch.cuda.CUDAGraph()
-        with torch.cuda.graph(g, stream=cap):
-            out = fn()
-        cur.wait_stream(cap)
+        g, out = capture_cuda_graph(fn, dev, warmup=3)
         report["graph_captures"] += 1
         return g, out
 
@@ -1243,17 +1166,10 @@ def optimize_pir2(model, config: OptimizationConfig):
         dev = vl_raw.device
         if use_graph and dev.type == "cuda":
             dkey = (tuple(vl_raw.shape), vl_raw.dtype)
-            if dkey not in derived_graphs:
-                s_vl = vl_raw.detach().clone()
-                s_im = image_mask.detach().clone()
-                dg, dout = _capture_graph(lambda: _run_derived_vl(s_vl, s_im), dev)
-                derived_graphs[dkey] = (dg, s_vl, s_im, dout)
-            dg, s_vl, s_im, dout = derived_graphs[dkey]
-            s_vl.copy_(vl_raw)
-            s_im.copy_(image_mask)
-            dg.replay()
+            prev_cap = derived_graphs.captures
+            out = derived_graphs.run(dkey, dev, _run_derived_vl, vl_raw, image_mask)
+            report["graph_captures"] += derived_graphs.captures - prev_cap
             report["graph_replays"] += 1
-            out = dout
         else:
             out = _run_derived_vl(vl_raw, image_mask)
         if use_cache:

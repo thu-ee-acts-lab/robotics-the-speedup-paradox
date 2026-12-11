@@ -24,9 +24,15 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 
-from robotics_kernels.common.packed import PackedInput, PackedInputBundle
-
 from ..config import MODEL_SWITCHES
+from ..helpers import (
+    StageGraphCache,
+    call_linear as _apply_linear_or_packed,
+    pack_linears as _pack_linears,
+    quantize_linear as _quantize_linear,
+    resolve_prequant as _prequant_module,
+    resolve_quant_spec,
+)
 from ..patching import Patches
 
 try:
@@ -49,25 +55,6 @@ except ImportError:  # triton is optional on CPU-only environments
     fused_swiglu = None
     gated_residual = None
     modulate = None
-
-
-def _pack_linears(linears):
-    import torch
-
-    first = linears[0]
-    has_bias = first.bias is not None
-    weight = torch.cat([m.weight.detach() for m in linears], dim=0)
-    merged = torch.nn.Linear(
-        first.in_features,
-        weight.shape[0],
-        bias=has_bias,
-        device=weight.device,
-        dtype=weight.dtype,
-    )
-    merged.weight.data.copy_(weight)
-    if has_bias:
-        merged.bias.data.copy_(torch.cat([m.bias.detach() for m in linears], dim=0))
-    return merged.eval()
 
 
 def _modulate(x, norm, scale, shift, *, enabled: bool, quant_spec=None):
@@ -119,55 +106,6 @@ def _residual_modulate(
     return res, _modulate(res, norm, scale, shift, enabled=mod_enabled, quant_spec=None)
 
 
-def _quantize_linear(
-    module,
-    *,
-    precision: str,
-    tactic: int,
-    pack_reuse: bool,
-    biasless: bool,
-    role: str = "linear",
-    target_name: str = "",
-):
-    if precision in ("int8", "int4"):
-        from robotics_kernels.ampere_ada.integer import IntegerLinear
-
-        return IntegerLinear.from_linear(
-            module,
-            bits=8 if precision == "int8" else 4,
-            tactic=tactic,
-            pack_reuse=pack_reuse,
-            biasless_epilogue=biasless and module.bias is None,
-        )
-    if precision == "fp8":
-        from robotics_kernels.blackwell.fp8_linear import Fp8CutlassLinear
-
-        return Fp8CutlassLinear.from_linear(module, role=role, target_name=target_name)
-    if precision == "fp4":
-        from robotics_kernels.blackwell.fp4_linear import Fp4CutlassLinear
-
-        return Fp4CutlassLinear.from_linear(module, role=role, target_name=target_name)
-    raise ValueError(f"Unsupported Psi0 quantization precision: {precision!r}")
-
-
-def _prequant_module(precision: str):
-    if precision in ("fp8", "fp4"):
-        from robotics_kernels.blackwell import prequant as pq
-
-        return pq
-    from robotics_kernels.ampere_ada import prequant as pq
-
-    return pq
-
-
-def _apply_linear_or_packed(linear, x):
-    if isinstance(x, PackedInput):
-        return linear.forward_packed(x)
-    if isinstance(x, PackedInputBundle):
-        return linear.forward_packed(x.select_for(linear))
-    return linear(x)
-
-
 @contextmanager
 def optimize_psi0(model, config):
     """Apply opt-in lossless and/or quantized optimizations to a Psi0Model."""
@@ -193,12 +131,7 @@ def optimize_psi0(model, config):
     pack_reuse = "integer_pack_reuse" in enabled
     biasless = "integer_biasless" in enabled
 
-    quant_spec: int | str | None = {
-        "int8": 8,
-        "int4": 4,
-        "fp8": "fp8",
-        "fp4": "fp4",
-    }.get(config.precision)
+    quant_spec = resolve_quant_spec(config.precision)
     scopes = set(config.scopes) if quant_spec is not None else set()
     quant_vision = "vision" in scopes and quant_spec is not None
     quant_text = "text" in scopes and quant_spec is not None
@@ -1095,31 +1028,19 @@ def optimize_psi0(model, config):
             orig_vision = model.encode_vision
             orig_language = model.encode_language
             orig_action = model.sample_action_head
-            vision_graphs = {}
-            language_graphs = {}
-            action_graphs = {}
+            vision_graphs = StageGraphCache(warmup=2)
+            language_graphs = StageGraphCache(warmup=2)
+            action_graphs = StageGraphCache(warmup=2)
 
             def _graph_vision(m, pixel_values):
                 if not pixel_values.is_cuda:
                     return orig_vision(pixel_values)
                 key = (pixel_values.shape, pixel_values.dtype, pixel_values.device)
-                if key not in vision_graphs:
-                    static_pix = pixel_values.clone()
-                    stream = torch.cuda.Stream(device=pixel_values.device)
-                    stream.wait_stream(torch.cuda.current_stream(pixel_values.device))
-                    with torch.cuda.stream(stream):
-                        orig_vision(static_pix)
-                        orig_vision(static_pix)
-                    torch.cuda.current_stream(pixel_values.device).wait_stream(stream)
-                    g = torch.cuda.CUDAGraph()
-                    with torch.cuda.graph(g):
-                        static_out = orig_vision(static_pix)
-                    vision_graphs[key] = (g, static_pix, static_out)
-                    report["cuda_graphs"]["vision"] += 1
-                g, static_pix, static_out = vision_graphs[key]
-                static_pix.copy_(pixel_values)
-                g.replay()
-                return static_out
+                out = vision_graphs.run(
+                    key, pixel_values.device, orig_vision, pixel_values
+                )
+                report["cuda_graphs"]["vision"] = vision_graphs.captures
+                return out
 
             def _graph_language(m, input_ids, visual_idx, merged_vision, deep_features):
                 if not merged_vision.is_cuda:
@@ -1133,30 +1054,17 @@ def optimize_psi0(model, config):
                     merged_vision.device,
                     len(deep_features),
                 )
-                if key not in language_graphs:
-                    s_ids = input_ids.clone()
-                    s_vidx = visual_idx.clone()
-                    s_merged = merged_vision.clone()
-                    s_deep = [t.clone() for t in deep_features]
-                    stream = torch.cuda.Stream(device=merged_vision.device)
-                    stream.wait_stream(torch.cuda.current_stream(merged_vision.device))
-                    with torch.cuda.stream(stream):
-                        orig_language(s_ids, s_vidx, s_merged, s_deep)
-                        orig_language(s_ids, s_vidx, s_merged, s_deep)
-                    torch.cuda.current_stream(merged_vision.device).wait_stream(stream)
-                    g = torch.cuda.CUDAGraph()
-                    with torch.cuda.graph(g):
-                        s_out = orig_language(s_ids, s_vidx, s_merged, s_deep)
-                    language_graphs[key] = (g, s_ids, s_vidx, s_merged, s_deep, s_out)
-                    report["cuda_graphs"]["language"] += 1
-                g, s_ids, s_vidx, s_merged, s_deep, s_out = language_graphs[key]
-                s_ids.copy_(input_ids)
-                s_vidx.copy_(visual_idx)
-                s_merged.copy_(merged_vision)
-                for dst, src in zip(s_deep, deep_features):
-                    dst.copy_(src)
-                g.replay()
-                return s_out
+                out = language_graphs.run(
+                    key,
+                    merged_vision.device,
+                    orig_language,
+                    input_ids,
+                    visual_idx,
+                    merged_vision,
+                    deep_features,
+                )
+                report["cuda_graphs"]["language"] = language_graphs.captures
+                return out
 
             def _graph_action(m, vlm_hidden, states, noise, num_steps=None):
                 if not vlm_hidden.is_cuda:
@@ -1170,27 +1078,16 @@ def optimize_psi0(model, config):
                     vlm_hidden.device,
                     steps,
                 )
-                if key not in action_graphs:
-                    s_vlm = vlm_hidden.clone()
-                    s_st = states.clone()
-                    s_noise = noise.clone()
-                    stream = torch.cuda.Stream(device=vlm_hidden.device)
-                    stream.wait_stream(torch.cuda.current_stream(vlm_hidden.device))
-                    with torch.cuda.stream(stream):
-                        orig_action(s_vlm, s_st, s_noise, num_steps=steps)
-                        orig_action(s_vlm, s_st, s_noise, num_steps=steps)
-                    torch.cuda.current_stream(vlm_hidden.device).wait_stream(stream)
-                    g = torch.cuda.CUDAGraph()
-                    with torch.cuda.graph(g):
-                        s_out = orig_action(s_vlm, s_st, s_noise, num_steps=steps)
-                    action_graphs[key] = (g, s_vlm, s_st, s_noise, s_out)
-                    report["cuda_graphs"]["action"] += 1
-                g, s_vlm, s_st, s_noise, s_out = action_graphs[key]
-                s_vlm.copy_(vlm_hidden)
-                s_st.copy_(states)
-                s_noise.copy_(noise)
-                g.replay()
-                return s_out
+                out = action_graphs.run(
+                    key,
+                    vlm_hidden.device,
+                    lambda v, s, n: orig_action(v, s, n, num_steps=steps),
+                    vlm_hidden,
+                    states,
+                    noise,
+                )
+                report["cuda_graphs"]["action"] = action_graphs.captures
+                return out
 
             patches.bind(model, "encode_vision", _graph_vision)
             patches.bind(model, "encode_language", _graph_language)

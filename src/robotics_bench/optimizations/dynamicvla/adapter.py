@@ -4,14 +4,15 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 
-from ..patching import Patches
+from ..config import OptimizationConfig
 from ..fusion_template import (
     ActQuantBoundary,
     ModelFusionSpec,
     NormQuantBoundary,
-    SiblingLinearGroup,
     apply_fusion_spec,
 )
+from ..helpers import StageGraphCache
+from ..patching import Patches
 
 
 def dynamicvla_fusion_spec(
@@ -20,7 +21,6 @@ def dynamicvla_fusion_spec(
     """Discover DynamicVLA's Qwen2 VLM + Action Expert boundaries declaratively."""
     norm_boundaries: list[NormQuantBoundary] = []
     act_boundaries: list[ActQuantBoundary] = []
-    sibling_groups: list[SiblingLinearGroup] = []
 
     def in_scope(name: str) -> bool:
         is_expert = "lm_expert." in name
@@ -57,14 +57,6 @@ def dynamicvla_fusion_spec(
                         eps_attr="variance_epsilon",
                     )
                 )
-                if len(qkv_refs) >= 2:
-                    sibling_groups.append(
-                        SiblingLinearGroup(
-                            name=f"{name}.self_attn.qkv",
-                            parent_module=attn,
-                            member_names=tuple(attr for _, attr in qkv_refs),
-                        )
-                    )
             mlp = module.mlp
             if all(hasattr(mlp, a) for a in ("gate_proj", "up_proj", "down_proj")):
                 norm_boundaries.append(
@@ -75,13 +67,6 @@ def dynamicvla_fusion_spec(
                         norm_kind="rmsnorm",
                         scale_offset=0.0,
                         eps_attr="variance_epsilon",
-                    )
-                )
-                sibling_groups.append(
-                    SiblingLinearGroup(
-                        name=f"{name}.mlp.gate_up",
-                        parent_module=mlp,
-                        member_names=("gate_proj", "up_proj"),
                     )
                 )
                 act_boundaries.append(
@@ -116,7 +101,6 @@ def dynamicvla_fusion_spec(
         model_name="dynamicvla",
         norm_boundaries=tuple(norm_boundaries),
         act_boundaries=tuple(act_boundaries),
-        sibling_groups=tuple(sibling_groups),
         candidate_selector=selector,
     )
 
@@ -131,7 +115,8 @@ def _bind_dynamicvla_flow_graph(model, patches: Patches, report: dict):
         make_att_2d_masks,
     )
 
-    graphs: dict[tuple, dict] = {}
+    graph_cache = StageGraphCache(warmup=1)
+    time_tables: dict[tuple, tuple[torch.Tensor, list[torch.Tensor]]] = {}
     stats = {"captures": 0, "replays": 0}
     report["cuda_graph"] = stats
 
@@ -209,8 +194,7 @@ def _bind_dynamicvla_flow_graph(model, patches: Patches, report: dict):
                 for i in sorted(past_key_values.keys())
             ),
         )
-        entry = graphs.get(key)
-        if entry is None:
+        if key not in time_tables:
             dt_tensor = torch.tensor(dt_val, dtype=torch.float32, device=device)
             time_embs = []
             t_cur = torch.tensor(1.0, dtype=torch.float32, device=device)
@@ -224,65 +208,22 @@ def _bind_dynamicvla_flow_graph(model, patches: Patches, report: dict):
                 )[:, None, :].contiguous()
                 time_embs.append(te)
                 t_cur = t_cur + dt_tensor
+            time_tables[key] = (dt_tensor, time_embs)
+        dt_tensor, time_embs = time_tables[key]
 
-            static_noise = noise.clone().contiguous()
-            static_mask = full_att_2d_masks.clone()
-            static_pos = position_ids.clone()
-            static_kv = {
-                i: {
-                    "key_states": v["key_states"].clone().contiguous(),
-                    "value_states": v["value_states"].clone().contiguous(),
-                }
-                for i, v in past_key_values.items()
-            }
-            # Warmup on a side stream before CUDA Graph capture
-            s = torch.cuda.Stream(device=device)
-            s.wait_stream(torch.cuda.current_stream(device))
-            with torch.cuda.stream(s):
-                _ = _run_loop(
-                    self,
-                    static_noise,
-                    static_mask,
-                    static_pos,
-                    static_kv,
-                    time_embs,
-                    dt_tensor,
-                )
-            torch.cuda.current_stream(device).wait_stream(s)
-
-            graph = torch.cuda.CUDAGraph()
-            with torch.cuda.graph(graph):
-                static_out = _run_loop(
-                    self,
-                    static_noise,
-                    static_mask,
-                    static_pos,
-                    static_kv,
-                    time_embs,
-                    dt_tensor,
-                )
-            entry = {
-                "graph": graph,
-                "noise": static_noise,
-                "mask": static_mask,
-                "pos": static_pos,
-                "kv": static_kv,
-                "time_embs": time_embs,
-                "dt": dt_tensor,
-                "out": static_out,
-            }
-            graphs[key] = entry
-            stats["captures"] += 1
-
-        entry["noise"].copy_(noise)
-        entry["mask"].copy_(full_att_2d_masks)
-        entry["pos"].copy_(position_ids)
-        for i, v in past_key_values.items():
-            entry["kv"][i]["key_states"].copy_(v["key_states"])
-            entry["kv"][i]["value_states"].copy_(v["value_states"])
-        entry["graph"].replay()
-        stats["replays"] += 1
-        return entry["out"].clone()
+        out = graph_cache.run(
+            key,
+            device,
+            lambda n, m, p, kv: _run_loop(self, n, m, p, kv, time_embs, dt_tensor),
+            noise,
+            full_att_2d_masks,
+            position_ids,
+            past_key_values,
+            clone_output=True,
+        )
+        stats["captures"] = graph_cache.captures
+        stats["replays"] = graph_cache.replays
+        return out
 
     patches.bind(model, "sample_actions", sample_actions_graphed)
 
@@ -290,6 +231,7 @@ def _bind_dynamicvla_flow_graph(model, patches: Patches, report: dict):
 @contextmanager
 def optimize_dynamicvla(
     model,
+    config: OptimizationConfig | None = None,
     *,
     precision: str = "int8",
     scopes: tuple[str, ...] = ("text", "expert"),
@@ -304,6 +246,28 @@ def optimize_dynamicvla(
     cuda_graph: bool = False,
 ):
     """Apply the 4-rule quantized fusion template to DynamicVLA."""
+    if config is not None:
+        config.validate_for_model("dynamicvla")
+        enabled = set(config.enabled)
+        precision = config.precision
+        scopes = config.scopes
+        tactic = config.tactic
+        cuda_graph = "cuda_graph" in enabled
+        group_siblings = "integer_grouped" in enabled
+        group_views = "integer_group_views" in enabled
+        explicit_quant = enabled & {
+            "rmsnorm_quant",
+            "shared_quant",
+            "activation_quant_fusion",
+            "integer_pack_reuse",
+            "integer_biasless",
+        }
+        if explicit_quant:
+            shared_quant = "shared_quant" in enabled
+            fuse_norm_quant = "rmsnorm_quant" in enabled
+            fuse_act_quant = "activation_quant_fusion" in enabled
+            pack_reuse = "integer_pack_reuse" in enabled
+            biasless_epilogue = "integer_biasless" in enabled
     spec = dynamicvla_fusion_spec(model, scopes=scopes)
     patches = Patches()
     with apply_fusion_spec(

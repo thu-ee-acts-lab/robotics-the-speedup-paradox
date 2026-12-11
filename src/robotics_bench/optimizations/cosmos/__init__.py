@@ -1,4 +1,4 @@
-"""Cosmos optimization adapter and model-specific Triton kernels."""
+"""Cosmos optimization adapter, progressive tiers, and model-specific Triton kernels."""
 
 from .adapter import (
     _attention_input,
@@ -8,6 +8,11 @@ from .adapter import (
     _tier_sites,
     optimize_cosmos,
 )
+from .progressive import (
+    cosmos_candidate_sites,
+    cosmos_precision_map,
+    cosmos_tier_variants,
+)
 
 __all__ = [
     "_attention_input",
@@ -15,5 +20,8 @@ __all__ = [
     "_residual",
     "_residual_modulation",
     "_tier_sites",
+    "cosmos_candidate_sites",
+    "cosmos_precision_map",
+    "cosmos_tier_variants",
     "optimize_cosmos",
 ]

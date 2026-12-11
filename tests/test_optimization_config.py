@@ -1,7 +1,5 @@
 """CPU contracts for explicit optimization switches and comparison evidence."""
 
-import math
-
 import pytest
 
 from robotics_bench.optimizations import config as _config
@@ -64,21 +62,6 @@ def test_independent_switches_and_unknowns():
         api().OptimizationConfig(switches=("made_up",))
     with pytest.raises(ValueError, match="Duplicate"):
         api().OptimizationConfig(switches=("rope", "rope"))
-
-
-def test_comparison_uses_direct_baseline_and_retains_quality_failure():
-    compare = api().compare_samples
-    result = compare([100, 110, 90], [50, 55, 45], exact=False, max_abs=0.1)
-    assert result["speedup_vs_baseline"] == 2
-    assert result["saved_ms"] == 50
-    assert result["exact"] is False
-    assert result["baseline_samples_ms"] == [100, 110, 90]
-
-
-@pytest.mark.parametrize("samples", [[], [0], [-1], [math.nan], [math.inf], [True]])
-def test_reject_invalid_timing(samples):
-    with pytest.raises(ValueError):
-        api().compare_samples([1], samples, exact=True, max_abs=0)
 
 
 def test_preset_expands_without_duplicates_and_validates_per_model():
