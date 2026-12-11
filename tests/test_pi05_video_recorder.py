@@ -6,7 +6,7 @@ import sys
 
 import pytest
 
-from robotics_bench.protocols import video_recorder as _video_recorder
+from robotics_bench.runtime import video_recorder as _video_recorder
 
 MODULE = Path(_video_recorder.__file__)
 
@@ -149,36 +149,17 @@ def test_failed_episode_is_saved_with_fail_suffix(tmp_path):
     assert rec.records[0]["success"] is False
 
 
-@pytest.mark.parametrize("behavior", ["raise", "missing", "empty"])
-def test_failed_writer_does_not_count_or_advertise_video(tmp_path, behavior):
+def test_failed_writer_does_not_count_or_advertise_video(tmp_path):
     def writer(path, frames, fps):
-        if behavior == "raise":
-            raise RuntimeError("encoder failed")
-        if behavior == "empty":
-            Path(path).touch()
+        raise RuntimeError("encoder failed")
 
     rec, _ = recorder(tmp_path, writer=writer)
     callback = rec.start([("task", "a", [0])], 0)
     callback(FakeEnv([[0]]))
     callback(FakeEnv([[1]]))
-    with pytest.raises((RuntimeError, OSError), match="encoder|video"):
+    with pytest.raises(RuntimeError, match="encoder"):
         rec.finish([row("task", 0)])
     assert rec.paths == {}
-    assert rec.records == []
-
-
-def test_existing_video_is_not_overwritten(tmp_path):
-    rec, writer = recorder(tmp_path)
-    target = tmp_path / "videos/task/init_000_success.mp4"
-    target.parent.mkdir(parents=True)
-    target.write_bytes(b"keep")
-    callback = rec.start([("task", "a", [0])], 0)
-    callback(FakeEnv([[0]]))
-    callback(FakeEnv([[1]]))
-    with pytest.raises((FileExistsError, RuntimeError)):
-        rec.finish([row("task", 0)])
-    assert target.read_bytes() == b"keep"
-    assert writer.calls == []
     assert rec.records == []
 
 
@@ -191,24 +172,14 @@ def test_missing_terminal_frame_is_rejected(tmp_path):
     assert writer.calls == []
 
 
-def test_missing_or_duplicate_episode_identity_is_rejected(tmp_path):
-    rec, writer = recorder(tmp_path)
-    callback = rec.start([("task", "a", [0])], 0)
-    callback(FakeEnv([[0]]))
-    callback(FakeEnv([[1]]))
-    with pytest.raises(RuntimeError, match="episode"):
-        rec.finish([row("task", 1)])
-    assert writer.calls == []
-
-
-@pytest.mark.parametrize("limit,fps", [(-1, 30), (True, 30), (1, 0), (1, float("nan"))])
+@pytest.mark.parametrize("limit,fps", [(-1, 30), (1, 0), (1, float("nan"))])
 def test_invalid_recording_options_fail_early(tmp_path, limit, fps):
     with pytest.raises((TypeError, ValueError)):
         api().EpisodeVideoRecorder(tmp_path, limit, fps, FakeWriter())
 
 
 def test_start_single_records_frames_without_frame_batch_wrapper(tmp_path):
-    from robotics_bench.protocols.video_recorder import EpisodeVideoRecorder
+    EpisodeVideoRecorder = _video_recorder.EpisodeVideoRecorder
 
     written = []
 

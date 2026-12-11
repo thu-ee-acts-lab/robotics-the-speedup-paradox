@@ -4,7 +4,7 @@
 
 一个 case 是一组可以一起运行的模型和任务环境。入口脚本准备资源并启动评测，模型引擎生成动作，runner 决定何时推理和执行哪些动作，模拟器返回新观测与任务结果。静态和动态任务各有自己的 runner，共用算子和统计工具。想先跑实验，请从[实操指南](hands-on.md)开始。
 
-[LingBot＋RoboTwin](../benchmarks/static/lingbot_robotwin/README.md) 的模型单独运行，通过本机 WebSocket 与模拟器通信。`lingbot_runner.py` 在动作执行后更新 KV/VAE 缓存。启用 `paper_async` 时，关键帧 k 读取 max(0,k−n′) 的观测，缓存中的预测动作条件保持原位。
+[LingBot＋RoboTwin](../benchmarks/static/lingbot_robotwin/README.md) 的模型单独运行，通过本机 WebSocket 与模拟器通信。`benchmarks/static/lingbot_robotwin/lingbot_runner.py` 在动作执行后更新 KV/VAE 缓存。启用 `paper_async` 时，关键帧 k 读取 max(0,k−n′) 的观测，缓存中的预测动作条件保持原位。
 
 ## 1. 以case组织实验
 
@@ -77,7 +77,7 @@ KINETIX 每次读取 symbolic 观测并预测 8 条动作，执行前 4 条后�
 | [LIBERO adapter](../src/robotics_bench/simulators/libero.py) | 任务初态、环境reset/step、成功与渲染 |
 | [RoboCasa adapter](../src/robotics_bench/simulators/robocasa.py) | 场景初始化、动态语言、三相机、控制器动作映射 |
 | [静态runner](../src/robotics_bench/protocols/static_runner.py) | 历史快照、请求触发、执行动作前缀、计数与终止 |
-| [视频记录器](../benchmarks/static/pi05_libero/video_recorder.py) | 三个case复用的完整episode录像和元数据 |
+| [运行工具 / 视频记录](../src/robotics_bench/runtime/) | 跨 case 复用的 JSON/日志/EGL 工具与完整 episode 录像记录器 |
 | [统计核心](../tools/episode_statistics.py) / [汇总入口](../tools/summarize_experiment.py) | 失败预算、仅成功统计、任务加权、结果输出 |
 | [加速比工具](../tools/compare_speedups.py) / [轨迹工具](../tools/embodied/README.md) | 声明时间域下的baseline比较、轨迹及导数指标 |
 

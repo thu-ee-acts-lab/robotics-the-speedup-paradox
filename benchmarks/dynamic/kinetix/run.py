@@ -22,7 +22,7 @@ from robotics_bench.kinetix.protocol import (  # noqa: E402
     LEVELS,
     delay_plan,
 )
-from robotics_bench.protocols.case_run import console_log, write_json  # noqa: E402
+from robotics_bench.runtime.case_run import console_log, write_json  # noqa: E402
 
 # Dynamic delay control protocol switch (--mapping):
 #   coarse : round latency to whole control periods (33.33 ms); pure native step_env, no blend.

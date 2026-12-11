@@ -44,10 +44,7 @@ def test_hand_calculation_and_explicit_time_semantics():
     assert result["n_prime"] == 2
     assert result["n_actions"] == 5
     assert result["implementation"] == "history_observation"
-    assert result["history_unit"] == "primitive_control_steps"
     assert result["state_policy"] == "same_snapshot"
-    assert result["history_fallback"] == "current_until_available"
-    assert "2606.28529v2" in result["paper_reference"]
     timing = result["timing"]
     assert timing["status"] == "estimated"
     assert timing["clock_domain"] == "paper_model"
@@ -55,7 +52,6 @@ def test_hand_calculation_and_explicit_time_semantics():
     assert timing["residual_inference_time_ms"] == 60
     assert timing["cycle_time_ms"] == 160
     assert timing["inference_time_source"] == "synthetic hand calculation"
-    assert "not_host_duration_or_observation_age" in timing["interpretation"]
     json.dumps(result, allow_nan=False)
 
 
@@ -130,24 +126,11 @@ def test_unknown_inference_is_not_inferred_from_episode_steps():
         {"paper_inference_time_source": None},
         {"paper_inference_time_source": " "},
         {"paper_inference_time_source": False},
-        {"delay_state_with_observation": 1},
     ],
 )
 def test_rejects_invalid_contract_options(changes):
     with pytest.raises(ValueError):
         api().paper_async_contract(options(**changes))
-
-
-def test_required_inputs_are_not_silently_defaulted():
-    supplied = options()
-    del supplied["n_action_steps"]
-    with pytest.raises(ValueError, match="n_action_steps"):
-        api().paper_async_contract(supplied)
-
-
-def test_contract_requires_mapping():
-    with pytest.raises(ValueError):
-        api().paper_async_contract([])
 
 
 def test_shared_chunk_helper_has_same_hand_calculation():

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 
-from robotics_bench.protocols.case_run import (
+from robotics_bench.runtime.case_run import (
     console_log,
     coverage_report,
     egl_index,
