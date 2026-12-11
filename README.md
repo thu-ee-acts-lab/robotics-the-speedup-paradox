@@ -78,22 +78,21 @@ source .venv/bin/activate
 python -m pip install -r requirements-dev.txt
 
 python tools/compare_speedups.py --input examples/speedups/synthetic.json --markdown
-python tools/embodied/trajectory_metrics.py --input tools/embodied/examples/smooth.csv
 ```
 
-These examples use synthetic data. Plotting dependencies and metrics such as jerk are documented in the [trajectory tools](tools/embodied/README.md). Optionally install the repository's Python package with `python -m pip install -e .`; model and simulator stacks require separate installation.
+This example uses synthetic data. Optionally install the repository's Python package with `python -m pip install -e .`; model and simulator stacks require separate installation.
 
 ### 2. Core paper experiments: environment setup & runnable commands
 
-Each case binds its own Python/simulator environment and local resource paths via `.local/<case>.env` (copied from `paths.env.example`). Run `--dry-run` first to preflight paths without touching the GPU, then remove `--dry-run` and pass `--gpu <id>`. Full container/asset installation is in [Environment setup](docs/environment_setup.en.md).
+Each case binds its own Python/simulator environment and local resource paths via explicit CLI flags. Run `--dry-run` first to preflight paths without touching the GPU, then remove `--dry-run` and pass `--gpu <id>`. Full container/asset installation is in [Environment setup](docs/environment_setup.en.md).
 
-| Core experiment | Runtime stack & dependencies | Resource prep & env template | Launcher |
+| Core experiment | Runtime stack & dependencies | Resource prep | Launcher |
 | --- | --- | --- | --- |
 | **Cosmos + LIBERO** (static async + quant) | Upstream Cosmos container + LIBERO (`robosuite`/MuJoCo) | `python tools/prepare_resources.py --case cosmos_libero`; pass resource paths via CLI flags | `benchmarks/static/cosmos_libero/run.sh` |
 | **Cosmos + RoboCasa** (static async + quant, 3-cam `H=32`) | Upstream Cosmos container + RoboCasa fork (`robosuite 1.5.1`) | `python tools/prepare_resources.py --case cosmos_robocasa` + kitchen assets; pass resource paths via CLI flags | `benchmarks/static/cosmos_robocasa/run.sh` |
 | **π0.5 + LIBERO** (static async) | LeRobot / VLASH evaluator env + LIBERO assets | `python tools/prepare_resources.py --case pi05_libero`; pass resource paths via CLI flags | `benchmarks/static/pi05_libero/run.sh` |
 | **LingBot-VA + RoboTwin** (static async + KV/VAE history) | Separate LingBot model worker env + RoboTwin dual-arm simulator env | Local checkpoint & RoboTwin assets; pass resource paths via CLI flags | `benchmarks/static/lingbot_robotwin/run.sh` |
-| **KINETIX** (dynamic quality–latency & §4.5 predictor) | **Zero external simulator deps** (owned JAX/Flax, KINETIX & Jax2D in `src/robotics_bench/kinetix/`); install JAX GPU stack | RTC checkpoint; pass `--policy-dir` via CLI | `benchmarks/dynamic/kinetix/run.sh` |
+| **KINETIX** (dynamic quality–latency & §4.5 predictor) | **Zero external simulator deps** (owned JAX/Flax, KINETIX & Jax2D in `src/robotics_bench/dynamic/kinetix/`); install JAX GPU stack | RTC checkpoint; pass `--policy-dir` via CLI | `benchmarks/dynamic/kinetix/run.sh` |
 | **DynamicVLA + DOM** (dynamic native streaming) | Separate DynamicVLA model env + Isaac Sim / Isaac Lab (`python.sh`) | Checkpoint + DOM USD scenes/objects; pass resource paths via CLI | `benchmarks/dynamic/dynamicvla_dom/run.sh` |
 
 #### A. Static async + quantization (Cosmos + LIBERO / RoboCasa)
