@@ -7,7 +7,7 @@ import sys
 
 import pytest
 
-from robotics_bench.engines.dynamicvla import DynamicVLAEngine
+from robotics_bench.dynamicvla_dom.engine import DynamicVLAEngine
 from robotics_bench.models.dynamicvla.streaming import reset_episode
 
 

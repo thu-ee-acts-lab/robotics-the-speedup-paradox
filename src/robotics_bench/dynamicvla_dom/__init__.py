@@ -1,1 +1,3 @@
-"""Native DynamicVLA + DOM case; heavy runtimes are imported only by workers."""
+"""Native DynamicVLA + DOM two-process dynamic benchmark runtime."""
+
+FRANKA_USD_PATH: str | None = None

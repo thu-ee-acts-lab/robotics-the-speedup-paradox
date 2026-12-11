@@ -12,7 +12,11 @@ import math
 import os
 from pathlib import Path
 import random
+import sys
 import time
+
+from robotics_bench import dynamicvla_dom
+from robotics_bench.runtime.case_run import write_json
 
 
 NATIVE_DT = 0.04
@@ -103,12 +107,6 @@ def terminal_ack(message, episode_id):
         and type(message.get("episode_id")) is int
         and message["episode_id"] == episode_id
     )
-
-
-def _write(path, data):
-    temporary = path.with_suffix(path.suffix + ".tmp")
-    temporary.write_text(json.dumps(data, indent=2) + "\n")
-    temporary.replace(path)
 
 
 def _drain(socket):
@@ -290,7 +288,7 @@ def run(args, app):
     try:
         obs_socket.bind(f"tcp://{args.host}:{args.img_port}")
         act_socket.bind(f"tcp://{args.host}:{args.act_port}")
-        _write(
+        write_json(
             output / "ready.json",
             {"pid": os.getpid(), "img_port": args.img_port, "act_port": args.act_port},
         )
@@ -317,7 +315,7 @@ def run(args, app):
             args.disable_fabric,
             args.path_tracing,
         )
-        _write(
+        write_json(
             output / "effective-config.json",
             {
                 "physics_dt_s": float(env.unwrapped.physics_dt),
@@ -393,12 +391,12 @@ def run(args, app):
                 "success_rates": {Path(args.env_cfg).stem: successes / args.episodes},
             }
         )
-        _write(
+        write_json(
             output / "server-status.json",
             {"status": "completed", "completed_episodes": completed},
         )
     except BaseException as error:
-        _write(
+        write_json(
             output / "server-status.json",
             {
                 "status": "failed",
@@ -417,11 +415,8 @@ def run(args, app):
 
 def parser():
     result = argparse.ArgumentParser(description=__doc__)
-    for name in ("scene-dir", "object-dir", "env-cfg", "output-dir"):
+    for name in ("scene-dir", "object-dir", "env-cfg", "output-dir", "franka-usd"):
         result.add_argument(f"--{name}", required=True)
-    result.add_argument(
-        "--franka-usd", default=os.getenv("ROBOTICS_DYNAMICVLA_FRANKA_USD")
-    )
     result.add_argument("--seed", type=int, default=0)
     result.add_argument("--episodes", type=int, default=1)
     result.add_argument("--host", default="127.0.0.1")
@@ -443,8 +438,6 @@ def main(argv=None):
     argument_parser = parser()
     # Standard help remains available on CPU without importing Isaac.
     if argv is None:
-        import sys
-
         argv = sys.argv[1:]
     if "--help" in argv or "-h" in argv:
         argument_parser.add_argument("--device", default="cuda:0")
@@ -461,13 +454,9 @@ def main(argv=None):
         argument_parser.error("Output directory already contains episode records")
     if args.episodes < 1 or args.connection_timeout <= 0 or args.ack_timeout <= 0:
         argument_parser.error("Episode count and timeouts must be positive")
-    if not args.franka_usd or not Path(args.franka_usd).is_file():
-        argument_parser.error(
-            "Provide an existing offline Franka USD via --franka-usd or ROBOTICS_DYNAMICVLA_FRANKA_USD"
-        )
-    from robotics_bench.dynamicvla_dom import runtime_config
-
-    runtime_config.FRANKA_USD_PATH = str(Path(args.franka_usd).resolve())
+    if not Path(args.franka_usd).is_file():
+        argument_parser.error(f"Missing --franka-usd file: {args.franka_usd}")
+    dynamicvla_dom.FRANKA_USD_PATH = str(Path(args.franka_usd).resolve())
     if not args.enable_cameras:
         argument_parser.error("DOM policy observations require --enable_cameras")
     launcher = None
@@ -476,7 +465,7 @@ def main(argv=None):
         run(args, launcher.app)
     except BaseException as error:
         if not (output / "server-status.json").exists():
-            _write(
+            write_json(
                 output / "server-status.json",
                 {
                     "status": "failed",

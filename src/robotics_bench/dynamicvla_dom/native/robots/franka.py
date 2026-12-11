@@ -13,8 +13,6 @@ The following configurations are available:
 Reference: https://github.com/frankaemika/franka_ros
 """
 
-import os
-
 import isaaclab.sim as sim_utils
 from isaaclab.actuators import ImplicitActuatorCfg
 from isaaclab.assets.articulation import ArticulationCfg
@@ -23,11 +21,9 @@ from isaaclab.assets.articulation import ArticulationCfg
 # Configuration
 ##
 
-from robotics_bench.dynamicvla_dom import runtime_config
+from robotics_bench import dynamicvla_dom
 
-_FRANKA_PANDA_USD_PATH = (
-    runtime_config.FRANKA_USD_PATH or os.environ["ROBOTICS_DYNAMICVLA_FRANKA_USD"]
-)
+_FRANKA_PANDA_USD_PATH = dynamicvla_dom.FRANKA_USD_PATH
 
 FRANKA_PANDA_CFG = ArticulationCfg(
     spawn=sim_utils.UsdFileCfg(

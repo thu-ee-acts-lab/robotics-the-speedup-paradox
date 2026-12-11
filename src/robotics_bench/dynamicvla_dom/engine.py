@@ -1,8 +1,4 @@
-"""Offline DynamicVLA inference engine for its native DOM case.
-
-Heavy dependencies are imported only by load/select_action. Source model and
-preprocessing are maintained in this package; external source trees are unused.
-"""
+"""Offline DynamicVLA inference engine for the DOM dynamic benchmark."""
 
 from collections import deque
 import copy
@@ -197,7 +193,6 @@ class DynamicVLAEngine:
             "streaming": self.streaming,
             "rotation": self.rotation,
             "seed": self.seed,
-            "rng_policy": "Seed once before model construction; continuous RNG across episodes; native streaming warmup consumes RNG",
             "device": self.device,
             "episode_id": self.episode_id,
             "generated_chunks_by_episode": dict(self._counts),
