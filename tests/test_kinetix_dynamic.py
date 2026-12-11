@@ -11,7 +11,7 @@ import pytest
     [("fine", "native-blend", 20.0), ("coarse", "legacy-round", 100 / 3)],
 )
 def test_readable_delay_modes_preserve_alias_physics(name, alias, effective):
-    from robotics_bench.kinetix.protocol import delay_plan, normalize_mapping
+    from robotics_bench.dynamic.kinetix.protocol import delay_plan, normalize_mapping
 
     arguments = dict(physics_dt=1 / 60, frame_skip=2, execute_horizon=4)
     current = delay_plan(20, mapping=name, **arguments)
@@ -26,7 +26,7 @@ def test_readable_delay_modes_preserve_alias_physics(name, alias, effective):
 
 @pytest.mark.parametrize("latency", [0.0, 0.417, 7.465, 21.938, 36.738, 400 / 3])
 def test_native_blend_preserves_fractional_delay_and_native_solver_count(latency):
-    from robotics_bench.kinetix.protocol import delay_plan
+    from robotics_bench.dynamic.kinetix.protocol import delay_plan
 
     plan = delay_plan(latency, physics_dt=1 / 60, frame_skip=2, execute_horizon=4)
     weights = np.asarray(plan["old_weights"])
@@ -40,7 +40,7 @@ def test_native_blend_preserves_fractional_delay_and_native_solver_count(latency
 
 
 def test_legacy_round_changes_availability_only_and_preserves_requested_delay():
-    from robotics_bench.kinetix.protocol import delay_plan
+    from robotics_bench.dynamic.kinetix.protocol import delay_plan
 
     plan = delay_plan(
         20, physics_dt=1 / 60, frame_skip=2, execute_horizon=4, mapping="legacy-round"
@@ -52,7 +52,7 @@ def test_legacy_round_changes_availability_only_and_preserves_requested_delay():
 
 @pytest.mark.parametrize("latency", [-1, float("nan"), float("inf"), 134])
 def test_delay_rejects_invalid_values_or_unavailable_old_action_tail(latency):
-    from robotics_bench.kinetix.protocol import delay_plan
+    from robotics_bench.dynamic.kinetix.protocol import delay_plan
 
     with pytest.raises(ValueError):
         delay_plan(latency, physics_dt=1 / 60, frame_skip=2, execute_horizon=4)
@@ -61,7 +61,7 @@ def test_delay_rejects_invalid_values_or_unavailable_old_action_tail(latency):
 
 
 def test_boundary_blends_processed_commands_and_has_exact_endpoints():
-    from robotics_bench.kinetix.protocol import mix_processed_commands
+    from robotics_bench.dynamic.kinetix.protocol import mix_processed_commands
 
     raw_old, raw_new = np.array([-2.0]), np.array([0.5])
 
@@ -81,7 +81,7 @@ def test_boundary_blends_processed_commands_and_has_exact_endpoints():
 
 @pytest.mark.parametrize("terminal", [True, False])
 def test_rollout_has_no_prefetch_retains_tail_and_stops_first_episode(terminal):
-    from robotics_bench.kinetix.runner import run_episode
+    from robotics_bench.dynamic.kinetix.runner import run_episode
 
     calls, actions, events, frames = [], [], [], []
     env = SimpleNamespace(
@@ -134,7 +134,7 @@ def test_rollout_has_no_prefetch_retains_tail_and_stops_first_episode(terminal):
 
 
 def test_invalid_policy_output_is_an_infrastructure_error():
-    from robotics_bench.kinetix.runner import run_episode
+    from robotics_bench.dynamic.kinetix.runner import run_episode
 
     env = SimpleNamespace(
         physics_dt=1 / 60,
@@ -153,7 +153,7 @@ def test_invalid_policy_output_is_an_infrastructure_error():
 
 
 def test_summary_partitions_cells_and_penalizes_early_native_failures():
-    from robotics_bench.kinetix.results import summarize
+    from robotics_bench.dynamic.kinetix.results import summarize
 
     common = {
         "task": "car_launch",
@@ -208,7 +208,7 @@ def test_runtime_source_is_owned_and_cannot_import_external_kinetix_packages():
     import ast
     from pathlib import Path
 
-    root = Path(__file__).resolve().parents[1] / "src/robotics_bench/kinetix"
+    root = Path(__file__).resolve().parents[1] / "src/robotics_bench/dynamic/kinetix"
     for relative in (
         "flow_model.py",
         "native/kinetix/environment/env.py",

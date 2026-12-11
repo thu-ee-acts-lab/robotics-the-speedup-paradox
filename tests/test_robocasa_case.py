@@ -8,7 +8,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from robotics_bench.protocols.static_runner import run_episode
+from robotics_bench.static.runner import run_episode
 
 
 def test_runner_reads_language_after_reset_once():
@@ -44,7 +44,7 @@ def test_runner_reads_language_after_reset_once():
 
 
 def test_mobile_action_mapping_requires_declared_controller_layout():
-    from robotics_bench.simulators.robocasa import controller_action
+    from robotics_bench.static.simulators.robocasa import controller_action
 
     env = SimpleNamespace(
         action_dim=12,

@@ -23,8 +23,8 @@ for _path in (str(ROOT / "src"), str(CASE_DIR)):
 
 import lingbot_runner as protocol  # noqa: E402
 from robotics_bench import summary as summaries  # noqa: E402
-from robotics_bench.runtime import case_run as common  # noqa: E402
-from robotics_bench.runtime.video_recorder import make_imageio_recorder  # noqa: E402
+from robotics_bench import case_run as common  # noqa: E402
+from robotics_bench.static.video_recorder import make_imageio_recorder  # noqa: E402
 
 RESOURCE_FLAGS = (
     "lingbot_source",
@@ -162,7 +162,7 @@ def _start_model_worker(
         "--nproc_per_node=1",
         f"--master_port={_free_port()}",
         "--module",
-        "robotics_bench.engines.lingbot_server",
+        "robotics_bench.static.engines.lingbot_server",
         "--source",
         paths["lingbot_source"],
         "--checkpoint",
@@ -195,8 +195,8 @@ def _start_model_worker(
 
 
 def execute(plan: dict) -> None:
-    from robotics_bench.engines.lingbot import LingBotEngine
-    from robotics_bench.simulators.robotwin import RoboTwinSimulator
+    from robotics_bench.static.engines.lingbot import LingBotEngine
+    from robotics_bench.static.simulators.robotwin import RoboTwinSimulator
 
     output = Path(plan["output_dir"])
     output.mkdir(parents=True, exist_ok=False)

@@ -10,7 +10,10 @@ import numpy as np
 import pytest
 
 
-SOURCE = Path(__file__).resolve().parents[1] / "src/robotics_bench/simulators/libero.py"
+SOURCE = (
+    Path(__file__).resolve().parents[1]
+    / "src/robotics_bench/static/simulators/libero.py"
+)
 
 
 def api():
@@ -335,7 +338,7 @@ def test_native_errors_propagate_without_retrying_actions(backend):
 
 
 def test_runner_budget_excludes_settling_and_uses_language_instruction(backend):
-    from robotics_bench.protocols.static_runner import run_episode
+    from robotics_bench.static.runner import run_episode
 
     requests = []
     engine = SimpleNamespace(

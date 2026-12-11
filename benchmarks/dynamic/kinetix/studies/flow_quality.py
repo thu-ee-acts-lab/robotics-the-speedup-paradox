@@ -17,7 +17,7 @@ ROOT = Path(__file__).resolve().parents[4]
 RUN_SCRIPT = Path(__file__).resolve().parents[1] / "run.py"
 if str(ROOT / "src") not in sys.path:
     sys.path.insert(0, str(ROOT / "src"))
-from robotics_bench.kinetix.protocol import LEVELS  # noqa: E402
+from robotics_bench.dynamic.kinetix.protocol import LEVELS  # noqa: E402
 
 
 def make_jobs(

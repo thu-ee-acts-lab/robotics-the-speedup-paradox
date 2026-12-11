@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from robotics_bench.dynamicvla_dom.runner import build_plan, parser, summarize
+from robotics_bench.dynamic.dynamicvla_dom.runner import build_plan, parser, summarize
 
 
 @pytest.fixture
@@ -61,7 +61,7 @@ def test_plan_is_offline_owned_and_dry_run_does_not_write(options):
     assert plan["case_id"] == "dynamicvla_dom"
     assert plan["options"]["mode"] == "native-streaming"
     assert "--streaming" in plan["commands"]["client"]
-    assert "robotics_bench.dynamicvla_dom.server" in plan["commands"]["server"]
+    assert "robotics_bench.dynamic.dynamicvla_dom.server" in plan["commands"]["server"]
     assert plan["environments"]["client"]["HF_HUB_OFFLINE"] == "1"
     assert not Path(plan["output_dir"]).exists()
     assert "paper_sync" not in str(plan)
@@ -106,7 +106,7 @@ def test_chunks_are_counted_from_generation_not_control_steps(tmp_path):
 
 
 def test_completed_status_cannot_mask_failed_worker_exit(options, monkeypatch):
-    from robotics_bench.dynamicvla_dom import runner
+    from robotics_bench.dynamic.dynamicvla_dom import runner
 
     plan = build_plan(options)
 
@@ -147,7 +147,7 @@ def test_sigterm_cleans_up_detached_workers(options, tmp_path):
     plan_path = tmp_path / "plan.json"
     plan_path.write_text(json.dumps(plan))
     script = (
-        "from robotics_bench.dynamicvla_dom import runner; "
+        "from robotics_bench.dynamic.dynamicvla_dom import runner; "
         f"runner.execute(runner.read({str(plan_path)!r}))"
     )
     environment = {

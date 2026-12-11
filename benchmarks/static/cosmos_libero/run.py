@@ -16,23 +16,23 @@ if str(ROOT / "src") not in sys.path:
     sys.path.insert(0, str(ROOT / "src"))
 
 from robotics_bench import summary as summaries  # noqa: E402
-from robotics_bench.engines.cosmos import resolve_cosmos_assets  # noqa: E402
+from robotics_bench.static.engines.cosmos import resolve_cosmos_assets  # noqa: E402
 from robotics_bench.optimizations.entry import (  # noqa: E402
     add_arguments,
     configuration,
     from_dict,
 )
-from robotics_bench.protocols.paper_async import paper_async_contract  # noqa: E402
-from robotics_bench.protocols.static_runner import run_episode  # noqa: E402
-from robotics_bench.runtime.case_run import (  # noqa: E402
+from robotics_bench.static.paper_async import paper_async_contract  # noqa: E402
+from robotics_bench.static.runner import run_episode  # noqa: E402
+from robotics_bench.case_run import (  # noqa: E402
     console_log,
     coverage_report,
     egl_index,
     evaluation_results,
     write_json,
 )
-from robotics_bench.runtime.video_recorder import make_imageio_recorder  # noqa: E402
-from robotics_bench.simulators.libero import SUITE_STEP_LIMITS  # noqa: E402
+from robotics_bench.static.video_recorder import make_imageio_recorder  # noqa: E402
+from robotics_bench.static.simulators.libero import SUITE_STEP_LIMITS  # noqa: E402
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -184,11 +184,11 @@ def _request_logger(requests_file, task: str, init_state_id: int, env_seed: int)
 def execute(plan: dict, *, engine_type=None, suite_type=None) -> None:
     """Execute the case; injectable adapters allow CPU lifecycle verification."""
     if engine_type is None:
-        from robotics_bench.engines.cosmos import CosmosEngine
+        from robotics_bench.static.engines.cosmos import CosmosEngine
 
         engine_type = CosmosEngine
     if suite_type is None:
-        from robotics_bench.simulators.libero import LiberoSuite
+        from robotics_bench.static.simulators.libero import LiberoSuite
 
         suite_type = LiberoSuite
 

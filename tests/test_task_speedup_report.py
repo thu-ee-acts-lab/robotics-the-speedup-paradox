@@ -1,8 +1,18 @@
 """Task ratios use observed matched pilots and keep modeled time explicit."""
 
+import importlib.util
+from pathlib import Path
+
 import pytest
 
-from robotics_bench.profiling import task_report as _task_report
+_REPORT_PATH = (
+    Path(__file__).resolve().parents[1]
+    / "benchmarks/static/cosmos_libero/task_report.py"
+)
+_SPEC = importlib.util.spec_from_file_location("cosmos_task_report", _REPORT_PATH)
+assert _SPEC and _SPEC.loader
+_task_report = importlib.util.module_from_spec(_SPEC)
+_SPEC.loader.exec_module(_task_report)
 
 
 def api():

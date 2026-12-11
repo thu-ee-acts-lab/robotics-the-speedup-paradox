@@ -50,13 +50,13 @@ flowchart LR
 
 ## KINETIX仓内执行路径
 
-`robotics_bench.kinetix` 包含 flow model、参数加载、虚拟延迟、回合运行和统计代码。KINETIX、Jax2D、关卡与纹理放在包内的私有目录，保留原来源和许可证；模型权重通过配置的 checkpoint 路径加载。
+`robotics_bench.dynamic.kinetix` 包含 flow model、参数加载、虚拟延迟、回合运行和统计代码。KINETIX、Jax2D、关卡与纹理放在包内的私有目录，保留原来源和许可证；模型权重通过配置的 checkpoint 路径加载。
 
 KINETIX 每次读取 symbolic 观测并预测 8 条动作，执行前 4 条后重新推理。fine 模式（兼容名 native-blend）在等待期间使用上一块动作的尾部。整个过程保持原生物理步长，分别记录采样步数和宿主耗时。统计由 `robotics_bench.statistics` 提供，旧 tools 路径仍可使用。
 
 ## DynamicVLA＋DOM原生执行路径
 
-[DOM 入口](../benchmarks/dynamic/dynamicvla_dom/README.md) 启动模型和 Isaac 两个进程。模型、预处理和 streaming 队列在 `models/dynamicvla`，场景、控制和终止逻辑在 `dynamicvla_dom/native`。两端消息带有回合和观测编号，避免跨回合混用动作。
+[DOM 入口](../benchmarks/dynamic/dynamicvla_dom/README.md) 启动模型和 Isaac 两个进程。模型、预处理和 streaming 队列在 `models/dynamicvla`，场景、控制和终止逻辑在 `dynamic/dynamicvla_dom/native`。两端消息带有回合和观测编号，避免跨回合混用动作。
 
 等待新动作时，世界继续按 0.04s 物理步推进。模型生成的 chunk、模拟器实际使用的 chunk 和控制步分别计数。SDK、模型与场景资产单独准备；源码的非商业条款见[第三方说明](../THIRD_PARTY_NOTICES.md)。
 
@@ -66,18 +66,18 @@ KINETIX 每次读取 symbolic 观测并预测 8 条动作，执行前 4 条后�
 | --- | --- |
 | [资源工具](../tools/prepare_resources.py) | 下载计划、本地复用、版本和文件检查、生成env配置 |
 | [π0.5入口](../benchmarks/static/pi05_libero/run.py) | 参数解析、纯命令行运行计划与外部evaluator调用 |
-| [π0.5环境适配](../src/robotics_bench/simulators/libero_lerobot.py) | 指定初态、reset顺序和终止后的行为 |
+| [π0.5环境适配](../src/robotics_bench/static/simulators/libero_lerobot.py) | 指定初态、reset顺序和终止后的行为 |
 | [Cosmos LIBERO入口](../benchmarks/static/cosmos_libero/run.py) | 单环境运行生命周期、任务分配、纯命令行预检及报告 |
 | [Cosmos RoboCasa入口](../benchmarks/static/cosmos_robocasa/run.py) | 固定任务/场景清单、初始化保存和reference比对 |
 | [LingBot RoboTwin入口](../benchmarks/static/lingbot_robotwin/run.py) | 双环境模型worker启停、RoboTwin仿真与缓存调度 |
-| [Cosmos引擎](../src/robotics_bench/engines/cosmos.py) | 原生模型加载、统计量和T5、图像预处理、动作块推理 |
+| [Cosmos引擎](../src/robotics_bench/static/engines/cosmos.py) | 原生模型加载、统计量和T5、图像预处理、动作块推理 |
 | [模型执行代码](../src/robotics_bench/models/) | PI0.5、Cosmos 与 DynamicVLA 主要 forward；不反向依赖优化层，各目录记录来源哈希 |
 | [优化适配](../src/robotics_bench/optimizations/) / [算子](../src/robotics_kernels/README.md) | 实例范围开关、单向注入 BF16 融合、图缓存和显式低精度后端 |
-| [推理实验](../benchmarks/inference/README.md) / [profile导出](../src/robotics_bench/profiling/) | 完整policy调用计时、数值比较、实测ledger和逐轮图表 |
-| [LIBERO adapter](../src/robotics_bench/simulators/libero.py) | 任务初态、环境reset/step、成功与渲染 |
-| [RoboCasa adapter](../src/robotics_bench/simulators/robocasa.py) | 场景初始化、动态语言、三相机、控制器动作映射 |
-| [静态runner](../src/robotics_bench/protocols/static_runner.py) | 历史快照、请求触发、执行动作前缀、计数与终止 |
-| [运行工具 / 视频记录](../src/robotics_bench/runtime/) | 跨 case 复用的 JSON/日志/EGL 工具与完整 episode 录像记录器 |
+| [推理实验](../benchmarks/inference/README.md) / [profile分类](../benchmarks/inference/breakdown.py) | 完整policy调用计时、数值比较、实测ledger和CUDA内核分类 |
+| [LIBERO adapter](../src/robotics_bench/static/simulators/libero.py) | 任务初态、环境reset/step、成功与渲染 |
+| [RoboCasa adapter](../src/robotics_bench/static/simulators/robocasa.py) | 场景初始化、动态语言、三相机、控制器动作映射 |
+| [静态runner](../src/robotics_bench/static/runner.py) | 历史快照、请求触发、执行动作前缀、计数与终止 |
+| [公共工具 / 视频记录](../src/robotics_bench/case_run.py) | 跨 case 复用的 JSON/日志/EGL 工具与静态 episode 录像记录器 |
 | [统计核心](../tools/episode_statistics.py) / [汇总入口](../tools/summarize_experiment.py) | 失败预算、仅成功统计、任务加权、结果输出 |
 | [加速比工具](../tools/compare_speedups.py) / [轨迹工具](../tools/embodied/README.md) | 声明时间域下的baseline比较、轨迹及导数指标 |
 

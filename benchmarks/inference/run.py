@@ -21,16 +21,19 @@ import time
 import numpy as np
 import torch
 
-ROOT = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(ROOT / "src"))
+CASE_DIR = Path(__file__).resolve().parent
+ROOT = CASE_DIR.parents[1]
+for _path in (str(ROOT / "src"), str(CASE_DIR)):
+    if _path not in sys.path:
+        sys.path.insert(0, _path)
+from breakdown import document, summarize  # noqa: E402
 from robotics_bench.optimizations.config import (  # noqa: E402
     OptimizationConfig,
     expand_switches,
     measurement_configurations,
 )
-from robotics_bench.optimizations.entry import add_arguments  # noqa: E402
 from robotics_bench.optimizations.cosmos.progressive import cosmos_tier_variants  # noqa: E402
-from robotics_bench.profiling.breakdown import document, summarize  # noqa: E402
+from robotics_bench.optimizations.entry import add_arguments  # noqa: E402
 
 
 def parser():
@@ -175,7 +178,7 @@ def load_runner(args, output):
                 "runtime": "owned",
             },
         )
-    from robotics_bench.engines.cosmos import CosmosEngine
+    from robotics_bench.static.engines.cosmos import CosmosEngine
     from robotics_bench.models.cosmos.runtime import bind_owned_runtime
     from robotics_bench.optimizations.cosmos import optimize_cosmos
 

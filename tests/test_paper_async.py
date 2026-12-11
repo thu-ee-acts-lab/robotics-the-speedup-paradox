@@ -8,7 +8,7 @@ from types import ModuleType
 
 import pytest
 
-from robotics_bench.protocols import paper_async as _paper_async
+from robotics_bench.static import paper_async as _paper_async
 
 ROOT = Path(__file__).resolve().parents[1]
 SPEEDUPS = ROOT / "tools/compare_speedups.py"

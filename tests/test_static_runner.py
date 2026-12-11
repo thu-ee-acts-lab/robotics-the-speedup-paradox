@@ -7,12 +7,9 @@ import sys
 
 import pytest
 
-from robotics_bench.protocols import static_runner as _static_runner
+from robotics_bench.static import runner as _static_runner
 
-SOURCE = (
-    Path(__file__).resolve().parents[1]
-    / "src/robotics_bench/protocols/static_runner.py"
-)
+SOURCE = Path(__file__).resolve().parents[1] / "src/robotics_bench/static/runner.py"
 
 
 def api():

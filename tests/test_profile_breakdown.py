@@ -1,8 +1,23 @@
 """Use measured GPU events only, without adding overlapping CPU ranges."""
 
+import importlib.util
 from pathlib import Path
-import importlib
+
 import pytest
+
+_BREAKDOWN_PATH = (
+    Path(__file__).resolve().parents[1] / "benchmarks/inference/breakdown.py"
+)
+
+
+def _load_breakdown():
+    spec = importlib.util.spec_from_file_location(
+        "inference_breakdown", _BREAKDOWN_PATH
+    )
+    assert spec and spec.loader
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
 
 
 @pytest.mark.parametrize(
@@ -31,15 +46,13 @@ import pytest
     ],
 )
 def test_separates_actual_integer_compute_and_surrounding_work(name, expected):
-    api = importlib.import_module("robotics_bench.profiling.breakdown")
+    api = _load_breakdown()
     assert api.category({"cat": "kernel", "name": name}) == expected
 
 
 def test_breakdown_excludes_cpu_ranges_and_retains_unknown_kernels():
-    assert (
-        Path(__file__).parents[1] / "src/robotics_bench/profiling/breakdown.py"
-    ).exists()
-    api = importlib.import_module("robotics_bench.profiling.breakdown")
+    assert _BREAKDOWN_PATH.exists()
+    api = _load_breakdown()
     trace = {
         "traceEvents": [
             {"cat": "cpu_op", "name": "aten::mm", "dur": 1000},
@@ -58,7 +71,7 @@ def test_breakdown_excludes_cpu_ranges_and_retains_unknown_kernels():
 
 
 def test_large_sweeps_paginate_without_losing_candidates_or_anchor():
-    api = importlib.import_module("robotics_bench.profiling.breakdown")
+    api = _load_breakdown()
     assert hasattr(api, "pages"), "Breakdown pagination is missing"
     document = {
         "title": "test",
