@@ -3,11 +3,13 @@
 from copy import deepcopy
 import hashlib
 import importlib
-import json
 from pathlib import Path
 import pickle
 import random
 import sys
+
+from robotics_bench.runtime.case_run import write_json
+from robotics_bench.simulators import observation_sha256
 
 
 TASK_MAX_STEPS = {
@@ -41,12 +43,6 @@ CAMERAS = {
     "secondary_image": "robot0_agentview_right_image",
     "wrist_image": "robot0_eye_in_hand_image",
 }
-
-
-def _integer(value, name):
-    if type(value) is not int or value < 0:
-        raise ValueError(f"{name} must be a nonnegative integer")
-    return value
 
 
 def import_backend(source):
@@ -107,9 +103,9 @@ class NativeRoboCasaSimulator:
         self.source = Path(source).expanduser().resolve()
         self.controller_config = Path(controller_config).expanduser().resolve()
         self.task_name = task_name
-        self.layout_id = _integer(layout_id, "layout_id")
-        self.style_id = _integer(style_id, "style_id")
-        self.settle_steps = _integer(settle_steps, "settle_steps")
+        self.layout_id = int(layout_id)
+        self.style_id = int(style_id)
+        self.settle_steps = int(settle_steps)
         self.image_size = image_size
         self.description = None
         self.control_dt = None
@@ -139,10 +135,6 @@ class NativeRoboCasaSimulator:
         return result
 
     def reset(self, init_state_id, seed=None):
-        if self._closed:
-            raise RuntimeError("RoboCasa simulator is closed")
-        _integer(init_state_id, "init_state_id")
-        _integer(seed, "env_seed")
         self._ready = False
         self._frame = None
         self.description = None
@@ -198,11 +190,6 @@ class NativeRoboCasaSimulator:
                 self._env.sim.get_state().flatten(), copy=True
             )
             self._initial_xml = self._env.model.get_xml()
-            digest = hashlib.sha256()
-            for key, value in observation.items():
-                digest.update(key.encode())
-                digest.update(str(value.dtype).encode())
-                digest.update(value.tobytes())
             self.episode_metadata = {
                 "task": self.task_name,
                 "init_state_id": init_state_id,
@@ -217,7 +204,9 @@ class NativeRoboCasaSimulator:
                 "initial_xml_sha256": hashlib.sha256(
                     self._initial_xml.encode()
                 ).hexdigest(),
-                "initial_observation_sha256": digest.hexdigest(),
+                "initial_observation_sha256": observation_sha256(
+                    observation, include_dtype=True
+                ),
                 "controller_layout": dict(self._env.robots[0]._action_split_indexes),
                 "control_dt_seconds": self.control_dt,
                 "settle_steps": self.settle_steps,
@@ -236,16 +225,12 @@ class NativeRoboCasaSimulator:
         directory.mkdir(parents=True, exist_ok=False)
         np.save(directory / "state.npy", self._initial_state, allow_pickle=False)
         (directory / "model.xml").write_text(self._initial_xml)
-        (directory / "episode.json").write_text(
-            json.dumps(
-                self.episode_metadata,
-                indent=2,
-                allow_nan=False,
-                default=lambda value: (
-                    value.tolist() if hasattr(value, "tolist") else str(value)
-                ),
-            )
-            + "\n"
+        write_json(
+            directory / "episode.json",
+            self.episode_metadata,
+            default=lambda value: (
+                value.tolist() if hasattr(value, "tolist") else str(value)
+            ),
         )
 
     def step(self, action):

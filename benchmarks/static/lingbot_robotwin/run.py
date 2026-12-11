@@ -24,7 +24,7 @@ for _path in (str(ROOT / "src"), str(CASE_DIR)):
 import lingbot_runner as protocol  # noqa: E402
 from robotics_bench import summary as summaries  # noqa: E402
 from robotics_bench.runtime import case_run as common  # noqa: E402
-from robotics_bench.runtime.video_recorder import EpisodeVideoRecorder  # noqa: E402
+from robotics_bench.runtime.video_recorder import make_imageio_recorder  # noqa: E402
 
 RESOURCE_FLAGS = (
     "lingbot_source",
@@ -138,19 +138,6 @@ def _free_port() -> int:
         return connection.getsockname()[1]
 
 
-def _make_video_recorder(
-    output: Path, max_episodes: int, fps: float
-) -> EpisodeVideoRecorder:
-    import imageio.v2 as imageio
-
-    return EpisodeVideoRecorder(
-        output,
-        max_episodes,
-        fps,
-        lambda path, frames, fps: imageio.mimsave(path, frames, fps=fps),
-    )
-
-
 def _event_logger(requests_file, task: str, seed: int):
     def on_event(event: dict) -> None:
         requests_file.write(
@@ -261,7 +248,7 @@ def execute(plan: dict) -> None:
                 max_initialization_attempts=options["max_initialization_attempts"],
             )
             video = (
-                _make_video_recorder(output, options["episodes"], options["video_fps"])
+                make_imageio_recorder(output, options["episodes"], options["video_fps"])
                 if options["record_video"]
                 else None
             )

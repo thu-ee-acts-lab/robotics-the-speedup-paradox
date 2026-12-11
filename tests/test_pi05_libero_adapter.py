@@ -9,7 +9,7 @@ import pytest
 
 ADAPTER = (
     Path(__file__).resolve().parents[1]
-    / "benchmarks/static/pi05_libero/libero_adapter.py"
+    / "src/robotics_bench/simulators/libero_lerobot.py"
 )
 
 

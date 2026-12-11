@@ -25,7 +25,7 @@ from robotics_bench.optimizations.entry import (  # noqa: E402
 from robotics_bench.protocols.paper_async import paper_async_contract  # noqa: E402
 from robotics_bench.protocols.static_runner import run_episode  # noqa: E402
 from robotics_bench.runtime import case_run as shared  # noqa: E402
-from robotics_bench.runtime.video_recorder import EpisodeVideoRecorder  # noqa: E402
+from robotics_bench.runtime.video_recorder import make_imageio_recorder  # noqa: E402
 from robotics_bench.simulators.robocasa import TASK_MAX_STEPS  # noqa: E402
 
 
@@ -154,19 +154,6 @@ def check_reference(reference: str | Path, index: int, actual: dict) -> None:
         raise RuntimeError(f"Episode initialization differs from reference: {mismatch}")
 
 
-def _make_video_recorder(
-    output: Path, max_episodes: int, fps: float
-) -> EpisodeVideoRecorder:
-    import imageio.v2 as imageio
-
-    return EpisodeVideoRecorder(
-        output,
-        max_episodes,
-        fps,
-        lambda path, frames, fps: imageio.mimsave(path, frames, fps=fps),
-    )
-
-
 def _request_handler(
     requests_file,
     simulator,
@@ -260,7 +247,7 @@ def execute(plan: dict) -> None:
                 style_id=opts["style_id"],
             )
             video = (
-                _make_video_recorder(output, opts["episodes"], opts["video_fps"])
+                make_imageio_recorder(output, opts["episodes"], opts["video_fps"])
                 if opts["record_video"]
                 else None
             )

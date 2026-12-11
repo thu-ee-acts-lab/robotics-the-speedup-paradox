@@ -14,6 +14,7 @@ SUITE_STEP_LIMITS = {
     "libero_goal": 300,
     "libero_10": 520,
 }
+LIBERO_SUITES = (*SUITE_STEP_LIMITS, "libero_90")
 
 
 def _integer(value, name):
