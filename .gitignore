@@ -48,11 +48,12 @@ runs/
 /docs/research/
 /docs/plans/
 
-# Rebuildable diagram and plotting outputs; keep sources/configuration/scripts.
+# Rebuildable diagram, plotting, and frontend replay outputs; keep sources/scripts.
 /docs/diagrams/rendered/
 /docs/diagrams/architecture-atlas.html
 /docs/diagrams/gallery.md
 /docs/diagrams/render-manifest.json
+/frontend/data/
 
 # Local editor backups and OS metadata.
 *~

@@ -1,0 +1,396 @@
+import { ExecutionTimeline } from "./timeline.js";
+
+const UI_TEXT = {
+  zh: {
+    docTitle: "模型推理与机器执行 · The Speedup Paradox",
+    pageTitle: "模型推理与机器执行",
+    tabStatic: "静态",
+    tabDynamic: "动态",
+    play: "播放",
+    pause: "暂停",
+    reset: "重置",
+    lgInfer: "模型推理",
+    lgExec: "机器执行",
+    lgOverlap: "异步重叠执行",
+    lgIdle: "静态推理等待",
+    lgCost: "边界等待 / Hold-Last / 旧队列",
+    lgBlend: "Fine 边界混合",
+    langButton: "EN",
+  },
+  en: {
+    docTitle: "Inference & Execution · The Speedup Paradox",
+    pageTitle: "Model Inference & Robot Execution",
+    tabStatic: "Static",
+    tabDynamic: "Dynamic",
+    play: "Play",
+    pause: "Pause",
+    reset: "Reset",
+    lgInfer: "Model Inference",
+    lgExec: "Robot Execution",
+    lgOverlap: "Async Overlap",
+    lgIdle: "Static Idle Wait",
+    lgCost: "Boundary Wait / Hold-Last / Stale Queue",
+    lgBlend: "Fine Duty-Cycle Blend",
+    langButton: "中文",
+  },
+};
+
+const state = {
+  data: null,
+  lang: "zh",
+  domain: "static",
+  caseIdx: 0,
+  variantIdx: 0,
+  playing: true,
+  speed: 1,
+  timeMs: 0,
+  lastWall: null,
+};
+
+const els = {
+  tabStatic: document.getElementById("tab-static"),
+  tabDynamic: document.getElementById("tab-dynamic"),
+  langToggle: document.getElementById("lang-toggle"),
+  caseTabs: document.getElementById("case-tabs"),
+  variantSelect: document.getElementById("variant-select"),
+  btnPlay: document.getElementById("btn-play"),
+  btnReset: document.getElementById("btn-reset"),
+  scrub: document.getElementById("scrub"),
+  timeReadout: document.getElementById("time-readout"),
+  speed: document.getElementById("speed"),
+  cols: {
+    left: colRefs("col-left"),
+    right: colRefs("col-right"),
+  },
+};
+
+function pickText(field) {
+  if (field && typeof field === "object") {
+    return field[state.lang] ?? field.zh ?? field.en ?? "";
+  }
+  return String(field ?? "");
+}
+
+function colRefs(id) {
+  const root = document.getElementById(id);
+  const video = root.querySelector("video");
+  const col = {
+    title: root.querySelector("[data-title]"),
+    meta: root.querySelector("[data-meta]"),
+    timelineEl: root.querySelector("[data-timeline]"),
+    video,
+    currentVideoSrc: "",
+    pendingSeek: null,
+    execTotalMs: 1,
+  };
+  video.addEventListener("seeked", () => {
+    if (col.pendingSeek != null) {
+      const next = col.pendingSeek;
+      col.pendingSeek = null;
+      if (Math.abs(video.currentTime - next) > 0.04) {
+        video.currentTime = next;
+      }
+    }
+  });
+  return col;
+}
+
+function activeCase() {
+  const list = state.data?.[state.domain] ?? [];
+  return list[state.caseIdx] ?? list[0] ?? null;
+}
+
+function activeVariant() {
+  const c = activeCase();
+  if (!c) return null;
+  const list = c.variants ?? [];
+  return list[state.variantIdx] ?? list[0] ?? null;
+}
+
+function seekToMs(ms) {
+  const cur = activeVariant();
+  if (!cur) return;
+  const maxMs = Math.max(cur.left.totalMs, cur.right.totalMs, 1);
+  state.timeMs = Math.max(0, Math.min(maxMs, ms));
+  syncFrame(true);
+}
+
+const timelines = {
+  left: new ExecutionTimeline(els.cols.left.timelineEl, { onSeekMs: seekToMs }),
+  right: new ExecutionTimeline(els.cols.right.timelineEl, { onSeekMs: seekToMs }),
+};
+
+function computeExecTotalMs(side) {
+  let total = 0;
+  for (const b of side.execBlocks) {
+    if (b.kind === "exec" || b.kind === "overlap") {
+      total += Math.max(0, b.end - b.start);
+    }
+  }
+  return Math.max(1, total);
+}
+
+function sampleVideoMotion(col, side, tMs) {
+  if (tMs >= side.totalMs) {
+    return { frac: 1, moving: false, naturalSpanSec: side.totalMs / 1000 };
+  }
+  if (side.videoSyncMode !== "step_freeze") {
+    return {
+      frac: Math.max(0, Math.min(1, tMs / Math.max(1, side.totalMs))),
+      moving: true,
+      naturalSpanSec: Math.max(0.05, side.totalMs / 1000),
+    };
+  }
+
+  let execDoneMs = 0;
+  let moving = false;
+  for (const b of side.execBlocks) {
+    if (b.kind !== "exec" && b.kind !== "overlap") continue;
+    const len = Math.max(0, b.end - b.start);
+    if (tMs > b.start) {
+      execDoneMs += Math.min(len, tMs - b.start);
+    }
+    if (tMs >= b.start && tMs < b.end) {
+      moving = true;
+    }
+  }
+  return {
+    frac: Math.max(0, Math.min(1, execDoneMs / col.execTotalMs)),
+    moving,
+    naturalSpanSec: Math.max(0.05, col.execTotalMs / 1000),
+  };
+}
+
+function safeSeek(col, targetSec) {
+  const vid = col.video;
+  if (vid.seeking) {
+    col.pendingSeek = targetSec;
+    return;
+  }
+  col.pendingSeek = null;
+  try {
+    vid.currentTime = targetSec;
+  } catch {
+    // Synced once loadeddata fires.
+  }
+}
+
+function syncVideo(col, side, tMs, forceSeek) {
+  const vid = col.video;
+  const dur = vid.duration;
+  if (!Number.isFinite(dur) || dur <= 0 || vid.readyState < 1) return;
+
+  const { frac, moving, naturalSpanSec } = sampleVideoMotion(col, side, tMs);
+  const targetSec = frac * Math.max(0.01, dur - 0.03);
+  const shouldPlay = state.playing && moving;
+
+  if (shouldPlay) {
+    const desiredRate = Math.max(0.1, Math.min(8, (dur / naturalSpanSec) * state.speed));
+    if (Math.abs(vid.playbackRate - desiredRate) > 0.03) {
+      vid.playbackRate = desiredRate;
+    }
+    if (forceSeek || Math.abs(vid.currentTime - targetSec) > 0.22) {
+      safeSeek(col, targetSec);
+    }
+    if (vid.paused) {
+      const p = vid.play();
+      if (p && typeof p.catch === "function") p.catch(() => {});
+    }
+  } else {
+    if (!vid.paused) {
+      vid.pause();
+    }
+    if (forceSeek || Math.abs(vid.currentTime - targetSec) > 0.08) {
+      safeSeek(col, targetSec);
+    }
+  }
+}
+
+function syncFrame(forceSeek = false) {
+  const cur = activeVariant();
+  if (!cur) return;
+  const maxMs = Math.max(cur.left.totalMs, cur.right.totalMs, 1);
+
+  timelines.left.update(state.timeMs);
+  timelines.right.update(state.timeMs);
+  syncVideo(els.cols.left, cur.left, state.timeMs, forceSeek);
+  syncVideo(els.cols.right, cur.right, state.timeMs, forceSeek);
+
+  els.scrub.value = String(Math.round((state.timeMs / maxMs) * 1000));
+  els.timeReadout.textContent = `${(state.timeMs / 1000).toFixed(2)}s / ${(maxMs / 1000).toFixed(2)}s`;
+}
+
+function renderVariantSelect() {
+  const c = activeCase();
+  const list = c?.variants ?? [];
+  if (list.length <= 1) {
+    els.variantSelect.hidden = true;
+    els.variantSelect.innerHTML = "";
+    return;
+  }
+  els.variantSelect.hidden = false;
+  els.variantSelect.innerHTML = "";
+  list.forEach((v, idx) => {
+    const opt = document.createElement("option");
+    opt.value = String(idx);
+    opt.textContent = pickText(v.label);
+    opt.selected = idx === state.variantIdx;
+    els.variantSelect.appendChild(opt);
+  });
+}
+
+function applyLanguage() {
+  const t = UI_TEXT[state.lang];
+  document.documentElement.lang = state.lang === "en" ? "en" : "zh-CN";
+  document.title = t.docTitle;
+  els.langToggle.textContent = t.langButton;
+  els.btnPlay.textContent = state.playing ? t.pause : t.play;
+
+  for (const node of document.querySelectorAll("[data-i18n]")) {
+    const key = node.dataset.i18n;
+    if (t[key]) node.textContent = t[key];
+  }
+
+  renderCaseTabs();
+  renderVariantSelect();
+  const cur = activeVariant();
+  if (cur) {
+    for (const sideKey of ["left", "right"]) {
+      const side = cur[sideKey];
+      const col = els.cols[sideKey];
+      col.title.textContent = pickText(side.title);
+      col.meta.textContent = pickText(side.meta);
+      timelines[sideKey].setLang(state.lang, state.timeMs);
+    }
+  }
+}
+
+function mountVariant() {
+  const cur = activeVariant();
+  if (!cur) return;
+  state.timeMs = 0;
+  state.lastWall = null;
+
+  for (const sideKey of ["left", "right"]) {
+    const side = cur[sideKey];
+    const col = els.cols[sideKey];
+    col.title.textContent = pickText(side.title);
+    col.meta.textContent = pickText(side.meta);
+    col.execTotalMs = computeExecTotalMs(side);
+    col.pendingSeek = null;
+    timelines[sideKey].lang = state.lang;
+    timelines[sideKey].setSide(side);
+
+    const vid = col.video;
+    vid.muted = true;
+    vid.playsInline = true;
+    if (col.currentVideoSrc !== side.video) {
+      vid.pause();
+      col.currentVideoSrc = side.video;
+      vid.src = side.video;
+      vid.load();
+      vid.onloadeddata = () => syncFrame(true);
+    }
+  }
+
+  for (const btn of els.caseTabs.querySelectorAll("button")) {
+    btn.classList.toggle("is-active", Number(btn.dataset.idx) === state.caseIdx);
+  }
+  renderVariantSelect();
+  syncFrame(true);
+}
+
+function renderCaseTabs() {
+  els.caseTabs.innerHTML = "";
+  const list = state.data?.[state.domain] ?? [];
+  list.forEach((c, idx) => {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "case-btn";
+    btn.dataset.idx = String(idx);
+    btn.textContent = pickText(c.label);
+    btn.classList.toggle("is-active", idx === state.caseIdx);
+    btn.addEventListener("click", () => {
+      state.caseIdx = idx;
+      state.variantIdx = c.defaultVariant ?? 0;
+      mountVariant();
+    });
+    els.caseTabs.appendChild(btn);
+  });
+}
+
+function setDomain(domain) {
+  state.domain = domain;
+  state.caseIdx = 0;
+  const first = state.data?.[domain]?.[0];
+  state.variantIdx = first?.defaultVariant ?? 0;
+  els.tabStatic.setAttribute("aria-selected", String(domain === "static"));
+  els.tabDynamic.setAttribute("aria-selected", String(domain === "dynamic"));
+  renderCaseTabs();
+  mountVariant();
+}
+
+function tick(now) {
+  if (state.playing && state.data) {
+    const cur = activeVariant();
+    if (cur && state.lastWall != null) {
+      const dtMs = Math.min(80, now - state.lastWall);
+      const maxMs = Math.max(cur.left.totalMs, cur.right.totalMs, 1);
+      const nextMs = state.timeMs + dtMs * state.speed;
+      const wrapped = nextMs >= maxMs;
+      state.timeMs = wrapped ? nextMs % maxMs : nextMs;
+      syncFrame(wrapped);
+    }
+    state.lastWall = now;
+  } else {
+    state.lastWall = null;
+  }
+  requestAnimationFrame(tick);
+}
+
+function bindEvents() {
+  els.tabStatic.addEventListener("click", () => setDomain("static"));
+  els.tabDynamic.addEventListener("click", () => setDomain("dynamic"));
+  els.langToggle.addEventListener("click", () => {
+    state.lang = state.lang === "zh" ? "en" : "zh";
+    applyLanguage();
+  });
+  els.variantSelect.addEventListener("change", () => {
+    state.variantIdx = Number(els.variantSelect.value);
+    mountVariant();
+  });
+  els.btnPlay.addEventListener("click", () => {
+    state.playing = !state.playing;
+    state.lastWall = null;
+    const t = UI_TEXT[state.lang];
+    els.btnPlay.textContent = state.playing ? t.pause : t.play;
+    syncFrame(false);
+  });
+  els.btnReset.addEventListener("click", () => {
+    state.timeMs = 0;
+    state.lastWall = null;
+    syncFrame(true);
+  });
+  els.scrub.addEventListener("input", () => {
+    const cur = activeVariant();
+    if (!cur) return;
+    const maxMs = Math.max(cur.left.totalMs, cur.right.totalMs, 1);
+    seekToMs((Number(els.scrub.value) / 1000) * maxMs);
+  });
+  els.speed.addEventListener("change", () => {
+    state.speed = Number(els.speed.value);
+    syncFrame(false);
+  });
+}
+
+async function init() {
+  bindEvents();
+  const resp = await fetch("./data/cases.json", { cache: "no-store" });
+  if (!resp.ok) return;
+  state.data = await resp.json();
+  applyLanguage();
+  setDomain("static");
+  requestAnimationFrame(tick);
+}
+
+init();

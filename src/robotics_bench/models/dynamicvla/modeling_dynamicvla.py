@@ -283,10 +283,18 @@ def aloha_gripper_from_angular_inv(value):
 
 
 class DynamicVLAPolicy(PreTrainedPolicy):
-    """Wrapper class around VLAFlowMatching model to train and run inference within LeRobot."""
+    """Wrapper class around VLAFlowMatching model to run inference within LeRobot."""
 
     config_class = DynamicVLAConfig
     name = "dynamicvla"
+
+    def get_optim_params(self) -> dict:
+        return self.parameters()
+
+    def forward(self, batch: dict[str, torch.Tensor]) -> tuple[torch.Tensor, dict]:
+        raise NotImplementedError(
+            "Training forward() is not supported in inference-only DynamicVLAPolicy"
+        )
 
     def __init__(
         self,

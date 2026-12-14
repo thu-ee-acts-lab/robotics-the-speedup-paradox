@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>模型推理与机器执行 · The Speedup Paradox</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link
+    rel="stylesheet"
+    href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500;600&family=Newsreader:opsz,wght@6..72,400;6..72,500&family=Noto+Sans+SC:wght@400;500;600&family=Noto+Serif+SC:wght@400;500&display=swap"
+  />
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <div class="page">
+    <header class="topbar">
+      <h1 data-i18n="pageTitle">模型推理与机器执行</h1>
+      <div class="topbar-right">
+        <nav class="domain-tabs" role="tablist" aria-label="场景分类">
+          <button id="tab-static" class="domain-tab" role="tab" aria-selected="true" type="button" data-i18n="tabStatic">静态</button>
+          <button id="tab-dynamic" class="domain-tab" role="tab" aria-selected="false" type="button" data-i18n="tabDynamic">动态</button>
+        </nav>
+        <button id="lang-toggle" class="lang-toggle" type="button" aria-label="Switch language">EN</button>
+      </div>
+    </header>
+
+    <section class="toolbar" aria-label="案例与播放控制">
+      <div class="selectors">
+        <div id="case-tabs" class="case-tabs"></div>
+        <select id="variant-select" class="variant-select" aria-label="硬件 / 延迟档位" hidden></select>
+      </div>
+      <div class="player">
+        <button id="btn-play" class="btn-play" type="button">暂停</button>
+        <button id="btn-reset" class="btn-text" type="button" data-i18n="reset">重置</button>
+        <input id="scrub" class="scrub" type="range" min="0" max="1000" value="0" aria-label="播放进度" />
+        <span id="time-readout" class="time-readout">0.00s / 0.00s</span>
+        <select id="speed" aria-label="播放速度">
+          <option value="0.25">0.25×</option>
+          <option value="0.5">0.5×</option>
+          <option value="1" selected>1×</option>
+          <option value="2">2×</option>
+        </select>
+      </div>
+    </section>
+
+    <main class="split">
+      <section id="col-left" class="col">
+        <header class="col-head">
+          <h2 data-title></h2>
+          <span class="col-meta" data-meta></span>
+        </header>
+        <div class="timeline-box" data-timeline></div>
+        <div class="video-box">
+          <video muted playsinline autoplay preload="auto"></video>
+        </div>
+      </section>
+
+      <section id="col-right" class="col">
+        <header class="col-head">
+          <h2 data-title></h2>
+          <span class="col-meta" data-meta></span>
+        </header>
+        <div class="timeline-box" data-timeline></div>
+        <div class="video-box">
+          <video muted playsinline autoplay preload="auto"></video>
+        </div>
+      </section>
+    </main>
+
+    <footer class="legend">
+      <span class="lg"><i class="sw sw-infer"></i><span data-i18n="lgInfer">模型推理</span></span>
+      <span class="lg"><i class="sw sw-exec"></i><span data-i18n="lgExec">机器执行</span></span>
+      <span class="lg"><i class="sw sw-overlap"></i><span data-i18n="lgOverlap">异步重叠执行</span></span>
+      <span class="lg"><i class="sw sw-idle"></i><span data-i18n="lgIdle">静态推理等待</span></span>
+      <span class="lg"><i class="sw sw-cost"></i><span data-i18n="lgCost">边界等待 / Hold-Last / 旧队列</span></span>
+      <span class="lg"><i class="sw sw-blend"></i><span data-i18n="lgBlend">Fine 边界混合</span></span>
+    </footer>
+  </div>
+
+  <script type="module" src="./js/app.js"></script>
+</body>
+</html>
