@@ -84,7 +84,7 @@ Yujin Wang, Junli Chen, Yixuan Li, Shunan Dong, Huazhong Yang, Yongpan Liu, Hong
 - **粗粒度 vs 细粒度延迟协议**（[`protocol.py`](src/robotics_bench/dynamic/kinetix/protocol.py) 与 [`environment.py`](src/robotics_bench/dynamic/kinetix/environment.py)）：
   - `--mapping coarse`：将延迟四舍五入至整控制步（`33.33 ms`），全程走原生 `step_env` 无混合。
   - `--mapping fine`（默认）：保留连续分数延迟，在最多一个过渡物理步上按处理后执行器指令混合新旧动作，新旧候选共享同源控制噪声。
-- **§4.5 Predictive TISED 流程**：[`benchmarks/dynamic/kinetix/studies/latency_study.py`](benchmarks/dynamic/kinetix/studies/latency_study.py) 与 [`analyze_latency_study.py`](benchmarks/dynamic/kinetix/studies/analyze_latency_study.py) 执行 512 配对 seed 的“规划 → 校准 → 冻结预测 → 留出验证”闭环，覆盖 4 档硬件延迟档案（`local_ada`、`rtx3090`、`agx15`、`agx30`，见[硬件延迟档案](docs/kinetix-hardware-latencies.md)与[§4.5 研究指南](docs/kinetix-latency-study.md)）。
+- **§4.5 Predictive TISED 流程**：[`benchmarks/dynamic/kinetix/studies/latency_study.py`](benchmarks/dynamic/kinetix/studies/latency_study.py) 与 [`analyze_latency_study.py`](benchmarks/dynamic/kinetix/studies/analyze_latency_study.py) 执行 512 配对 seed 的“规划 → 核对 → 校准 → 冻结预测 → 留出验证 → 留出验证”闭环，覆盖 4 档硬件延迟档案（`local_ada`、`rtx3090`、`agx15`、`agx30`，见[硬件延迟档案](docs/kinetix-hardware-latencies.md)与[§4.5 研究指南](docs/kinetix-latency-study.md)）。
 
 ### 4. 连续物理下的原生流式控制（DynamicVLA＋DOM）
 - **实现架构**：[`src/robotics_bench/dynamic/dynamicvla_dom/`](src/robotics_bench/dynamic/dynamicvla_dom/) 采用双进程 ZMQ 通信，隔离 PyTorch 模型客户端（[`client.py`](src/robotics_bench/dynamic/dynamicvla_dom/client.py) + [`engine.py`](src/robotics_bench/dynamic/dynamicvla_dom/engine.py)）与 Isaac Sim 仿真服务端（[`server.py`](src/robotics_bench/dynamic/dynamicvla_dom/server.py) + `native/`）。模型推理期间世界按 `0.04 s` 物理步以 hold-last 持续推进；消息携带 `(episode_id, observation_index)` 拒绝跨回合过期动作，并分别统计生成 chunk、实际应用 chunk 与控制步数。
@@ -125,6 +125,8 @@ python tools/compare_speedups.py --input examples/speedups/synthetic.json --mark
 | **KINETIX**（动态质量–延迟 & §4.5 预测器） | **零外部仿真依赖**（JAX/Flax 模型、KINETIX 与 Jax2D 均在 `src/robotics_bench/dynamic/kinetix/` 维护）；仅需安装 JAX GPU 栈 | RTC checkpoint，命令行传 `--policy-dir` | `benchmarks/dynamic/kinetix/run.sh` |
 | **DynamicVLA＋DOM**（动态原生流式） | 独立 DynamicVLA 模型环境 + Isaac Sim / Isaac Lab（`python.sh`） | checkpoint 与 DOM USD 场景/物体资产，通过命令行传入路径 | `benchmarks/dynamic/dynamicvla_dom/run.sh` |
 
+每次推理采样 `sampling_steps`（s）步，每块执行 `execute_horizon`（n）条指令，历史偏移为 `overlap_actions`（n′）。`chunk_count`（N）记录回合中实际生成的动作块数。[新旧字段对照](docs/protocols/speedup-metrics.md)
+
 #### A. 静态异步 + 量化（Cosmos＋LIBERO / RoboCasa）
 
 对比 `sync` 与 `paper_async`（`n′=2`）及渐进 DiT 量化（`--precision int8` / `int4`，`--quant-tier 0..10`；T0 全部 W8A8，T5 为 46 层 W4A4，T10 全部 280 层 W4A4）。所有路径均通过显式命令行参数传入（可先运行 `tools/prepare_resources.py --case cosmos_libero` 获取本机路径）：
@@ -136,7 +138,7 @@ bash benchmarks/static/cosmos_libero/run.sh \
   --checkpoint /path/to/Cosmos-Policy-LIBERO-Predict2-2B.pt \
   --vae-checkpoint /path/to/tokenizer.pth \
   --suite libero_object --task-ids 0 --episodes 2 \
-  --seed 195 --env-seed 0 --n-action-steps 16 --num-inference-steps 5 \
+  --seed 195 --env-seed 0 --execute-horizon 16 --sampling-steps 5 \
   --schedule sync --gpu 0 --output-dir runs/static/cosmos_libero/sync-bf16
 
 # 组合 paper_async (n'=2) + 渐进 T5 量化
@@ -145,7 +147,7 @@ bash benchmarks/static/cosmos_libero/run.sh \
   --checkpoint /path/to/Cosmos-Policy-LIBERO-Predict2-2B.pt \
   --vae-checkpoint /path/to/tokenizer.pth \
   --suite libero_object --task-ids 0 --episodes 2 \
-  --seed 195 --env-seed 0 --n-action-steps 16 --num-inference-steps 5 \
+  --seed 195 --env-seed 0 --execute-horizon 16 --sampling-steps 5 \
   --precision int8 --quant-scope dit --quant-tier 5 --integer-tactic 1 \
   --schedule paper_async --overlap-actions 2 --gpu 0 \
   --output-dir runs/static/cosmos_libero/async-n2-t5
@@ -164,7 +166,7 @@ bash benchmarks/static/pi05_libero/run.sh \
   --checkpoint /path/to/pi05_libero_finetuned_v044 \
   --tokenizer /path/to/paligemma-3b-pt-224 \
   --suite libero_object --episodes 10 --batch-size 1 --seed 42 \
-  --n-action-steps 5 --num-inference-steps 10 \
+  --execute-horizon 5 --sampling-steps 10 \
   --schedule sync --gpu 0 --output-dir runs/static/pi05_libero/sync
 
 # 论文异步 (n'=2)
@@ -173,34 +175,36 @@ bash benchmarks/static/pi05_libero/run.sh \
   --checkpoint /path/to/pi05_libero_finetuned_v044 \
   --tokenizer /path/to/paligemma-3b-pt-224 \
   --suite libero_object --episodes 10 --batch-size 1 --seed 42 \
-  --n-action-steps 5 --num-inference-steps 10 \
+  --execute-horizon 5 --sampling-steps 10 \
   --schedule paper_async --overlap-actions 2 --gpu 0 \
   --output-dir runs/static/pi05_libero/async-n2
 ```
 
 #### C. 动态质量–延迟 & §4.5 Predictive TISED（KINETIX）
 
-仓内原生 JAX/Jax2D 零外部仿真依赖——单卡直接运行 `flow-steps × latency` 网格，并执行 §4.5 预测器（规划 → 校准 → 冻结预测）：
+仓内原生 JAX/Jax2D 零外部仿真依赖——单卡直接运行 `sampling steps × latency` 网格，并执行 §4.5 预测器（规划 → 核对 → 校准 → 冻结预测 → 留出验证）：
 
 ```bash
 # 单卡质量–延迟网格（fine：在原生物理网格上近似分数延迟）
 bash benchmarks/dynamic/kinetix/run.sh \
   --policy-dir /path/to/rtc-policies \
-  --levels catapult --flow-steps 1,3,5 --latencies-ms 0,25,50 \
+  --levels catapult --sampling-steps 1,3,5 --latencies-ms 0,25,50 \
   --mapping fine --episodes 16 --seed 0 --gpu 0 \
   --output-dir runs/dynamic/kinetix/grid
 
-# §4.5 Predictive TISED：生成计划 -> 运行校准 -> 冻结预测
+# 先为每个任务生成 s=1..5 的零延迟数据，再进行核对、校准、冻结和验证。
+tasks=catapult,trampoline,mjc_half_cheetah,mjc_walker
+python benchmarks/dynamic/kinetix/studies/flow_quality.py \
+  --policy-dir /path/to/rtc-policies --levels "$tasks" \
+  --python /path/to/kinetix-env/bin/python --gpus 0 \
+  --episodes 512 --seed 0 --output-dir runs/dynamic/kinetix/quality-0ms
 python benchmarks/dynamic/kinetix/studies/latency_study.py plan \
   --quality-run runs/dynamic/kinetix/quality-0ms \
-  --policy-dir /path/to/rtc-policies \
-  --tasks catapult,trampoline,mjc_half_cheetah,mjc_walker \
+  --policy-dir /path/to/rtc-policies --tasks "$tasks" \
   --episodes 512 --start-seed 0 --output-dir runs/dynamic/kinetix/study
-python benchmarks/dynamic/kinetix/studies/latency_study.py run \
-  --study-dir runs/dynamic/kinetix/study --phase calibration \
-  --python /path/to/kinetix-env/bin/python --gpus 0
-python benchmarks/dynamic/kinetix/studies/analyze_latency_study.py freeze \
-  --study-dir runs/dynamic/kinetix/study
+python benchmarks/dynamic/kinetix/studies/latency_study.py finish \
+  --study-dir runs/dynamic/kinetix/study --gpus 0 \
+  --python /path/to/kinetix-env/bin/python --analysis-python /path/to/analysis-env/bin/python
 ```
 
 #### D. 零权重跨设备推理加速测试（Ada / Orin / Thor）

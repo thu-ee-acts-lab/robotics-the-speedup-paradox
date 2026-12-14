@@ -8,7 +8,7 @@
 
 ## 预测器如何工作
 
-采样步数记为 **s**，对应 `--flow-steps`；它与一回合生成的动作块数量是两个指标。每个任务分别构建以下三份输入：
+采样步数记为 **s**，对应 `--sampling-steps`；它与一回合生成的动作块数量是两个指标。每个任务分别构建以下三份输入：
 
 | 输入 | 怎么获得 | 回答的问题 |
 | --- | --- | --- |
@@ -38,6 +38,10 @@ flowchart LR
 ```
 
 下面通过现有命令运行预测器。想了解拟合方法，可以查看[实现代码](../benchmarks/dynamic/kinetix/studies/analyze_latency_study.py)。
+
+仓内采用 [PCHIP 质量插值与 Hill 或常数延迟拟合](../benchmarks/dynamic/kinetix/studies/fitting.py)，coarse 模式按控制周期查表。默认四任务各用 512 个配对 seed。论文图 6 使用三任务、每条件 1024 个 seed 和另一组拟合函数。
+
+[记录读取模块](../benchmarks/dynamic/kinetix/studies/records.py) 支持当前的嵌套 `options` 和旧版平铺清单。旧回合的 `flow_steps` 和 `inference_calls` 读入时映射为 `sampling_steps` 和 `chunk_count`。硬件 CSV 也接受旧列名 `flow_steps`。新版研究计划使用可读编号，旧实验可复用零延迟回合，需重新生成计划。复用按 checkpoint 路径、任务设置、实际延迟和 seed 覆盖核对，路径相同的文件内容变化无法检测。请保留原始数据目录。
 
 ## 时间与实验条件
 
@@ -75,13 +79,14 @@ export KINETIX_STUDY=runs/dynamic/kinetix/predictor_pilot_001
 <a id="运行工作流"></a>
 ## 2. 测量零延迟质量 G(s)
 
-先预检所需资源；它读取文件身份并打印计划，不启动JAX或模拟器：
+先打印任务、关卡和时延计划。预检阶段无需启动 JAX 或模拟器。
 
 ```bash
-bash benchmarks/dynamic/kinetix/run.sh \
-  --levels catapult --flow-steps 1,2,3,4,5 --latencies-ms 0 \
+"$ROBOTICS_KINETIX_PYTHON" benchmarks/dynamic/kinetix/run.py \
+  --policy-dir "$ROBOTICS_KINETIX_POLICY_DIR" \
+  --levels catapult --sampling-steps 1,2,3,4,5 --latencies-ms 0 \
   --mapping fine --episodes "$KINETIX_EPISODES" \
-  --start-seed "$KINETIX_START_SEED" \
+  --seed "$KINETIX_START_SEED" \
   --output-dir "$KINETIX_QUALITY/catapult" --dry-run
 ```
 
@@ -89,10 +94,11 @@ bash benchmarks/dynamic/kinetix/run.sh \
 
 ```bash
 for task in ${KINETIX_TASKS//,/ }; do
-  bash benchmarks/dynamic/kinetix/run.sh \
-    --levels "$task" --flow-steps 1,2,3,4,5 --latencies-ms 0 \
+  "$ROBOTICS_KINETIX_PYTHON" benchmarks/dynamic/kinetix/run.py \
+    --policy-dir "$ROBOTICS_KINETIX_POLICY_DIR" \
+    --levels "$task" --sampling-steps 1,2,3,4,5 --latencies-ms 0 \
     --mapping fine --episodes "$KINETIX_EPISODES" \
-    --start-seed "$KINETIX_START_SEED" --gpu "$KINETIX_GPU" \
+    --seed "$KINETIX_START_SEED" --gpu "$KINETIX_GPU" \
     --validate-native --output-dir "$KINETIX_QUALITY/$task"
 done
 ```
@@ -138,7 +144,7 @@ done
   --study-dir "$KINETIX_STUDY"
 ```
 
-冻结会保存 `calibration/frozen-model.json`、`predictions.csv`、`cells.csv` 和 `report.md`。其中包含G/H模型、每个硬件条件的预测、绘图曲线以及校准来源哈希。此时尚未使用硬件映射验证结果。
+冻结会保存 `calibration/frozen-model.json`、`predictions.csv`、`cells.csv` 和 `report.md`。其中包含G/H模型、每个硬件条件的预测、绘图曲线以及校准数据的文件路径。此时尚未使用硬件映射验证结果。
 
 下面的只读命令把 `predictions.csv` 的条件编号与计划关联，显示每个任务、模式和硬件的推荐s：
 
@@ -154,7 +160,7 @@ with (root / "calibration/predictions.csv").open() as stream:
     for row in csv.DictReader(stream):
         c = conditions[row["condition_id"]]
         key = (c["task"], c["mode"], c["hardware"])
-        groups.setdefault(key, []).append((float(row["predicted_success"]), c["flow_steps"]))
+        groups.setdefault(key, []).append((float(row["predicted_success"]), c["sampling_steps"]))
 print("task,mode,hardware,recommended_steps,predicted_success")
 for key, rows in sorted(groups.items()):
     best = max(r[0] for r in rows)
@@ -208,7 +214,7 @@ PY
 
 要增加任务或回合数，修改第1步的 `KINETIX_TASKS` 和 `KINETIX_EPISODES`，换一个输出目录，再从第2步开始运行。质量扫描与 `plan` 使用同一组变量。
 
-自定义硬件档案通过plan的 `--hardware-profiles /path/to/profiles.csv` 指定。规划器读取 `profile_id,flow_steps,latency_ms` 三列，并要求上述四个profile ID各包含s=1～5；额外来源列可保留。延迟单位为毫秒。更新档案后重新plan，使硬件数据进入固定来源记录。
+自定义硬件档案通过plan的 `--hardware-profiles /path/to/profiles.csv` 指定。规划器读取 `profile_id,sampling_steps,latency_ms` 三列，并要求上述四个profile ID各包含s=1～5；额外来源列可保留。延迟单位为毫秒。更新档案后重新plan，使硬件数据进入固定来源记录。
 
 <a id="输出与版本管理"></a>
 ## 输出、恢复与自动执行

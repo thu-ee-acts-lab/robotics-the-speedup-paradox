@@ -6,9 +6,9 @@
 
 ## 实测数据
 
-单位为 **毫秒／次完整 `policy.action` 调用**。每次生成 8 条动作，N 是 flow 采样迭代次数。表中保留三位小数；CSV 保留原始精度以及三个独立进程的平均值。
+单位为 **毫秒／次完整 `policy.action` 调用**。每次生成 8 条动作，s 是 flow 采样迭代次数。表中保留三位小数；CSV 保留原始精度以及三个独立进程的平均值。
 
-| 硬件／功耗档 | Profile ID | N=1 | N=2 | N=3 | N=4 | N=5 |
+| 硬件／功耗档 | Profile ID | s=1 | s=2 | s=3 | s=4 | s=5 |
 | --- | --- | ---: | ---: | ---: | ---: | ---: |
 | RTX 6000 Ada | `local_ada` | 1.373 | 2.605 | 4.041 | 5.127 | 6.898 |
 | RTX 3090 | `rtx3090` | 1.853 | 3.538 | 5.232 | 7.074 | 8.806 |
@@ -26,7 +26,7 @@
 | 权重 | **同架构随机初始化权重**，用于架构和运行时性能测量 |
 | 后端／精度 | PyTorch eager，FP16，`method=naive`，禁用梯度 |
 | 优化开关 | 无量化、无 CUDA Graph、无 conditioning 预计算、无 native-eager runner |
-| 每个 N 的重复 | 3 个独立进程；每进程预热 50 次、稳态计时 200 次 |
+| 每个 s 的重复 | 3 个独立进程；每进程预热 50 次、稳态计时 200 次 |
 | 汇总 | 先分别求每进程 200 次调用的均值，再取 3 个均值的中位数 |
 
 测量前先把观测放到 GPU。每次调用的顺序是：CUDA 同步 → 启动 `perf_counter` → 执行完整 `policy.action` → CUDA 同步后停止计时。结果包含 Python 调度和 GPU 等待，输出仍是 GPU 张量。模型初始化、预热、仿真、录像、文件输出和动作回传另行计时。
@@ -48,7 +48,7 @@ CSV 保留三个进程均值，可按上式复算；600 次调用的合并均值
 | `agx15` | `2.3.0` | `MODE_15W`、`jetson_clocks` | `agx15-flow-step-latency-snapshot.json` |
 | `agx30` | `2.3.0` | `MODE_30W`、`jetson_clocks` | `agx30-flow-step-latency-snapshot.json` |
 
-来源为 `kinetix-native-delay-clock` 工作区的 **4 份快照、60 份原始计时 JSON**，覆盖 N=1～5 及对应 `flowN-repeat0/1/2.json`。归档核对精度、batch、预热次数、开关和随机权重，并重算进程均值的中位数。
+来源为 `kinetix-native-delay-clock` 工作区的 **4 份快照、60 份原始计时 JSON**，覆盖 s=1～5 及对应 `flowN-repeat0/1/2.json`。归档核对精度、batch、预热次数、开关和随机权重，并重算进程均值的中位数。
 
 CSV 中的 `snapshot_file` 和 `snapshot_sha256` 可以定位原快照，`process_mean_*_ms` 用于复算表中数值。原始日志和 checkpoint 保存在本地。
 

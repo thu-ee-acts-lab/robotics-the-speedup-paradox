@@ -85,7 +85,7 @@ The codebase maps each major experimental module in the paper to a dedicated, de
 - **Coarse vs fine delay protocols** ([`protocol.py`](src/robotics_bench/dynamic/kinetix/protocol.py) & [`environment.py`](src/robotics_bench/dynamic/kinetix/environment.py)):
   - `--mapping coarse`: rounds virtual delay to integer control periods (`33.33 ms`) and executes unmodified native `step_env`.
   - `--mapping fine` (default): keeps continuous latency on the same native grid by blending processed actuator commands on at most one transition physics slot with shared control noise.
-- **§4.5 Predictive TISED workflow**: [`benchmarks/dynamic/kinetix/studies/latency_study.py`](benchmarks/dynamic/kinetix/studies/latency_study.py) and [`analyze_latency_study.py`](benchmarks/dynamic/kinetix/studies/analyze_latency_study.py) run the paired-seed (`512` seeds/cell) calibration → freeze → holdout verification pipeline across four hardware profiles (`local_ada`, `rtx3090`, `agx15`, `agx30`; see [hardware latency archive](docs/kinetix-hardware-latencies.md) and [§4.5 study guide](docs/kinetix-latency-study.en.md)).
+- **§4.5 Predictive TISED workflow**: [`benchmarks/dynamic/kinetix/studies/latency_study.py`](benchmarks/dynamic/kinetix/studies/latency_study.py) and [`analyze_latency_study.py`](benchmarks/dynamic/kinetix/studies/analyze_latency_study.py) run the paired-seed (`512` seeds/cell) verification → calibration → freeze → holdout verification pipeline across four hardware profiles (`local_ada`, `rtx3090`, `agx15`, `agx30`; see [hardware latency archive](docs/kinetix-hardware-latencies.md) and [§4.5 study guide](docs/kinetix-latency-study.en.md)).
 
 ### 4. Dynamic native streaming in continuous physics (DynamicVLA + DOM)
 - **Design**: Two-process ZMQ architecture in [`src/robotics_bench/dynamic/dynamicvla_dom/`](src/robotics_bench/dynamic/dynamicvla_dom/) decouples the PyTorch model client ([`client.py`](src/robotics_bench/dynamic/dynamicvla_dom/client.py) + [`engine.py`](src/robotics_bench/dynamic/dynamicvla_dom/engine.py)) from the Isaac Sim server ([`server.py`](src/robotics_bench/dynamic/dynamicvla_dom/server.py) + `native/`). While inference runs, physics advances continuously at `0.04 s` using hold-last control; `(episode_id, observation_index)` tags prevent cross-reset action leakage, and `runner.py` separately accounts for generated chunks, applied chunks, and control steps.
@@ -126,6 +126,8 @@ Each case binds its own Python/simulator environment and local resource paths vi
 | **KINETIX** (dynamic quality–latency & §4.5 predictor) | **Zero external simulator deps** (owned JAX/Flax, KINETIX & Jax2D in `src/robotics_bench/dynamic/kinetix/`); install JAX GPU stack | RTC checkpoint; pass `--policy-dir` via CLI | `benchmarks/dynamic/kinetix/run.sh` |
 | **DynamicVLA + DOM** (dynamic native streaming) | Separate DynamicVLA model env + Isaac Sim / Isaac Lab (`python.sh`) | Checkpoint + DOM USD scenes/objects; pass resource paths via CLI | `benchmarks/dynamic/dynamicvla_dom/run.sh` |
 
+Use `sampling_steps` (s) per inference, `execute_horizon` (n) actions per chunk and `overlap_actions` (n′) for the observation offset. The episode ledger records generated chunks as `chunk_count` (N). See the [field mapping](docs/protocols/speedup-metrics.md).
+
 #### A. Static async + quantization (Cosmos + LIBERO / RoboCasa)
 
 Compare `sync` vs `paper_async` (`n′=2`) with progressive DiT quantization (`--precision int8` / `int4`, `--quant-tier 0..10`; T0 = all W8A8, T5 = 46 W4A4, T10 = all 280 W4A4). All paths are passed via explicit CLI flags (run `tools/prepare_resources.py --case cosmos_libero` first to obtain local paths):
@@ -137,7 +139,7 @@ bash benchmarks/static/cosmos_libero/run.sh \
   --checkpoint /path/to/Cosmos-Policy-LIBERO-Predict2-2B.pt \
   --vae-checkpoint /path/to/tokenizer.pth \
   --suite libero_object --task-ids 0 --episodes 2 \
-  --seed 195 --env-seed 0 --n-action-steps 16 --num-inference-steps 5 \
+  --seed 195 --env-seed 0 --execute-horizon 16 --sampling-steps 5 \
   --schedule sync --gpu 0 --output-dir runs/static/cosmos_libero/sync-bf16
 
 # Combined paper_async (n'=2) + progressive tier T5 quantization
@@ -146,7 +148,7 @@ bash benchmarks/static/cosmos_libero/run.sh \
   --checkpoint /path/to/Cosmos-Policy-LIBERO-Predict2-2B.pt \
   --vae-checkpoint /path/to/tokenizer.pth \
   --suite libero_object --task-ids 0 --episodes 2 \
-  --seed 195 --env-seed 0 --n-action-steps 16 --num-inference-steps 5 \
+  --seed 195 --env-seed 0 --execute-horizon 16 --sampling-steps 5 \
   --precision int8 --quant-scope dit --quant-tier 5 --integer-tactic 1 \
   --schedule paper_async --overlap-actions 2 --gpu 0 \
   --output-dir runs/static/cosmos_libero/async-n2-t5
@@ -165,7 +167,7 @@ bash benchmarks/static/pi05_libero/run.sh \
   --checkpoint /path/to/pi05_libero_finetuned_v044 \
   --tokenizer /path/to/paligemma-3b-pt-224 \
   --suite libero_object --episodes 10 --batch-size 1 --seed 42 \
-  --n-action-steps 5 --num-inference-steps 10 \
+  --execute-horizon 5 --sampling-steps 10 \
   --schedule sync --gpu 0 --output-dir runs/static/pi05_libero/sync
 
 # Paper async (n'=2)
@@ -174,34 +176,36 @@ bash benchmarks/static/pi05_libero/run.sh \
   --checkpoint /path/to/pi05_libero_finetuned_v044 \
   --tokenizer /path/to/paligemma-3b-pt-224 \
   --suite libero_object --episodes 10 --batch-size 1 --seed 42 \
-  --n-action-steps 5 --num-inference-steps 10 \
+  --execute-horizon 5 --sampling-steps 10 \
   --schedule paper_async --overlap-actions 2 --gpu 0 \
   --output-dir runs/static/pi05_libero/async-n2
 ```
 
 #### C. Dynamic quality–latency & §4.5 Predictive TISED (KINETIX)
 
-Self-contained JAX/Jax2D execution — run a single-GPU `flow-steps × latency` grid, then calibrate/freeze the §4.5 predictor:
+Self-contained JAX/Jax2D execution — run a single-GPU `sampling steps × latency` grid, then run the §4.5 predictor workflow:
 
 ```bash
 # Single-GPU quality–latency grid (fine fractional-delay mapping on native physics grid)
 bash benchmarks/dynamic/kinetix/run.sh \
   --policy-dir /path/to/rtc-policies \
-  --levels catapult --flow-steps 1,3,5 --latencies-ms 0,25,50 \
+  --levels catapult --sampling-steps 1,3,5 --latencies-ms 0,25,50 \
   --mapping fine --episodes 16 --seed 0 --gpu 0 \
   --output-dir runs/dynamic/kinetix/grid
 
-# §4.5 Predictive TISED: plan -> run calibration -> freeze predictions
+# Generate zero-delay s=1..5 trials for every task, then verify, calibrate, freeze and validate.
+tasks=catapult,trampoline,mjc_half_cheetah,mjc_walker
+python benchmarks/dynamic/kinetix/studies/flow_quality.py \
+  --policy-dir /path/to/rtc-policies --levels "$tasks" \
+  --python /path/to/kinetix-env/bin/python --gpus 0 \
+  --episodes 512 --seed 0 --output-dir runs/dynamic/kinetix/quality-0ms
 python benchmarks/dynamic/kinetix/studies/latency_study.py plan \
   --quality-run runs/dynamic/kinetix/quality-0ms \
-  --policy-dir /path/to/rtc-policies \
-  --tasks catapult,trampoline,mjc_half_cheetah,mjc_walker \
+  --policy-dir /path/to/rtc-policies --tasks "$tasks" \
   --episodes 512 --start-seed 0 --output-dir runs/dynamic/kinetix/study
-python benchmarks/dynamic/kinetix/studies/latency_study.py run \
-  --study-dir runs/dynamic/kinetix/study --phase calibration \
-  --python /path/to/kinetix-env/bin/python --gpus 0
-python benchmarks/dynamic/kinetix/studies/analyze_latency_study.py freeze \
-  --study-dir runs/dynamic/kinetix/study
+python benchmarks/dynamic/kinetix/studies/latency_study.py finish \
+  --study-dir runs/dynamic/kinetix/study --gpus 0 \
+  --python /path/to/kinetix-env/bin/python --analysis-python /path/to/analysis-env/bin/python
 ```
 
 #### D. Zero-checkpoint cross-device inference timing (Ada / Orin / Thor)
