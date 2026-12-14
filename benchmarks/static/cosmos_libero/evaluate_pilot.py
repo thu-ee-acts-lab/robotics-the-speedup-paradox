@@ -3,10 +3,10 @@
 from __future__ import annotations
 
 import argparse
+from contextlib import ExitStack, closing
 from copy import deepcopy
 from datetime import datetime, timezone
 import json
-import os
 from pathlib import Path
 from statistics import median
 import sys
@@ -21,6 +21,8 @@ for _path in (str(ROOT / "src"), str(CASE_DIR)):
     if _path not in sys.path:
         sys.path.insert(0, _path)
 
+from robotics_bench.case_run import run_context, write_json  # noqa: E402
+from robotics_bench.static.lifecycle import static_environment  # noqa: E402
 from robotics_bench.optimizations.config import (  # noqa: E402
     TACTIC_IDS,
     OptimizationConfig,
@@ -56,8 +58,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--initial-states", type=int, nargs="+", default=[0, 1])
     p.add_argument("--seed", type=int, default=195)
     p.add_argument("--env-seed", type=int, default=0)
-    p.add_argument("--steps", type=int, default=5)
-    p.add_argument("--action-steps", type=int, default=16)
+    p.add_argument("--sampling-steps", "--steps", type=int, default=5)
+    p.add_argument("--execute-horizon", "--action-steps", type=int, default=16)
     p.add_argument("--action-time-ms", type=float, default=50.0)
     p.add_argument("--repeats", type=int, default=9)
     p.add_argument("--tiers", type=int, choices=range(11), nargs="+")
@@ -139,20 +141,29 @@ def main(argv: list[str] | None = None) -> int:
         "libero_config_dir": args.libero_config_dir.expanduser().resolve(),
     }
 
-    os.environ.update(
-        CUDA_VISIBLE_DEVICES=str(args.gpu),
-        MUJOCO_GL="egl",
-        PYOPENGL_PLATFORM="egl",
-        MUJOCO_EGL_DEVICE_ID=str(args.gpu),
-        LIBERO_CONFIG_PATH=str(assets["libero_config_dir"]),
-        HF_HUB_OFFLINE="1",
-        TRANSFORMERS_OFFLINE="1",
-        TOKENIZERS_PARALLELISM="false",
-        WANDB_MODE="disabled",
+    env = static_environment(
+        str(args.gpu), egl=True, libero_config_dir=assets["libero_config_dir"]
     )
+    env["PYOPENGL_PLATFORM"] = "egl"
+    plan = {
+        "case_id": "cosmos_libero_pilot",
+        "output_dir": str(args.output_dir.expanduser().resolve()),
+        "resources": {key: str(path) for key, path in assets.items()},
+        "sampling_steps": args.sampling_steps,
+        "execute_horizon": args.execute_horizon,
+        "action_time_ms": args.action_time_ms,
+        "sampling_seed": args.seed,
+        "env_seed": args.env_seed,
+        "initial_states": args.initial_states,
+        "suite": args.suite,
+        "gpu_selector": args.gpu,
+    }
+    with run_context(plan, env, manifest_name="manifest.json") as manifest:
+        return evaluate(args, assets, manifest)
 
-    output = args.output_dir.expanduser().resolve()
-    output.mkdir(parents=True, exist_ok=False)
+
+def evaluate(args, assets, manifest):
+    output = Path(manifest["output_dir"])
     suite = LiberoSuite(args.suite)
     task = next((t for t in suite.tasks() if t["id"] == args.task_id), None)
     if task is None or max(args.initial_states) >= task["initial_states"]:
@@ -160,42 +171,31 @@ def main(argv: list[str] | None = None) -> int:
     budget = SUITE_STEP_LIMITS[args.suite]
     configurations = _build_configurations(args.tiers, args.integer_tactic)
 
-    manifest = {
-        "case_id": "cosmos_libero_pilot",
-        "status": "running",
-        "suite": args.suite,
-        "task": task,
-        "initial_states": args.initial_states,
-        "sampling_seed": args.seed,
-        "env_seed": args.env_seed,
-        "steps": args.steps,
-        "action_steps": args.action_steps,
-        "paper_action_time_ms": args.action_time_ms,
-        "max_primitive_steps": budget,
-        "gpu": torch.cuda.get_device_name(0),
-        "gpu_selector": args.gpu,
-        "torch": torch.__version__,
-        "resources": {k: str(v) for k, v in assets.items()},
-        "configurations": [{"id": name, **c.to_dict()} for name, c in configurations],
-    }
-    (output / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
+    manifest.update(
+        task=task,
+        gpu=torch.cuda.get_device_name(0),
+        torch=torch.__version__,
+        configurations=[{"id": name, **c.to_dict()} for name, c in configurations],
+    )
+    write_json(output / "manifest.json", manifest)
 
-    engine = simulator = None
     runs: list[dict] = []
     reference = None
-    try:
+    with ExitStack() as resources:
         engine = CosmosEngine(
             assets["cosmos_source"],
             assets["checkpoint"],
             assets["dataset_stats"],
             assets["text_embeddings"],
             assets["vae_checkpoint"],
-            num_inference_steps=args.steps,
+            num_inference_steps=args.sampling_steps,
         )
+        resources.enter_context(closing(engine))
         engine.load([task["description"]], output / "checkpoint-load.json")
         engine.configure_optimizations(OptimizationConfig(scopes=("dit",)))
         manifest["engine"] = deepcopy(engine.metadata)
         simulator = suite.make_simulator(args.task_id, env_seed=args.env_seed)
+        resources.enter_context(closing(simulator))
         clocked_sim = _ClockedSimulator(simulator)
         clocked_engine = _ClockedEngine(engine)
 
@@ -244,7 +244,7 @@ def main(argv: list[str] | None = None) -> int:
                             env_seed=args.env_seed,
                             sampling_seed=args.seed,
                             max_steps=budget,
-                            n_action_steps=args.action_steps,
+                            execute_horizon=args.execute_horizon,
                         )
                         row["host_task_seconds"] = (
                             time.perf_counter() - clocked_sim.started
@@ -258,7 +258,7 @@ def main(argv: list[str] | None = None) -> int:
                         row["paper_model_failure_budget_ms"] = failure_budget_time(
                             row,
                             inference_ms=median(samples),
-                            action_steps=args.action_steps,
+                            execute_horizon=args.execute_horizon,
                             action_time_ms=args.action_time_ms,
                         )
                         rows.append(row)
@@ -289,38 +289,26 @@ def main(argv: list[str] | None = None) -> int:
                         "recorded_at": measured_at,
                     }
                 )
-                (output / "runs.json").write_text(json.dumps(runs, indent=2) + "\n")
-                (output / "summary.json").write_text(
-                    json.dumps(summarize(runs), indent=2) + "\n"
-                )
+                write_json(output / "runs.json", runs)
+                write_json(output / "summary.json", summarize(runs))
 
-        manifest["status"] = "completed"
-        summary = summarize(runs)
-        lines = [
-            "# Cosmos LIBERO Quantization Pilot",
-            "",
-            "| Configuration | Successes / episodes | Inference ms | Inference speedup | Mean steps (failure budget) | Mean steps (success) | Task speedup (success, paper model) |",
-            "| --- | ---: | ---: | ---: | ---: | ---: | ---: |",
-        ]
-        for row in summary:
-            lines.append(
-                f"| {row['id']} | {row['successes']}/{row['episodes']} "
-                f"| {_fmt(row['inference_ms'])} | {_fmt(row['speedup_inference'])} "
-                f"| {_fmt(row['mean_control_steps_failure_budget'])} "
-                f"| {_fmt(row['mean_control_steps_success'])} "
-                f"| {_fmt(row['speedup_task_success_paper_model'])} |"
-            )
-        (output / "summary.md").write_text("\n".join(lines) + "\n")
-        return 0
-    except BaseException as error:
-        manifest.update(status="failed", error=repr(error))
-        raise
-    finally:
-        if simulator is not None:
-            simulator.close()
-        if engine is not None:
-            engine.close()
-        (output / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
+    summary = summarize(runs)
+    lines = [
+        "# Cosmos LIBERO Quantization Pilot",
+        "",
+        "| Configuration | Successes / episodes | Inference ms | Inference speedup | Mean steps (failure budget) | Mean steps (success) | Task speedup (success, paper model) |",
+        "| --- | ---: | ---: | ---: | ---: | ---: | ---: |",
+    ]
+    for row in summary:
+        lines.append(
+            f"| {row['id']} | {row['successes']}/{row['episodes']} "
+            f"| {_fmt(row['inference_ms'])} | {_fmt(row['speedup_inference'])} "
+            f"| {_fmt(row['mean_control_steps_failure_budget'])} "
+            f"| {_fmt(row['mean_control_steps_success'])} "
+            f"| {_fmt(row['speedup_task_success_paper_model'])} |"
+        )
+    (output / "summary.md").write_text("\n".join(lines) + "\n")
+    return 0
 
 
 if __name__ == "__main__":

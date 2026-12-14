@@ -8,7 +8,7 @@ Start with one task, follow the steps below, then add tasks or episodes. Set up 
 
 ## How the predictor works
 
-Use **s** for sampling steps, selected by `--flow-steps`. This is separate from the number of action chunks generated during an episode. Build three inputs for each task:
+Use **s** for sampling steps, selected by `--sampling-steps`. This is separate from the number of action chunks generated during an episode. Build three inputs for each task:
 
 | Input | How to measure it | Question answered |
 | --- | --- | --- |
@@ -38,6 +38,10 @@ flowchart LR
 ```
 
 The commands below run the predictor provided in this repository. See [the implementation](../benchmarks/dynamic/kinetix/studies/analyze_latency_study.py) if you want to inspect the fitting methods.
+
+This workflow uses [PCHIP interpolation and Hill or constant delay fits](../benchmarks/dynamic/kinetix/studies/fitting.py), with a lookup table for coarse delays. The default study uses four tasks and 512 paired seeds per cell. Figure 6 uses three tasks, 1,024 seeds per cell and different response families.
+
+The [record reader](../benchmarks/dynamic/kinetix/studies/records.py) accepts nested `options` and older flat run manifests. It maps `flow_steps` to `sampling_steps` and `inference_calls` to `chunk_count` when reading older trials. Hardware CSV files also accept `flow_steps`. Re-plan older studies with the original quality trials to use the new execution IDs. Reuse checks checkpoint paths, task settings, effective delays and seed coverage.
 
 ## Timing and experiment conditions
 
@@ -73,13 +77,14 @@ export KINETIX_STUDY=runs/dynamic/kinetix/predictor_pilot_001
 
 ## 2. Measure zero-delay quality G(s)
 
-First preflight the resources. This reads file identities and prints the plan without starting JAX or the simulator:
+Print the level and delay plan before starting JAX or the simulator.
 
 ```bash
-bash benchmarks/dynamic/kinetix/run.sh \
-  --levels catapult --flow-steps 1,2,3,4,5 --latencies-ms 0 \
+"$ROBOTICS_KINETIX_PYTHON" benchmarks/dynamic/kinetix/run.py \
+  --policy-dir "$ROBOTICS_KINETIX_POLICY_DIR" \
+  --levels catapult --sampling-steps 1,2,3,4,5 --latencies-ms 0 \
   --mapping fine --episodes "$KINETIX_EPISODES" \
-  --start-seed "$KINETIX_START_SEED" \
+  --seed "$KINETIX_START_SEED" \
   --output-dir "$KINETIX_QUALITY/catapult" --dry-run
 ```
 
@@ -87,10 +92,11 @@ Then run the quality sweep. Each task gets a separate subdirectory containing th
 
 ```bash
 for task in ${KINETIX_TASKS//,/ }; do
-  bash benchmarks/dynamic/kinetix/run.sh \
-    --levels "$task" --flow-steps 1,2,3,4,5 --latencies-ms 0 \
+  "$ROBOTICS_KINETIX_PYTHON" benchmarks/dynamic/kinetix/run.py \
+    --policy-dir "$ROBOTICS_KINETIX_POLICY_DIR" \
+    --levels "$task" --sampling-steps 1,2,3,4,5 --latencies-ms 0 \
     --mapping fine --episodes "$KINETIX_EPISODES" \
-    --start-seed "$KINETIX_START_SEED" --gpu "$KINETIX_GPU" \
+    --seed "$KINETIX_START_SEED" --gpu "$KINETIX_GPU" \
     --validate-native --output-dir "$KINETIX_QUALITY/$task"
 done
 ```
@@ -136,7 +142,7 @@ This phase scans the fine/coarse delay grids above with the same seeds as the qu
   --study-dir "$KINETIX_STUDY"
 ```
 
-Freezing writes `calibration/frozen-model.json`, `predictions.csv`, `cells.csv` and `report.md`. These contain the G/H models, predictions for every hardware condition, plotted curves and calibration-source hashes. Hardware-mapped validation outcomes have not entered the fit.
+Freezing writes `calibration/frozen-model.json`, `predictions.csv`, `cells.csv` and `report.md`. These contain the G/H models, predictions for every hardware condition, plotted curves and paths to the calibration ledgers. Hardware-mapped validation outcomes have not entered the fit.
 
 This read-only command joins the condition IDs in `predictions.csv` with the study plan and prints the recommended s for each task, mode and hardware profile:
 
@@ -152,7 +158,7 @@ with (root / "calibration/predictions.csv").open() as stream:
     for row in csv.DictReader(stream):
         c = conditions[row["condition_id"]]
         key = (c["task"], c["mode"], c["hardware"])
-        groups.setdefault(key, []).append((float(row["predicted_success"]), c["flow_steps"]))
+        groups.setdefault(key, []).append((float(row["predicted_success"]), c["sampling_steps"]))
 print("task,mode,hardware,recommended_steps,predicted_success")
 for key, rows in sorted(groups.items()):
     best = max(r[0] for r in rows)
@@ -205,7 +211,7 @@ Start with `analysis/report.md`, then open each task/mode's `*-four-panel.png` o
 
 To add tasks or episodes, change `KINETIX_TASKS` and `KINETIX_EPISODES` in Step 1, choose new output directories, and start again from Step 2. Use the same variables for quality collection and `plan`.
 
-Pass your CSV through the planner's `--hardware-profiles /path/to/profiles.csv`. It reads `profile_id,flow_steps,latency_ms` and requires all four profile IDs above, each with s=1–5; additional provenance columns can be retained. Latencies are in milliseconds. Re-plan after changing the archive so the hardware input becomes part of the fixed provenance.
+Pass your CSV through the planner's `--hardware-profiles /path/to/profiles.csv`. It reads `profile_id,sampling_steps,latency_ms` and requires all four profile IDs above, each with s=1–5; additional provenance columns can be retained. Latencies are in milliseconds. Re-plan after changing the archive so the hardware input becomes part of the fixed provenance.
 
 ## Outputs, resume and automatic execution
 

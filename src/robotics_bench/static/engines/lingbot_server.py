@@ -2,7 +2,6 @@
 
 import argparse
 from copy import deepcopy
-import hashlib
 import importlib
 import json
 import os
@@ -201,9 +200,6 @@ def main():
             video_denoising_steps=config.num_inference_steps,
             action_denoising_steps=config.action_num_inference_steps,
             attention_window=config.attn_window,
-            source_sha256=hashlib.sha256(
-                Path(native.__file__).read_bytes()
-            ).hexdigest(),
         )
         write_json(audit_path, audit)
         write_json(

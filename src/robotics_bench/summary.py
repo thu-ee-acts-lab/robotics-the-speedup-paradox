@@ -261,6 +261,13 @@ def markdown_report(report, per_task=False):
             lines.append(
                 f"| {title} | {count} | {number(item['total_control_steps'])} | {number(item['mean_control_steps'])} |"
             )
+        if "mean_chunk_count" in stats["successful_episodes"]:
+            lines.extend(
+                [
+                    "",
+                    f"Mean chunks per successful episode (N) = {number(stats['successful_episodes']['mean_chunk_count'])}",
+                ]
+            )
         penalty = stats["failure_penalized"]
         if penalty["status"] != "available":
             lines.append("")

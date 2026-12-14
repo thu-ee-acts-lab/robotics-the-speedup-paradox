@@ -82,7 +82,7 @@ RoboCasa `round11-shared-vae` measured prefix-off/on INT4 at 253.28/188.57 ms wi
 
 Validation used seeds 0/42/195: one LIBERO observation and three RoboCasa observations. LIBERO round8/RoboCasa round11 VAE-off/on actions matched exactly in all 3/9 same-precision checks. RoboCasa round12 confirmed all 280 integer sites: INT8 was 2.005x faster than original BF16 and 1.668x faster than shared-optimized BF16. Across 9 checks, maximum differences from original BF16 were 0.418804 (INT8) and 1.107105 (INT4); optimized BF16 matched exactly. Round12 has no isolated INT8 VAE-off/on comparison. LIBERO used "put both the alphabet soup and the tomato sauce in the basket". These records cover fixed-input timing/actions; paired case runs supply task success rates.
 
-Each output directory retains source/input hashes, switches, backend coverage and action comparisons. Raw traces, inputs and generated figures remain outside Git; the cohort names above identify their evidence.
+Each output directory retains input paths, switches, backend coverage and action comparisons. Raw traces, inputs and generated figures remain outside Git; the cohort names above identify their evidence.
 
 ## Experimental alternatives and rollback
 

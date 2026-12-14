@@ -10,11 +10,9 @@ from __future__ import annotations
 import argparse
 from copy import deepcopy
 from datetime import datetime, timezone
-import hashlib
 import json
 import os
 from pathlib import Path
-import subprocess
 import sys
 import time
 
@@ -108,10 +106,6 @@ def resource(args, name, variable):
     return path
 
 
-def digest(path):
-    return hashlib.sha256(path.read_bytes()).hexdigest()
-
-
 def cosmos_engine_options(args):
     suite = args.case.removeprefix("cosmos_")
     if suite not in ("libero", "robocasa"):
@@ -172,7 +166,6 @@ def load_runner(args, output):
             lambda: None,
             {
                 "checkpoint": str(checkpoint),
-                "checkpoint_config_sha256": digest(checkpoint / "config.json"),
                 "steps": cfg.num_inference_steps,
                 "horizon": cfg.chunk_size,
                 "runtime": "owned",
@@ -249,35 +242,19 @@ def main(argv=None):
     )
 
     torch.backends.cudnn.benchmark = args.cudnn_benchmark
+    input_paths = [
+        path.expanduser().resolve() for path in [args.input, *args.validation_input]
+    ]
     inputs = []
-    for path in [args.input, *args.validation_input]:
-        path = path.expanduser().resolve()
+    for path in input_paths:
         with np.load(path, allow_pickle=False) as data:
             inputs.append({k: data[k].copy() for k in data.files})
-    source_hashes = {
-        str(p.relative_to(ROOT)): digest(p)
-        for p in sorted((ROOT / "src").rglob("*"))
-        if p.suffix in (".py", ".cu", ".cuh")
-    }
-    git_head = subprocess.check_output(
-        ["git", "-C", str(ROOT), "rev-parse", "HEAD"], text=True
-    ).strip()
     metadata = {
         "case": args.case,
         "config": config.to_dict(),
         "configurations": [{"id": name, **c.to_dict()} for name, c in configurations],
-        "variants_sha256": digest(args.variants) if args.variants else None,
         "task": args.task,
-        "input_sha256": [
-            digest(p.expanduser().resolve())
-            for p in [args.input, *args.validation_input]
-        ],
-        "source_sha256": source_hashes,
-        "driver_sha256": digest(Path(__file__)),
-        "git_head": git_head,
-        "git_status": subprocess.check_output(
-            ["git", "-C", str(ROOT), "status", "--porcelain"], text=True
-        ),
+        "input_paths": [str(path) for path in input_paths],
         "torch": torch.__version__,
         "cuda": torch.version.cuda,
         "cudnn": {

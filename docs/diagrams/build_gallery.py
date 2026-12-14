@@ -1,7 +1,6 @@
 """Build the offline atlas from Mermaid sources and their rendered SVGs."""
 
 from pathlib import Path
-import hashlib
 import html
 import json
 import re
@@ -128,21 +127,9 @@ parts.extend(
         "以 `.mmd` 为编辑源，SVG 和 HTML 为导出快照。修改后重新渲染并更新图册；不要把图中的计划节点标为已支持。\n",
         "本轮使用 Mermaid CLI 11.15.0、Noto Sans CJK SC 字体和 `render-config.json`。渲染依赖只用于文档导出，不加入模型/CPU 契约运行环境。\n",
         "```bash\n# 已安装 Mermaid CLI 的文档环境中，从本目录运行\nmmdc -i 01-architecture.mmd -o rendered/01-architecture.svg \\\n  -I fig-01-architecture -c render-config.json -b white -w 1800\n```\n",
-        "其余图使用对应文件名与唯一 SVG ID。浏览器路径按自己的导出环境配置。更新全部 SVG 后运行 `python build_gallery.py`，重新生成 HTML、索引与来源 hash。图册是架构说明，不是模拟器状态可视化的实现。\n",
+        "其余图使用对应文件名与唯一 SVG ID。浏览器路径按自己的导出环境配置。更新全部 SVG 后运行 `python build_gallery.py`，重新生成 HTML 图册和索引。\n",
         "对应规范：[架构](../architecture.md)、[仿真](../protocols/simulation.md)、[模型 adapter](../protocols/model-adapters.md)、[协作](../../CONTRIBUTING.md)。\n",
     ]
 )
 (root / "gallery.md").write_text("\n".join(parts))
-manifest = {
-    "mermaid_cli": "11.15.0",
-    "source_of_truth": "*.mmd",
-    "files": {
-        d["stem"]: {
-            "mermaid_sha256": hashlib.sha256(d["source"].encode()).hexdigest(),
-            "svg_sha256": hashlib.sha256(d["svg"].encode()).hexdigest(),
-        }
-        for d in data
-    },
-}
-(root / "render-manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
-print("Wrote offline atlas, local gallery index, and source/render hashes.")
+print("Wrote the offline atlas and gallery index.")

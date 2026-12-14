@@ -82,6 +82,16 @@ def _stats(rows, budgets):
     successful = [row for row in rows if row["success"]]
     failed = [row for row in rows if not row["success"]]
     successful_stats = _step_stats(successful)
+    # Appendix D.1 counts actual policy chunks, including a final short prefix.
+    # Older static ledgers recorded this as inference_calls.
+    if all("chunk_count" in row or "inference_calls" in row for row in rows):
+        chunk_counts = [
+            _integer(row.get("chunk_count", row.get("inference_calls")), "chunk_count")
+            for row in successful
+        ]
+        successful_stats["mean_chunk_count"] = (
+            sum(chunk_counts) / len(chunk_counts) if chunk_counts else None
+        )
     success_steps = successful_stats["total_control_steps"]
     missing_tasks = sorted(
         {row["task"] for row in failed if budgets[row["task"]] is None}

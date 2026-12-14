@@ -4,7 +4,7 @@
   "case_id": "synthetic-same-case-speedup-tradeoff",
   "timing_scope": "policy_inference",
   "clock_domain": "simulation",
-  "n_actions": 10,
+  "execute_horizon": 10,
   "action_time_ms": 20,
   "baseline_id": "baseline",
   "runs": [

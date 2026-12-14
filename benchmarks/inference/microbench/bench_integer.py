@@ -8,7 +8,6 @@ excluded. Complete-Linear scope includes online activation preparation.
 import argparse
 import csv
 from datetime import datetime, timezone
-import hashlib
 import json
 import os
 from pathlib import Path
@@ -97,11 +96,6 @@ def main(argv=None):
         "torch": torch.__version__,
         "cuda": torch.version.cuda,
         "boundary": "GPU event time per graph node; online Linear preparation included only in complete_linear",
-        "source_hashes": {
-            str(p.relative_to(ROOT)): hashlib.sha256(p.read_bytes()).hexdigest()
-            for p in (ROOT / "src/robotics_kernels/ampere_ada").rglob("*")
-            if p.suffix in (".py", ".cu")
-        },
         "repeats": args.repeats,
         "graph_inner": args.inner,
         "pack_reuse": args.pack_reuse,

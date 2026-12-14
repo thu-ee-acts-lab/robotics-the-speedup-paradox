@@ -9,7 +9,7 @@ def schedule_metadata(schedule: str = "sync", overlap_actions: int = 0) -> dict:
     """Validate LingBot schedule/overlap settings and return schedule metadata."""
     if schedule not in {"sync", "paper_async"}:
         raise ValueError("schedule must be sync or paper_async")
-    if isinstance(overlap_actions, bool) or not 0 <= overlap_actions <= 16:
+    if type(overlap_actions) is not int or not 0 <= overlap_actions <= 16:
         raise ValueError("overlap_actions must be an integer in [0, 16]")
     if schedule == "sync" and overlap_actions:
         raise ValueError("sync requires overlap_actions=0")
@@ -38,7 +38,7 @@ def run_episode(
     schedule_metadata(schedule, overlap_actions)
     description = simulator.description
     engine.reset(description)
-    steps = calls = cache_updates = 0
+    steps = chunk_count = cache_updates = 0
     history = deque([(0, deepcopy(initial_observation))], maxlen=overlap_actions + 1)
     cache_observation_max_step = 0
     success = False
@@ -49,7 +49,7 @@ def run_episode(
         source_step, snapshot = history[0] if steps >= overlap_actions else history[-1]
         started = time.perf_counter()
         chunk = engine.infer_chunk(deepcopy(snapshot), description)
-        calls += 1
+        chunk_count += 1
         if on_event:
             on_event(
                 {
@@ -59,15 +59,15 @@ def run_episode(
                     "history_offset_steps": steps - source_step,
                     "cache_observation_max_step": cache_observation_max_step,
                     "model_observation_source": (
-                        "initial_frame" if calls == 1 else "kv_vae_cache"
+                        "initial_frame" if chunk_count == 1 else "kv_vae_cache"
                     ),
-                    "inference_index": calls,
+                    "inference_index": chunk_count,
                     "rpc_wall_seconds": time.perf_counter() - started,
                 }
             )
 
         keyframes, nominal_steps, observation_steps = [], [], []
-        for frame in range(1 if calls == 1 else 0, 2):
+        for frame in range(1 if chunk_count == 1 else 0, 2):
             for offset in range(16):
                 observation, success = simulator.step(chunk[:, frame, offset].copy())
                 steps += 1
@@ -108,7 +108,7 @@ def run_episode(
         "success": bool(success),
         "primitive_steps": steps,
         "max_primitive_steps": max_steps,
-        "inference_calls": calls,
+        "chunk_count": chunk_count,
         "cache_updates": cache_updates,
         "schedule": schedule,
         "overlap_actions": overlap_actions,

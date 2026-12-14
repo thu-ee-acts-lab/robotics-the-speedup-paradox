@@ -66,9 +66,6 @@ def main(argv=None):
                 "style_id": args.style_id,
                 "settle_steps": simulator.settle_steps,
                 "path": target.name,
-                "observation_sha256": simulator.episode_metadata[
-                    "initial_observation_sha256"
-                ],
                 "shapes": {
                     key: list(value.shape) for key, value in observation.items()
                 },

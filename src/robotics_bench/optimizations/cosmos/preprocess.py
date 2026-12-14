@@ -4,7 +4,7 @@ Replaces per-call CPU torchvision resize (which stalls on OpenMP threads under
 host contention), 41-frame CPU video concatenation, and 14+ per-call constant
 H2D copies with:
   1. Cached GPU-resident constant batch fields (fps, padding_mask, 12 latent_idx,
-     and per-task BF16 T5 text embeddings).
+     and BF16 T5 text embeddings for the active instruction).
   2. Pinned-memory H2D transfer of ONLY the 2 (LIBERO) or 3 (RoboCasa) raw
      camera images (~300-450 KB instead of ~6.2 MB).
   3. Batched GPU center_crop + resize(antialias=True) and in-place GPU scatter
@@ -14,7 +14,6 @@ H2D copies with:
 from __future__ import annotations
 
 from contextlib import contextmanager
-import hashlib
 
 from ..patching import Patches
 
@@ -45,20 +44,23 @@ class _FastCosmosPreprocess:
                 self._text_cache[key] = cached
             return cached
         if isinstance(task_label_or_embedding, np.ndarray):
-            digest = hashlib.blake2b(
-                task_label_or_embedding.tobytes(), digest_size=16
-            ).digest()
-            key = ("np", digest, task_label_or_embedding.shape, batch_size, str(device))
+            # The rollout repeats one instruction across chunks. Keep one snapshot
+            # per device and batch so even in-place input changes refresh the tensor.
+            key = ("np", batch_size, str(device))
             cached = self._text_cache.get(key)
-            if cached is None:
-                cached = (
-                    torch.from_numpy(task_label_or_embedding)
-                    .repeat(batch_size, 1, 1)
-                    .to(device=device, dtype=torch.bfloat16)
-                    .contiguous()
-                )
-                self._text_cache[key] = cached
-            return cached
+            if cached is not None and np.array_equal(
+                cached[0], task_label_or_embedding
+            ):
+                return cached[1]
+            embedding = task_label_or_embedding.copy()
+            tensor = (
+                torch.from_numpy(embedding)
+                .repeat(batch_size, 1, 1)
+                .to(device=device, dtype=torch.bfloat16)
+                .contiguous()
+            )
+            self._text_cache[key] = (embedding, tensor)
+            return tensor
         return (
             task_label_or_embedding.repeat(batch_size, 1, 1)
             .to(device=device, dtype=torch.bfloat16)

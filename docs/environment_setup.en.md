@@ -35,9 +35,9 @@ export KINETIX_ANALYSIS_PYTHON="$ROBOTICS_REPO/.local/envs/analysis/bin/python"
 | Case | Model / simulator environment | Resource binding |
 | --- | --- | --- |
 | KINETIX | Python 3.11, JAX/Flax; source and levels packaged here | `kinetix.env` |
-| Cosmos + LIBERO | Cosmos CUDA 12.8 stack, robosuite 1.4.0 | `cosmos-libero.env` |
-| Cosmos + RoboCasa | Separate Cosmos stack, robosuite 1.5.1 and RoboCasa fork | `cosmos-robocasa.env` |
-| PI0.5 + LIBERO | Compatible VLASH evaluator, LeRobot and LIBERO | `pi05-libero.env` |
+| Cosmos + LIBERO | Cosmos CUDA 12.8 stack, robosuite 1.4.0 | `cosmos_libero.resources.json` |
+| Cosmos + RoboCasa | Separate Cosmos stack, robosuite 1.5.1 and RoboCasa fork | `cosmos_robocasa.resources.json` |
+| PI0.5 + LIBERO | Compatible VLASH evaluator, LeRobot and LIBERO | `pi05_libero.resources.json` |
 | LingBot + RoboTwin | Separate model and SAPIEN/cuRobo environments | `lingbot-robotwin.env` |
 | DynamicVLA + DOM | Separate PyTorch and Isaac environments | `dynamicvla-dom.env` |
 
@@ -56,18 +56,7 @@ The validated Cosmos extensions were Transformer Engine `2.2+cu128.torch27` and 
 
 ### Reuse an existing validated environment
 
-If the model and simulator already run on this machine, keep their interpreters and resource files. Copy the chosen `paths.env.example`, replace every placeholder with an absolute path and source it. For example:
-
-```bash
-# Existing compatible environments: copy the selected template and fill paths.
-mkdir -p .local
-cp -n benchmarks/static/cosmos_libero/paths.env.example .local/cosmos-libero.env
-${EDITOR:-vi} .local/cosmos-libero.env
-source .local/cosmos-libero.env
-"$ROBOTICS_COSMOS_PYTHON" -c 'import torch, mujoco, robosuite; print(torch.__version__, mujoco.__version__, robosuite.__version__)'
-```
-
-Use the corresponding template under `benchmarks/static/<case>/` or `benchmarks/dynamic/<case>/` for the other cases. Preserve a virtual environment's `bin/python` path rather than resolving its symlink to the base interpreter. Run the case's `--dry-run`, then one episode as shown below. Installation/download subsections are for missing environments or resources.
+Run each launcher with its own interpreter. Pass local resource paths directly through CLI flags. The default download report at `~/.cache/robotics/reports/<case>.resources.json` contains `cli_flags` for each prepared asset. The examples below use Bash arrays so paths containing spaces remain intact.
 
 <a id="kinetix-dynamic-case"></a>
 ## 3. KINETIX: install, bind and validate
@@ -117,13 +106,15 @@ export ROBOTICS_KINETIX_POLICY_DIR="$ROBOTICS_KINETIX_POLICY_DIR"
 export KINETIX_ANALYSIS_PYTHON="$KINETIX_ANALYSIS_PYTHON"
 EOF
 source .local/kinetix.env
-bash benchmarks/dynamic/kinetix/run.sh \
-  --levels catapult --flow-steps 5 --latencies-ms 0 \
-  --episodes 1 --start-seed 0 \
+"$ROBOTICS_KINETIX_PYTHON" benchmarks/dynamic/kinetix/run.py \
+  --policy-dir "$ROBOTICS_KINETIX_POLICY_DIR" \
+  --levels catapult --sampling-steps 5 --latencies-ms 0 \
+  --episodes 1 --seed 0 \
   --output-dir runs/dynamic/kinetix/setup-001 --dry-run
-bash benchmarks/dynamic/kinetix/run.sh \
-  --levels catapult --flow-steps 5 --latencies-ms 0 \
-  --episodes 1 --start-seed 0 --gpu "$ROBOTICS_GPU" --validate-native \
+"$ROBOTICS_KINETIX_PYTHON" benchmarks/dynamic/kinetix/run.py \
+  --policy-dir "$ROBOTICS_KINETIX_POLICY_DIR" \
+  --levels catapult --sampling-steps 5 --latencies-ms 0 \
+  --episodes 1 --seed 0 --gpu "$ROBOTICS_GPU" --validate-native \
   --output-dir runs/dynamic/kinetix/setup-001
 ```
 
@@ -190,19 +181,22 @@ export ROBOTICS_COSMOS_PYTHON="$COSMOS_PYTHON"
 uv pip install --python "$ROBOTICS_COSMOS_PYTHON" \
   'robosuite==1.4.0' 'mujoco==3.2.6'
 export LIBERO_ROOT="$("$ROBOTICS_COSMOS_PYTHON" -c 'from importlib.util import find_spec; from pathlib import Path; roots=[Path(p) for p in find_spec("libero").submodule_search_locations]; print(next(q for p in roots for q in (p,p/"libero") if (q/"bddl_files").is_dir()))')"
-"$ROBOTICS_COSMOS_PYTHON" tools/prepare_resources.py --case cosmos_libero \
-  --source "$ROBOTICS_COSMOS_SOURCE" --python "$ROBOTICS_COSMOS_PYTHON" \
-  --libero-root "$LIBERO_ROOT" --env-file .local/cosmos-libero.env
-source .local/cosmos-libero.env
-bash benchmarks/static/cosmos_libero/run.sh \
+"$ROBOTICS_COSMOS_PYTHON" tools/prepare_resources.py --case cosmos_libero --libero-root "$LIBERO_ROOT"
+COSMOS_ARGS=(--cosmos-source "$ROBOTICS_COSMOS_SOURCE")
+mapfile -t assets < <(python3 -c 'import json, sys
+for flag, path in json.load(open(sys.argv[1]))["cli_flags"].items():
+    print(flag)
+    print(path)' "$HOME/.cache/robotics/reports/cosmos_libero.resources.json")
+COSMOS_ARGS+=("${assets[@]}")
+"$ROBOTICS_COSMOS_PYTHON" benchmarks/static/cosmos_libero/run.py "${COSMOS_ARGS[@]}" \
   --suite libero_object --task-ids 0 --episodes 1 --schedule sync \
   --output-dir runs/static/cosmos_libero/setup-001 --dry-run
-bash benchmarks/static/cosmos_libero/run.sh \
+"$ROBOTICS_COSMOS_PYTHON" benchmarks/static/cosmos_libero/run.py "${COSMOS_ARGS[@]}" \
   --suite libero_object --task-ids 0 --episodes 1 --schedule sync --gpu 0 \
   --output-dir runs/static/cosmos_libero/setup-001
 ```
 
-**You should see:** the single episode produces a completion manifest and summary. The resource tool downloads the policy, normalization statistics, text embeddings, VAE and simulator assets; it writes the selected interpreter/source paths to `.local/cosmos-libero.env`. Run static precision or async comparisons from [Hands-on experiments](hands-on.en.md).
+**You should see:** the single episode produces a completion manifest and summary. The resource tool downloads the policy, normalization statistics, text embeddings, VAE and simulator assets; it writes asset paths to `cosmos_libero.resources.json`. Run static precision or async comparisons from [Hands-on experiments](hands-on.en.md).
 
 ### RoboCasa resources and first run
 
@@ -218,14 +212,19 @@ git -C "$ROBOTICS_ROBOCASA_SOURCE" checkout edd9a328b3ec98050f42d194c1419307a79c
 uv pip install --python "$ROBOTICS_COSMOS_ROBOCASA_PYTHON" -e "$ROBOTICS_ROBOCASA_SOURCE"
 "$ROBOTICS_COSMOS_ROBOCASA_PYTHON" "$ROBOTICS_ROBOCASA_SOURCE/robocasa/scripts/download_kitchen_assets.py"
 "$ROBOTICS_COSMOS_ROBOCASA_PYTHON" "$ROBOTICS_ROBOCASA_SOURCE/robocasa/scripts/setup_macros.py"
-"$ROBOTICS_COSMOS_ROBOCASA_PYTHON" tools/prepare_resources.py --case cosmos_robocasa \
-  --source "$ROBOTICS_COSMOS_SOURCE" --python "$ROBOTICS_COSMOS_ROBOCASA_PYTHON" \
-  --robocasa-source "$ROBOTICS_ROBOCASA_SOURCE" --env-file .local/cosmos-robocasa.env
-source .local/cosmos-robocasa.env
-bash benchmarks/static/cosmos_robocasa/run.sh \
+"$ROBOTICS_COSMOS_ROBOCASA_PYTHON" tools/prepare_resources.py --case cosmos_robocasa
+ROBOCASA_ARGS=(--cosmos-source "$ROBOTICS_COSMOS_SOURCE"
+               --robocasa-source "$ROBOTICS_ROBOCASA_SOURCE"
+               --controller-config /path/to/controller_config.pkl)
+mapfile -t assets < <(python3 -c 'import json, sys
+for flag, path in json.load(open(sys.argv[1]))["cli_flags"].items():
+    print(flag)
+    print(path)' "$HOME/.cache/robotics/reports/cosmos_robocasa.resources.json")
+ROBOCASA_ARGS+=("${assets[@]}")
+"$ROBOTICS_COSMOS_ROBOCASA_PYTHON" benchmarks/static/cosmos_robocasa/run.py "${ROBOCASA_ARGS[@]}" \
   --task TurnOffMicrowave --episodes 1 --schedule sync \
   --output-dir runs/static/cosmos_robocasa/setup-001 --dry-run
-bash benchmarks/static/cosmos_robocasa/run.sh \
+"$ROBOTICS_COSMOS_ROBOCASA_PYTHON" benchmarks/static/cosmos_robocasa/run.py "${ROBOCASA_ARGS[@]}" \
   --task TurnOffMicrowave --episodes 1 --schedule sync --gpu 0 \
   --output-dir runs/static/cosmos_robocasa/setup-001
 ```
@@ -237,7 +236,7 @@ bash benchmarks/static/cosmos_robocasa/run.sh \
 
 ### PI0.5 + LIBERO
 
-Prepare the [VLASH simulation evaluator](https://github.com/mit-han-lab/vlash/tree/sim/libero) and its LIBERO/LeRobot environment first, using the compatibility requirements in the [case guide](../benchmarks/static/pi05_libero/README.md#已验证范围与外部依赖). The integration uses the native LeRobot PI0.5 LIBERO checkpoint. Its evaluator must expose `runtime_stack=lerobot`, historical-observation delay and the arguments checked by preflight; retain the matching compatibility changes when moving machines.
+Prepare the [VLASH simulation evaluator](https://github.com/mit-han-lab/vlash/tree/sim/libero) and its LIBERO/LeRobot environment first, using the compatibility requirements in the [case guide](../benchmarks/static/pi05_libero/README.md). The integration uses the native LeRobot PI0.5 LIBERO checkpoint. Its evaluator must expose `runtime_stack=lerobot`, historical-observation delay and the arguments checked by preflight; retain the matching compatibility changes when moving machines.
 
 ```bash
 # After installing a compatible evaluator and its model/simulator environment.
@@ -245,11 +244,14 @@ export ROBOTICS_PI05_PYTHON=/absolute/path/to/pi05-env/bin/python
 export ROBOTICS_SIM_SOURCE=/absolute/path/to/compatible-vlash-sim
 export PI05_LIBERO_ROOT=/absolute/path/to/libero/libero
 .venv/bin/python -m pip install -r tools/requirements-download.txt
-.venv/bin/python tools/prepare_resources.py --case pi05_libero \
-  --source "$ROBOTICS_SIM_SOURCE" --python "$ROBOTICS_PI05_PYTHON" \
-  --libero-root "$PI05_LIBERO_ROOT" --env-file .local/pi05-libero.env
-source .local/pi05-libero.env
-bash benchmarks/static/pi05_libero/run.sh \
+.venv/bin/python tools/prepare_resources.py --case pi05_libero --libero-root "$PI05_LIBERO_ROOT"
+PI05_ARGS=(--sim-source "$ROBOTICS_SIM_SOURCE")
+mapfile -t assets < <(python3 -c 'import json, sys
+for flag, path in json.load(open(sys.argv[1]))["cli_flags"].items():
+    print(flag)
+    print(path)' "$HOME/.cache/robotics/reports/pi05_libero.resources.json")
+PI05_ARGS+=("${assets[@]}")
+"$ROBOTICS_PI05_PYTHON" benchmarks/static/pi05_libero/run.py "${PI05_ARGS[@]}" \
   --suite libero_object --episodes 1 --batch-size 1 --schedule sync \
   --output-dir runs/static/pi05_libero/setup-001 --dry-run
 ```
@@ -305,10 +307,10 @@ Set `ROBOTICS_DYNAMICVLA_PYTHON` to the new model environment's absolute `bin/py
 | LIBERO task definitions / initial states | Installed compatible package, selected by `--libero-root` |
 | LIBERO meshes and textures | `~/.cache/libero/assets/` |
 | RoboCasa kitchen assets | Compatible fork's `robocasa/models/assets/` |
-| Generated paths | Helper default `~/.cache/robotics/env/<case>.env`, or explicit `--env-file` |
+| Prepared CLI flags | `~/.cache/robotics/reports/<case>.resources.json` |
 | Experiment results | Explicit new `--output-dir`, normally under `runs/` |
 
-`--root` / `ROBOTICS_RESOURCE_ROOT` relocates the helper's model/data cache; LIBERO assets keep their native location. `--reuse policy=DIR --reuse vae=DIR` reuses local resources, with other resource names documented in [resource preparation](../tools/RESOURCE_PREPARATION.md). Reuse every required resource for offline preparation. Experiments read local files. Changing the plan requires a new env file; CLI paths override environment variables. Source `.local/<case>.env` in every new terminal, using the same host/container path namespace as when it was written.
+Use `--root` to relocate the resource cache and `--reuse` for local files. The [resource guide](../tools/RESOURCE_PREPARATION.md) lists the available resource names. In a new Bash session, rebuild the argument array from the same report.
 
 <a id="6-logs-and-results"></a>
 ### Logs, video and summaries
@@ -318,7 +320,7 @@ Set `ROBOTICS_DYNAMICVLA_PYTHON` to the new model environment's absolute `bin/py
 # Example: record all Cosmos + LIBERO episode frames and save launcher output.
 mkdir -p runs/logs
 set -o pipefail
-bash benchmarks/static/cosmos_libero/run.sh \
+"$ROBOTICS_COSMOS_PYTHON" benchmarks/static/cosmos_libero/run.py "${COSMOS_ARGS[@]}" \
   --suite libero_object --task-ids 0 --episodes 1 --schedule sync --gpu 0 \
   --record-video --output-dir runs/static/cosmos_libero/video-001 \
   2>&1 | tee runs/logs/cosmos-libero-video-001.log
@@ -332,7 +334,7 @@ Cosmos saves `run.log`; PI0.5 console output can use the same `tee` pattern. Sta
 ## 7. Readiness checks and troubleshooting
 
 1. **Imports:** the selected interpreter imports its framework and simulator dependencies.
-2. **Preflight:** `--dry-run` resolves model, source, task and asset paths. It may hash large files.
+2. **Preflight:** `--dry-run` resolves model, source, task and asset paths.
 3. **One episode:** run the same command without `--dry-run`, selecting idle GPUs. Inspect completion, first observation, requests and summary before a larger batch.
 
 | Symptom | Next action |

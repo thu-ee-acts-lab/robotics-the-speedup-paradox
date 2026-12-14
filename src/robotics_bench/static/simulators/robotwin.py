@@ -8,7 +8,6 @@ import random
 import sys
 
 from robotics_bench.case_run import write_json
-from robotics_bench.static.simulators import observation_sha256
 
 
 def absolute_eef_action(relative, initial):
@@ -191,7 +190,6 @@ class RoboTwinSimulator:
             "initialization_attempts": attempts,
             "description": self.description,
             "initial_eef_pose": self._initial_pose.tolist(),
-            "initial_observation_sha256": observation_sha256(observation),
             "native_step_limit": int(self._env.step_lim),
             "physics_timestep_seconds": float(self._env.scene.get_timestep()),
             "step_unit": "robotwin_take_action_commands",

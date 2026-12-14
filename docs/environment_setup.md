@@ -27,7 +27,7 @@ python3.11 -m venv .local/envs/analysis
 export KINETIX_ANALYSIS_PYTHON="$ROBOTICS_REPO/.local/envs/analysis/bin/python"
 ```
 
-**运行后应看到：** 契约检查打印 `VALID`，加速比示例输出合成对照表。这两个环境提供NumPy/SciPy和CPU工具，分析环境额外安装Matplotlib；模型运行栈分别配置。
+**运行后应看到：** 加速比示例输出合成对照表。这两个环境提供NumPy/SciPy和CPU工具，分析环境额外安装Matplotlib；模型运行栈分别配置。
 
 <a id="2-为每个case配置独立gpu环境"></a>
 ## 2. 选择运行环境
@@ -35,9 +35,9 @@ export KINETIX_ANALYSIS_PYTHON="$ROBOTICS_REPO/.local/envs/analysis/bin/python"
 | Case | 模型／模拟器环境 | 资源绑定 |
 | --- | --- | --- |
 | KINETIX | Python 3.11、JAX/Flax；源码和关卡随仓提供 | `kinetix.env` |
-| Cosmos＋LIBERO | Cosmos CUDA 12.8栈、robosuite 1.4.0 | `cosmos-libero.env` |
-| Cosmos＋RoboCasa | 独立Cosmos栈、robosuite 1.5.1与RoboCasa fork | `cosmos-robocasa.env` |
-| π0.5＋LIBERO | 兼容VLASH evaluator、LeRobot与LIBERO | `pi05-libero.env` |
+| Cosmos＋LIBERO | Cosmos CUDA 12.8栈、robosuite 1.4.0 | `cosmos_libero.resources.json` |
+| Cosmos＋RoboCasa | 独立Cosmos栈、robosuite 1.5.1与RoboCasa fork | `cosmos_robocasa.resources.json` |
+| π0.5＋LIBERO | 兼容VLASH evaluator、LeRobot与LIBERO | `pi05_libero.resources.json` |
 | LingBot＋RoboTwin | 独立模型与SAPIEN/cuRobo环境 | `lingbot-robotwin.env` |
 | DynamicVLA＋DOM | 独立PyTorch与Isaac环境 | `dynamicvla-dom.env` |
 
@@ -56,18 +56,7 @@ export KINETIX_ANALYSIS_PYTHON="$ROBOTICS_REPO/.local/envs/analysis/bin/python"
 
 ### 复用已经跑通的环境
 
-如果本机已经能运行模型和模拟器，保留原解释器与资源文件。复制所选case的 `paths.env.example`，将全部占位内容改为绝对路径后加载，例如：
-
-```bash
-# Existing compatible environments: copy the selected template and fill paths.
-mkdir -p .local
-cp -n benchmarks/static/cosmos_libero/paths.env.example .local/cosmos-libero.env
-${EDITOR:-vi} .local/cosmos-libero.env
-source .local/cosmos-libero.env
-"$ROBOTICS_COSMOS_PYTHON" -c 'import torch, mujoco, robosuite; print(torch.__version__, mujoco.__version__, robosuite.__version__)'
-```
-
-其他case使用 `benchmarks/static/<case>/` 或 `benchmarks/dynamic/<case>/` 下的对应模板。保留虚拟环境的 `bin/python` 路径，而非解析软链接后的基础解释器。然后按下文运行case的 `--dry-run` 和一个回合；缺少环境或资源时再执行安装／下载小节。
+使用每个 case 对应的 Python 解释器，通过命令行显式传入路径。资源工具默认在 `~/.cache/robotics/reports/<case>.resources.json` 中列出 `cli_flags`。下方示例使用 Bash 数组传参，可保留路径中的空格。
 
 <a id="kinetix动态实验环境"></a>
 ## 3. KINETIX：安装、绑定与验证
@@ -117,13 +106,15 @@ export ROBOTICS_KINETIX_POLICY_DIR="$ROBOTICS_KINETIX_POLICY_DIR"
 export KINETIX_ANALYSIS_PYTHON="$KINETIX_ANALYSIS_PYTHON"
 EOF
 source .local/kinetix.env
-bash benchmarks/dynamic/kinetix/run.sh \
-  --levels catapult --flow-steps 5 --latencies-ms 0 \
-  --episodes 1 --start-seed 0 \
+"$ROBOTICS_KINETIX_PYTHON" benchmarks/dynamic/kinetix/run.py \
+  --policy-dir "$ROBOTICS_KINETIX_POLICY_DIR" \
+  --levels catapult --sampling-steps 5 --latencies-ms 0 \
+  --episodes 1 --seed 0 \
   --output-dir runs/dynamic/kinetix/setup-001 --dry-run
-bash benchmarks/dynamic/kinetix/run.sh \
-  --levels catapult --flow-steps 5 --latencies-ms 0 \
-  --episodes 1 --start-seed 0 --gpu "$ROBOTICS_GPU" --validate-native \
+"$ROBOTICS_KINETIX_PYTHON" benchmarks/dynamic/kinetix/run.py \
+  --policy-dir "$ROBOTICS_KINETIX_POLICY_DIR" \
+  --levels catapult --sampling-steps 5 --latencies-ms 0 \
+  --episodes 1 --seed 0 --gpu "$ROBOTICS_GPU" --validate-native \
   --output-dir runs/dynamic/kinetix/setup-001
 ```
 
@@ -190,19 +181,22 @@ export ROBOTICS_COSMOS_PYTHON="$COSMOS_PYTHON"
 uv pip install --python "$ROBOTICS_COSMOS_PYTHON" \
   'robosuite==1.4.0' 'mujoco==3.2.6'
 export LIBERO_ROOT="$("$ROBOTICS_COSMOS_PYTHON" -c 'from importlib.util import find_spec; from pathlib import Path; roots=[Path(p) for p in find_spec("libero").submodule_search_locations]; print(next(q for p in roots for q in (p,p/"libero") if (q/"bddl_files").is_dir()))')"
-"$ROBOTICS_COSMOS_PYTHON" tools/prepare_resources.py --case cosmos_libero \
-  --source "$ROBOTICS_COSMOS_SOURCE" --python "$ROBOTICS_COSMOS_PYTHON" \
-  --libero-root "$LIBERO_ROOT" --env-file .local/cosmos-libero.env
-source .local/cosmos-libero.env
-bash benchmarks/static/cosmos_libero/run.sh \
+"$ROBOTICS_COSMOS_PYTHON" tools/prepare_resources.py --case cosmos_libero --libero-root "$LIBERO_ROOT"
+COSMOS_ARGS=(--cosmos-source "$ROBOTICS_COSMOS_SOURCE")
+mapfile -t assets < <(python3 -c 'import json, sys
+for flag, path in json.load(open(sys.argv[1]))["cli_flags"].items():
+    print(flag)
+    print(path)' "$HOME/.cache/robotics/reports/cosmos_libero.resources.json")
+COSMOS_ARGS+=("${assets[@]}")
+"$ROBOTICS_COSMOS_PYTHON" benchmarks/static/cosmos_libero/run.py "${COSMOS_ARGS[@]}" \
   --suite libero_object --task-ids 0 --episodes 1 --schedule sync \
   --output-dir runs/static/cosmos_libero/setup-001 --dry-run
-bash benchmarks/static/cosmos_libero/run.sh \
+"$ROBOTICS_COSMOS_PYTHON" benchmarks/static/cosmos_libero/run.py "${COSMOS_ARGS[@]}" \
   --suite libero_object --task-ids 0 --episodes 1 --schedule sync --gpu 0 \
   --output-dir runs/static/cosmos_libero/setup-001
 ```
 
-**运行后应看到：** 单回合写出完成manifest和汇总。资源工具准备policy、归一化统计、文本embedding、VAE和模拟器资产，并将选定的解释器/源码路径写入 `.local/cosmos-libero.env`。静态精度与异步对照见 [实验上手指南](hands-on.md)。
+**运行后应看到：** 单回合写出完成manifest和汇总。资源工具准备policy、归一化统计、文本embedding、VAE和模拟器资产，并将资源路径写入 `cosmos_libero.resources.json`。静态精度与异步对照见 [实验上手指南](hands-on.md)。
 
 ### RoboCasa资源与首次运行
 
@@ -218,14 +212,19 @@ git -C "$ROBOTICS_ROBOCASA_SOURCE" checkout edd9a328b3ec98050f42d194c1419307a79c
 uv pip install --python "$ROBOTICS_COSMOS_ROBOCASA_PYTHON" -e "$ROBOTICS_ROBOCASA_SOURCE"
 "$ROBOTICS_COSMOS_ROBOCASA_PYTHON" "$ROBOTICS_ROBOCASA_SOURCE/robocasa/scripts/download_kitchen_assets.py"
 "$ROBOTICS_COSMOS_ROBOCASA_PYTHON" "$ROBOTICS_ROBOCASA_SOURCE/robocasa/scripts/setup_macros.py"
-"$ROBOTICS_COSMOS_ROBOCASA_PYTHON" tools/prepare_resources.py --case cosmos_robocasa \
-  --source "$ROBOTICS_COSMOS_SOURCE" --python "$ROBOTICS_COSMOS_ROBOCASA_PYTHON" \
-  --robocasa-source "$ROBOTICS_ROBOCASA_SOURCE" --env-file .local/cosmos-robocasa.env
-source .local/cosmos-robocasa.env
-bash benchmarks/static/cosmos_robocasa/run.sh \
+"$ROBOTICS_COSMOS_ROBOCASA_PYTHON" tools/prepare_resources.py --case cosmos_robocasa
+ROBOCASA_ARGS=(--cosmos-source "$ROBOTICS_COSMOS_SOURCE"
+               --robocasa-source "$ROBOTICS_ROBOCASA_SOURCE"
+               --controller-config /path/to/controller_config.pkl)
+mapfile -t assets < <(python3 -c 'import json, sys
+for flag, path in json.load(open(sys.argv[1]))["cli_flags"].items():
+    print(flag)
+    print(path)' "$HOME/.cache/robotics/reports/cosmos_robocasa.resources.json")
+ROBOCASA_ARGS+=("${assets[@]}")
+"$ROBOTICS_COSMOS_ROBOCASA_PYTHON" benchmarks/static/cosmos_robocasa/run.py "${ROBOCASA_ARGS[@]}" \
   --task TurnOffMicrowave --episodes 1 --schedule sync \
   --output-dir runs/static/cosmos_robocasa/setup-001 --dry-run
-bash benchmarks/static/cosmos_robocasa/run.sh \
+"$ROBOTICS_COSMOS_ROBOCASA_PYTHON" benchmarks/static/cosmos_robocasa/run.py "${ROBOCASA_ARGS[@]}" \
   --task TurnOffMicrowave --episodes 1 --schedule sync --gpu 0 \
   --output-dir runs/static/cosmos_robocasa/setup-001
 ```
@@ -237,7 +236,7 @@ bash benchmarks/static/cosmos_robocasa/run.sh \
 
 ### π0.5＋LIBERO
 
-先按 [case兼容性要求](../benchmarks/static/pi05_libero/README.md#已验证范围与外部依赖) 准备 [VLASH模拟评测器](https://github.com/mit-han-lab/vlash/tree/sim/libero) 及其LIBERO/LeRobot环境。该入口使用原生LeRobot π0.5 LIBERO checkpoint；evaluator需要提供 `runtime_stack=lerobot`、历史观测延迟及预检检查的参数，迁移机器时保留对应兼容改动。
+先按 [case兼容性要求](../benchmarks/static/pi05_libero/README.md) 准备 [VLASH模拟评测器](https://github.com/mit-han-lab/vlash/tree/sim/libero) 及其LIBERO/LeRobot环境。该入口使用原生LeRobot π0.5 LIBERO checkpoint；evaluator需要提供 `runtime_stack=lerobot`、历史观测延迟及预检检查的参数，迁移机器时保留对应兼容改动。
 
 ```bash
 # After installing a compatible evaluator and its model/simulator environment.
@@ -245,11 +244,14 @@ export ROBOTICS_PI05_PYTHON=/absolute/path/to/pi05-env/bin/python
 export ROBOTICS_SIM_SOURCE=/absolute/path/to/compatible-vlash-sim
 export PI05_LIBERO_ROOT=/absolute/path/to/libero/libero
 .venv/bin/python -m pip install -r tools/requirements-download.txt
-.venv/bin/python tools/prepare_resources.py --case pi05_libero \
-  --source "$ROBOTICS_SIM_SOURCE" --python "$ROBOTICS_PI05_PYTHON" \
-  --libero-root "$PI05_LIBERO_ROOT" --env-file .local/pi05-libero.env
-source .local/pi05-libero.env
-bash benchmarks/static/pi05_libero/run.sh \
+.venv/bin/python tools/prepare_resources.py --case pi05_libero --libero-root "$PI05_LIBERO_ROOT"
+PI05_ARGS=(--sim-source "$ROBOTICS_SIM_SOURCE")
+mapfile -t assets < <(python3 -c 'import json, sys
+for flag, path in json.load(open(sys.argv[1]))["cli_flags"].items():
+    print(flag)
+    print(path)' "$HOME/.cache/robotics/reports/pi05_libero.resources.json")
+PI05_ARGS+=("${assets[@]}")
+"$ROBOTICS_PI05_PYTHON" benchmarks/static/pi05_libero/run.py "${PI05_ARGS[@]}" \
   --suite libero_object --episodes 1 --batch-size 1 --schedule sync \
   --output-dir runs/static/pi05_libero/setup-001 --dry-run
 ```
@@ -305,10 +307,10 @@ bash benchmarks/dynamic/dynamicvla_dom/run.sh \
 | LIBERO任务定义／初态 | 兼容安装包，通过 `--libero-root` 指定 |
 | LIBERO网格与纹理 | `~/.cache/libero/assets/` |
 | RoboCasa厨房资产 | 兼容fork的 `robocasa/models/assets/` |
-| 生成的路径配置 | 工具默认 `~/.cache/robotics/env/<case>.env`，或显式 `--env-file` |
+| 资源参数 | `~/.cache/robotics/reports/<case>.resources.json` |
 | 实验结果 | 显式的新 `--output-dir`，通常放在 `runs/` 下 |
 
-`--root`／`ROBOTICS_RESOURCE_ROOT` 修改工具的模型/数据缓存根目录；LIBERO资产沿用原生位置。`--reuse policy=DIR --reuse vae=DIR` 复用本地资源，其余资源名见 [资源准备说明](../tools/RESOURCE_PREPARATION.md)。全部复用即可离线准备，实验入口读取本地文件。改变计划时使用新的env文件，CLI路径优先于环境变量。每个新终端都要 `source .local/<case>.env`，并保持生成配置时的宿主／容器路径空间一致。
+使用 `--root` 更改资源目录，用 `--reuse` 复用已有资源，具体名称见[资源准备说明](../tools/RESOURCE_PREPARATION.md)。新开 Bash 会话时，从同一份资源报告重新建立参数数组。
 
 <a id="6-日志视频与结果"></a>
 ### 日志、视频与汇总
@@ -318,7 +320,7 @@ bash benchmarks/dynamic/dynamicvla_dom/run.sh \
 # Example: record all Cosmos + LIBERO episode frames and save launcher output.
 mkdir -p runs/logs
 set -o pipefail
-bash benchmarks/static/cosmos_libero/run.sh \
+"$ROBOTICS_COSMOS_PYTHON" benchmarks/static/cosmos_libero/run.py "${COSMOS_ARGS[@]}" \
   --suite libero_object --task-ids 0 --episodes 1 --schedule sync --gpu 0 \
   --record-video --output-dir runs/static/cosmos_libero/video-001 \
   2>&1 | tee runs/logs/cosmos-libero-video-001.log
@@ -332,7 +334,7 @@ Cosmos保存 `run.log`；π0.5可用同样的 `tee` 方式记录控制台。静�
 ## 7. 检查点与常见问题
 
 1. **导入：** 选定解释器能加载框架和模拟器依赖。
-2. **预检：** `--dry-run` 解析模型、源码、任务和资产路径；大文件计算hash可能需要时间。
+2. **预检：** `--dry-run` 解析模型、源码、任务和资产路径。
 3. **单回合：** 同一命令去掉 `--dry-run`，选择空闲GPU运行。检查完成状态、初始观测、请求与汇总后再扩大规模。
 
 | 现象 | 下一步 |

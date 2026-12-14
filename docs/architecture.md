@@ -67,17 +67,20 @@ KINETIX 每次读取 symbolic 观测并预测 8 条动作，执行前 4 条后�
 | [资源工具](../tools/prepare_resources.py) | 下载计划、本地复用、版本和文件检查、输出 CLI 参数 |
 | [π0.5入口](../benchmarks/static/pi05_libero/run.py) | 参数解析、纯命令行运行计划与外部evaluator调用 |
 | [π0.5环境适配](../src/robotics_bench/static/simulators/libero_lerobot.py) | 指定初态、reset顺序和终止后的行为 |
-| [Cosmos LIBERO入口](../benchmarks/static/cosmos_libero/run.py) | 单环境运行生命周期、任务分配、纯命令行预检及报告 |
+| [Cosmos LIBERO入口](../benchmarks/static/cosmos_libero/run.py) | LIBERO 任务分配与模拟器切换 |
 | [Cosmos RoboCasa入口](../benchmarks/static/cosmos_robocasa/run.py) | 固定任务/场景清单、初始化保存和reference比对 |
 | [LingBot RoboTwin入口](../benchmarks/static/lingbot_robotwin/run.py) | 双环境模型worker启停、RoboTwin仿真与缓存调度 |
 | [Cosmos引擎](../src/robotics_bench/static/engines/cosmos.py) | 原生模型加载、统计量和T5、图像预处理、动作块推理 |
-| [模型执行代码](../src/robotics_bench/models/) | PI0.5、Cosmos 与 DynamicVLA 主要 forward；不反向依赖优化层，各目录记录来源哈希 |
+| [模型执行代码](../src/robotics_bench/models/) | PI0.5、Cosmos 与 DynamicVLA 主要 forward；不反向依赖优化层，各目录记录上游来源和改动 |
 | [优化适配](../src/robotics_bench/optimizations/) / [算子](../src/robotics_kernels/README.md) | 实例范围开关、单向注入 BF16 融合、图缓存和显式低精度后端 |
 | [推理实验](../benchmarks/inference/README.md) / [profile分类](../benchmarks/inference/breakdown.py) | 完整policy调用计时、数值比较、实测ledger和CUDA内核分类 |
 | [LIBERO adapter](../src/robotics_bench/static/simulators/libero.py) | 任务初态、环境reset/step、成功与渲染 |
 | [RoboCasa adapter](../src/robotics_bench/static/simulators/robocasa.py) | 场景初始化、动态语言、三相机、控制器动作映射 |
 | [静态runner](../src/robotics_bench/static/runner.py) | 历史快照、请求触发、执行动作前缀、计数与终止 |
-| [公共工具 / 视频记录](../src/robotics_bench/case_run.py) | 跨 case 复用的 JSON/日志/EGL 工具与静态 episode 录像记录器 |
+| [运行上下文](../src/robotics_bench/case_run.py) | 环境变量、日志、运行清单和失败记录 |
+| [静态回合管理](../src/robotics_bench/static/lifecycle.py) | Cosmos 和 LingBot 的回合记录、视频、覆盖率与报告 |
+| [Cosmos 公共流程](../src/robotics_bench/static/cosmos.py) | 两个 Cosmos case 的命令行选项、引擎加载和单回合调用 |
+| [KINETIX 研究脚本](../benchmarks/dynamic/kinetix/README.md#研究脚本) | 任务矩阵、调度、数据读取、校准和留出验证 |
 | [统计核心](../src/robotics_bench/statistics.py) / [汇总入口](../tools/summarize_experiment.py) | 失败预算、仅成功统计、任务加权、结果输出 |
 | [加速比工具](../tools/compare_speedups.py) | 声明时间域下的 baseline 比较与稳态周期估算 |
 
@@ -125,13 +128,13 @@ sequenceDiagram
 
 Cosmos 的 `paper_async` 在控制步 t 读取 t−n′ 时刻的图像和 proprio；历史不足时使用当前观测。runner 仍按控制指令逐步推进环境。LingBot 则按前述规则延迟整个缓存观测流。
 
-计算论文周期时，使用同一模型配置的完整推理时间 `Tinf`。具体公式见[异步实现](../benchmarks/static/pi05_libero/paper_async.py)和[加速比说明](protocols/speedup-metrics.md)。宿主耗时、仿真步长、视频 FPS 和用于估计的动作时间分别保存。
+计算论文周期时，使用同一模型配置的完整推理时间 `Tinf`。具体公式见[异步实现](../src/robotics_bench/static/paper_async.py)和[加速比说明](protocols/speedup-metrics.md)。宿主耗时、仿真步长、视频 FPS 和用于估计的动作时间分别保存。
 
 同步/异步均记录成功率和动作步数。总体步数对失败按预算惩罚；成功均值以成功回合为分母，详见[统计定义](protocols/speedup-metrics.md#8-控制步数统计与实验汇总)。
 
 ## 6. 配置、结果与契约的边界
 
-`run.sh` 选定解释器，CLI 读取资源路径和实验参数。先用 `--dry-run` 检查配置，再执行实验；运行结束后查看 manifest、权重加载检查、逐回合结果和汇总。RoboCasa 还保存初始状态、XML 和观测 hash，可用 `--reference-run` 对照起点。
+`run.sh` 选定解释器，CLI 读取资源路径和实验参数。先用 `--dry-run` 检查配置，再执行实验；运行结束后查看 manifest、权重加载检查、逐回合结果和汇总。RoboCasa 用 `--reference-run` 直接核对初始物理状态、场景 XML 和任务信息。
 
 各 case 按自身 manifest 与回合记录格式输出，统计工具按对应格式读取回合记录。
 
