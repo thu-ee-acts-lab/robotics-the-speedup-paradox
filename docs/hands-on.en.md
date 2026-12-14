@@ -56,11 +56,11 @@ The examples print a valid contract and a speedup table labeled `synthetic=true`
 
 **Goal:** compare original BF16, optimized BF16 and selected INT8→INT4 tiers on identical initial states. The pilot performs timing and rollouts with the same recipe in one process.
 
-**Step 1 — bind resources and preflight.** The environment guide creates `.local/cosmos-libero.env`. Verify the source, checkpoint, statistics, T5, VAE and LIBERO configuration:
+**Step 1 — bind resources and preflight.** Use the `COSMOS_ARGS` array from the environment guide in the same Bash session. Verify the source, checkpoint, statistics, T5, VAE and LIBERO configuration:
 
 ```bash
-source .local/cosmos-libero.env
-bash benchmarks/static/cosmos_libero/run.sh \
+# Use COSMOS_ARGS from the environment guide.
+"$ROBOTICS_COSMOS_PYTHON" benchmarks/static/cosmos_libero/run.py "${COSMOS_ARGS[@]}" \
   --suite libero_object --task-ids 0 --episodes 1 \
   --seed 195 --env-seed 0 --schedule sync \
   --output-dir "$ROBOTICS_RUN/cosmos-preflight" --dry-run
@@ -72,10 +72,10 @@ The preflight should print a valid plan without creating the output directory. T
 
 ```bash
 export STATIC_PILOT="$ROBOTICS_RUN/cosmos-tiers"
-"$ROBOTICS_COSMOS_PYTHON" benchmarks/static/cosmos_libero/evaluate_pilot.py \
+"$ROBOTICS_COSMOS_PYTHON" benchmarks/static/cosmos_libero/evaluate_pilot.py "${COSMOS_ARGS[@]}" \
   --gpu "$ROBOTICS_GPU" --suite libero_object --task-id 0 \
   --initial-states 0 1 --seed 195 --env-seed 0 \
-  --steps 5 --action-steps 16 --action-time-ms 50 \
+  --sampling-steps 5 --execute-horizon 16 --action-time-ms 50 \
   --tiers 0 5 10 --integer-tactic 1 --repeats 9 \
   --output-dir "$STATIC_PILOT"
 cat "$STATIC_PILOT/summary.md"
@@ -100,7 +100,7 @@ for path in sorted(Path(os.environ["STATIC_PILOT"]).glob("*/episodes.jsonl")):
         "episodes": len(rows),
         "successes": len(successes),
         "success_rate": len(successes) / len(rows),
-        "successful_mean_chunks": mean(row["inference_calls"] for row in successes)
+        "successful_mean_chunks": mean(row["chunk_count"] for row in successes)
             if successes else None,
     }))
 PYTHON
@@ -115,13 +115,13 @@ A configuration with zero successes has a null successful mean. Compare success 
 **Goal:** vary observation age while retaining the model, action execution length and sampling steps. With five actions executed per chunk, n′=0,2,5 are valid settings. At n′=0 the example selects the explicit synchronous baseline.
 
 ```bash
-source .local/pi05-libero.env
+# Use PI05_ARGS from the environment guide.
 for nprime in 0 2 5; do
   schedule=paper_async
   if [ "$nprime" -eq 0 ]; then schedule=sync; fi
-  bash benchmarks/static/pi05_libero/run.sh \
+  "$ROBOTICS_PI05_PYTHON" benchmarks/static/pi05_libero/run.py "${PI05_ARGS[@]}" \
     --suite libero_object --episodes 10 --batch-size 1 --seed 42 \
-    --n-action-steps 5 --num-inference-steps 10 \
+    --execute-horizon 5 --sampling-steps 10 \
     --schedule "$schedule" --overlap-actions "$nprime" \
     --gpu "$ROBOTICS_GPU" --record-video \
     --output-dir "$ROBOTICS_RUN/pi05-nprime-$nprime"
@@ -141,13 +141,13 @@ Check `paper-async.json` for n′ and history rules, `coverage.json` for matched
 Cosmos accepts both controls in one command. This separate paired study holds T5 quantization fixed and compares synchronous execution with n′=2:
 
 ```bash
-source .local/cosmos-libero.env
+# Use COSMOS_ARGS from the environment guide.
 for nprime in 0 2; do
   schedule=paper_async
   if [ "$nprime" -eq 0 ]; then schedule=sync; fi
-  bash benchmarks/static/cosmos_libero/run.sh \
+  "$ROBOTICS_COSMOS_PYTHON" benchmarks/static/cosmos_libero/run.py "${COSMOS_ARGS[@]}" \
     --suite libero_object --task-ids 0 --episodes 2 \
-    --seed 195 --env-seed 0 --n-action-steps 16 --num-inference-steps 5 \
+    --seed 195 --env-seed 0 --execute-horizon 16 --sampling-steps 5 \
     --precision int8 --quant-scope dit --quant-tier 5 --integer-tactic 1 \
     --schedule "$schedule" --overlap-actions "$nprime" \
     --gpu "$ROBOTICS_GPU" --record-video \
@@ -183,26 +183,27 @@ For model execution, follow the [LingBot + RoboTwin guide](../benchmarks/static/
 
 ```bash
 source .local/kinetix.env
-bash benchmarks/dynamic/kinetix/run.sh \
-  --levels catapult --flow-steps 1,3,5 --latencies-ms 0,25,50 \
-  --mapping fine --episodes 16 --start-seed 0 \
+"$ROBOTICS_KINETIX_PYTHON" benchmarks/dynamic/kinetix/run.py \
+  --policy-dir "$ROBOTICS_KINETIX_POLICY_DIR" \
+  --levels catapult --sampling-steps 1,3,5 --latencies-ms 0,25,50 \
+  --mapping fine --episodes 16 --seed 0 \
   --output-dir "$ROBOTICS_RUN/kinetix-grid" --dry-run
 
-bash benchmarks/dynamic/kinetix/run.sh \
-  --levels catapult --flow-steps 1,3,5 --latencies-ms 0,25,50 \
-  --mapping fine --episodes 16 --start-seed 0 \
+"$ROBOTICS_KINETIX_PYTHON" benchmarks/dynamic/kinetix/run.py \
+  --policy-dir "$ROBOTICS_KINETIX_POLICY_DIR" \
+  --levels catapult --sampling-steps 1,3,5 --latencies-ms 0,25,50 \
+  --mapping fine --episodes 16 --seed 0 \
   --gpu "$ROBOTICS_GPU" --validate-native --record-video \
   --output-dir "$ROBOTICS_RUN/kinetix-grid"
 
-"$ROBOTICS_CPU_PYTHON" benchmarks/dynamic/kinetix/summarize.py \
-  --input "$ROBOTICS_RUN/kinetix-grid"
+cat "$ROBOTICS_RUN/kinetix-grid/summary.md"
 ```
 
-Inspect `summary.md/.json/.csv`, `episodes.jsonl` and `requests.jsonl`. Hold N fixed to compare delay responses; hold latency fixed to compare sampling quality. The `fine` mode mixes actuator commands at the boundary slot on the native physics grid. The model emits eight actions and refreshes after four; default control period is 33.333 ms and budget is 256 commands. The requested delay is in milliseconds, not a sleep duration to add to host runtime.
+Inspect `summary.md/.json/.csv`, `episodes.jsonl` and `requests.jsonl`. Hold s fixed to compare delay responses; hold latency fixed to compare sampling quality. The `fine` mode mixes actuator commands at the boundary slot on the native physics grid. The model emits eight actions and refreshes after four; default control period is 33.333 ms and budget is 256 commands. The requested delay is in milliseconds, not a sleep duration to add to host runtime.
 
 For mapping sensitivity, repeat with `--mapping coarse` in a new directory. Coarse rounds to control-step bins; report requested and effective latency together. Preserve physics parameters, noise settings and seed lists in both modes.
 
-For §4.5, go to the [predictor case study](kinetix-latency-study.en.md). It prepares a complete zero-delay N=1…5 baseline, calibrates fixed-policy delay response, freezes predictions, validates hardware-mapped conditions and explains each report field.
+For §4.5, go to the [predictor case study](kinetix-latency-study.en.md). It prepares a complete zero-delay s=1…5 baseline, calibrates fixed-policy delay response, freezes predictions, validates hardware-mapped conditions and explains each report field.
 
 ### 4.2 DynamicVLA + DOM: native streaming
 
@@ -237,9 +238,16 @@ To study the sampling-step trade-off, hold streaming enabled and repeat with ano
 For the plain T5 configuration in Section 3.3, capture a real initial observation, read its actual task instruction and measure in the Cosmos model environment:
 
 ```bash
-source .local/cosmos-libero.env
+# Reuse the prepared LIBERO paths from the resource report.
+mapfile -t timing_args < <(python3 -c 'import json, sys
+flags = json.load(open(sys.argv[1]))["cli_flags"]
+print(flags.pop("--libero-config-dir"))
+for flag, path in flags.items():
+    print(flag)
+    print(path)' "$HOME/.cache/robotics/reports/cosmos_libero.resources.json")
 export STATIC_CAPTURE="$ROBOTICS_RUN/cosmos-inputs"
 "$ROBOTICS_COSMOS_PYTHON" benchmarks/inference/capture/capture_libero.py \
+  --libero-config "${timing_args[0]}" \
   --case cosmos_libero --suite libero_object --task-id 0 \
   --initial-states 0 --env-seed 0 --gpu "$ROBOTICS_GPU" \
   --output-dir "$STATIC_CAPTURE"
@@ -250,6 +258,7 @@ print(json.loads((Path(os.environ["STATIC_CAPTURE"]) / "observation-000.json").r
 PYTHON
 )
 "$ROBOTICS_COSMOS_PYTHON" benchmarks/inference/run.py \
+  --cosmos-source "$ROBOTICS_COSMOS_SOURCE" "${timing_args[@]:1}" \
   --case cosmos_libero --input "$STATIC_CAPTURE/observation-000.npz" \
   --task "$TASK_TEXT" --gpu "$ROBOTICS_GPU" --steps 5 --seed 195 \
   --precision int8 --quant-scope dit --quant-tier 5 --integer-tactic 1 \
@@ -280,16 +289,17 @@ with target.open("w", newline="") as handle:
 print(target)
 PYTHON
 source .local/kinetix.env
-bash benchmarks/dynamic/kinetix/run.sh \
-  --levels catapult --flow-steps 1,2,3,4,5 \
+"$ROBOTICS_KINETIX_PYTHON" benchmarks/dynamic/kinetix/run.py \
+  --policy-dir "$ROBOTICS_KINETIX_POLICY_DIR" \
+  --levels catapult --sampling-steps 1,2,3,4,5 \
   --latency-profile "$ROBOTICS_RUN/agx30.csv" --mapping fine \
-  --episodes 16 --start-seed 0 --gpu "$ROBOTICS_GPU" \
+  --episodes 16 --seed 0 --gpu "$ROBOTICS_GPU" \
   --output-dir "$ROBOTICS_RUN/kinetix-agx30"
 ```
 
 `agx30` replays its recorded delay on the chosen host GPU. The archive describes historical Torch FP16 calls with random-initialized weights; the runner uses the trained JAX FP32 policy. Interpret the output as a declared hardware-latency scenario. For a measured deployment comparison, collect a profile with the deployed policy/backend and retain its provenance.
 
-The §4.5 study takes a different, four-profile CSV format and validates all N=1…5. Follow the [predictor walkthrough](kinetix-latency-study.en.md) to fit the quality/delay factors, inspect frozen recommended N values, and compare them with later observations. It also explains why calibration-overlap cells are excluded from held-out prediction error.
+The §4.5 study takes a different, four-profile CSV format and validates all s=1…5. Follow the [predictor walkthrough](kinetix-latency-study.en.md) to fit the quality/delay factors, inspect frozen recommended s values, and compare them with later observations. It also explains why calibration-overlap cells are excluded from held-out prediction error.
 
 <a id="analysis"></a>
 

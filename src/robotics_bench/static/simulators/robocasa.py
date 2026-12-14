@@ -1,15 +1,14 @@
 """Native single-environment RoboCasa adapter for the Cosmos Policy case."""
 
 from copy import deepcopy
-import hashlib
 import importlib
+import json
 from pathlib import Path
 import pickle
 import random
 import sys
 
 from robotics_bench.case_run import write_json
-from robotics_bench.static.simulators import observation_sha256
 
 
 TASK_MAX_STEPS = {
@@ -198,15 +197,6 @@ class NativeRoboCasaSimulator:
                 "style_id": self.style_id,
                 "description": self.description,
                 "native_episode": meta,
-                "initial_state_sha256": hashlib.sha256(
-                    self._initial_state.tobytes()
-                ).hexdigest(),
-                "initial_xml_sha256": hashlib.sha256(
-                    self._initial_xml.encode()
-                ).hexdigest(),
-                "initial_observation_sha256": observation_sha256(
-                    observation, include_dtype=True
-                ),
                 "controller_layout": dict(self._env.robots[0]._action_split_indexes),
                 "control_dt_seconds": self.control_dt,
                 "settle_steps": self.settle_steps,
@@ -232,6 +222,28 @@ class NativeRoboCasaSimulator:
                 value.tolist() if hasattr(value, "tolist") else str(value)
             ),
         )
+
+    def check_reference(self, directory):
+        """Compare the current reset with a saved scene before the first action."""
+        np = importlib.import_module("numpy")
+        expected = json.loads((directory / "episode.json").read_text())
+        keys = (
+            "task",
+            "init_state_id",
+            "env_seed",
+            "layout_id",
+            "style_id",
+            "description",
+        )
+        mismatch = [key for key in keys if expected[key] != self.episode_metadata[key]]
+        if not np.array_equal(self._initial_state, np.load(directory / "state.npy")):
+            mismatch.append("state.npy")
+        if self._initial_xml != (directory / "model.xml").read_text():
+            mismatch.append("model.xml")
+        if mismatch:
+            raise RuntimeError(
+                f"Episode initialization differs from reference: {mismatch}"
+            )
 
     def step(self, action):
         native_action = controller_action(self._env, action)

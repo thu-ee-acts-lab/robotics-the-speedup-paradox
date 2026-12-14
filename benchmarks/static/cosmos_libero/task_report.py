@@ -6,14 +6,14 @@ from statistics import mean
 from robotics_bench.statistics import summarize_episodes
 
 
-def failure_budget_time(row, *, inference_ms, action_steps, action_time_ms):
+def failure_budget_time(row, *, inference_ms, execute_horizon, action_time_ms):
     """Keep measured work; estimate only unexecuted requests/actions after failure."""
     observed = row["paper_model_task_ms"]
     if row["success"] or row["primitive_steps"] == row["max_primitive_steps"]:
         return observed
     missing_steps = row["max_primitive_steps"] - row["primitive_steps"]
     missing_requests = max(
-        0, math.ceil(row["max_primitive_steps"] / action_steps) - row["inference_calls"]
+        0, math.ceil(row["max_primitive_steps"] / execute_horizon) - row["chunk_count"]
     )
     return observed + missing_steps * action_time_ms + missing_requests * inference_ms
 

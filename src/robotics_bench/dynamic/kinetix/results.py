@@ -8,48 +8,48 @@ from robotics_bench.case_run import write_json
 from robotics_bench.statistics import summarize_episodes
 
 
+def cell_metrics(records):
+    """One shared definition for the grid, paired study and zero-delay sweep."""
+    budgets = {row["max_primitive_steps"] for row in records}
+    if len(budgets) != 1:
+        raise ValueError("Cannot combine different task budgets in one cell")
+    stats = summarize_episodes(records, max_steps=budgets.pop())["overall"]
+    successful = stats["successful_episodes"]
+    penalized = stats["failure_penalized"]
+    return {
+        "episodes": stats["episodes"],
+        "successes": stats["successes"],
+        "success_rate": stats["success_rate"],
+        "failure_budget_total_control_steps": penalized["total_control_steps"],
+        "failure_budget_mean_control_steps": penalized["mean_control_steps"],
+        "success_total_control_steps": successful["total_control_steps"],
+        "success_mean_control_steps": successful["mean_control_steps"],
+        "success_mean_chunk_count": successful["mean_chunk_count"],
+    }
+
+
 def summarize(rows):
     groups = defaultdict(list)
     for row in rows:
         groups[
             (
                 row["task"],
-                row["flow_steps"],
+                row["sampling_steps"],
                 row["requested_latency_ms"],
                 row["delay_mapping"],
             )
         ].append(row)
     cells = []
-    for (task, flow, delay, mapping), records in sorted(groups.items()):
-        budgets = {r["max_primitive_steps"] for r in records}
-        if len(budgets) != 1:
-            raise ValueError("Cannot combine different task budgets in one cell")
-        overall = summarize_episodes(records, max_steps=budgets.pop())["overall"]
+    for (task, sampling_steps, delay, mapping), records in sorted(groups.items()):
         cells.append(
             {
                 "task": task,
-                "flow_steps": flow,
+                "sampling_steps": sampling_steps,
                 "requested_latency_ms": delay,
                 "effective_latency_ms": records[0]["effective_latency_ms"],
                 "delay_mapping": mapping,
-                "episodes": overall["episodes"],
-                "successes": overall["successes"],
-                "success_rate": overall["success_rate"],
-                "failure_budget_total_control_steps": overall["failure_penalized"][
-                    "total_control_steps"
-                ],
-                "failure_budget_mean_control_steps": overall["failure_penalized"][
-                    "mean_control_steps"
-                ],
-                "success_total_control_steps": overall["successful_episodes"][
-                    "total_control_steps"
-                ],
-                "success_mean_control_steps": overall["successful_episodes"][
-                    "mean_control_steps"
-                ],
+                **cell_metrics(records),
                 "mean_return": sum(r["episode_return"] for r in records) / len(records),
-                "mean_inference_calls": sum(r["inference_calls"] for r in records)
-                / len(records),
             }
         )
     if not cells:
@@ -61,7 +61,7 @@ def write_summary(output, rows, *, complete):
     output = Path(output)
     cells = summarize(rows)
     report = {
-        "format": "kinetix-latency-quality-summary-v1",
+        "format": "kinetix-latency-quality-summary-v2",
         "complete": complete,
         "step_unit": "kinetix_control_steps",
         "time_domain": "virtual_native_physics",
@@ -77,13 +77,13 @@ def write_summary(output, rows, *, complete):
         "",
         f"Status: {'complete' if complete else 'partial'}. Failed episodes use their declared control-step budgets.",
         "",
-        "| Task | Flow steps | Delay (ms) | Episodes | Success rate | Failure-budget mean steps | Success-only mean steps |",
+        "| Task | Sampling steps (s) | Delay (ms) | Episodes | Success rate | Failure-budget mean steps | Success-only mean steps |",
         "| --- | ---: | ---: | ---: | ---: | ---: | ---: |",
     ]
     for cell in cells:
         success_steps = cell["success_mean_control_steps"]
         lines.append(
-            f"| {cell['task']} | {cell['flow_steps']} | {cell['requested_latency_ms']:g} | {cell['episodes']} | {cell['success_rate']:.2%} | {cell['failure_budget_mean_control_steps']:.6g} | {'N/A' if success_steps is None else f'{success_steps:.6g}'} |"
+            f"| {cell['task']} | {cell['sampling_steps']} | {cell['requested_latency_ms']:g} | {cell['episodes']} | {cell['success_rate']:.2%} | {cell['failure_budget_mean_control_steps']:.6g} | {'N/A' if success_steps is None else f'{success_steps:.6g}'} |"
         )
     (output / "summary.md").write_text("\n".join(lines) + "\n")
     return report

@@ -59,16 +59,16 @@ class KinetixFlowPolicy:
         self._rng = jax.random.fold_in(jax.random.key(seed), 2)
         self._requests = 0
 
-    def infer(self, observation, flow_steps):
+    def infer(self, observation, sampling_steps):
         import jax
         import jax.numpy as jnp
         import numpy as np
 
-        if flow_steps not in self._compiled:
-            self._compiled[flow_steps] = jax.jit(
-                lambda key, obs: self.policy.action(key, obs[None], flow_steps)[0]
+        if sampling_steps not in self._compiled:
+            self._compiled[sampling_steps] = jax.jit(
+                lambda key, obs: self.policy.action(key, obs[None], sampling_steps)[0]
             )
         key = jax.random.fold_in(self._rng, self._requests)
         self._requests += 1
-        output = self._compiled[flow_steps](key, jnp.asarray(observation))
+        output = self._compiled[sampling_steps](key, jnp.asarray(observation))
         return np.asarray(jax.device_get(output))

@@ -11,7 +11,6 @@ import argparse
 import ast
 import csv
 from datetime import datetime, timezone
-import hashlib
 import json
 import math
 import os
@@ -221,7 +220,6 @@ def main(argv=None):
         "clocks_locked": False,
         "gpu_state_before": gpu_state(),
         "trace": str(trace),
-        "trace_sha256": hashlib.sha256(trace.read_bytes()).hexdigest(),
         "inputs": "synthetic values in recorded tensor shapes and input strides",
         "boundaries": {
             "prepared_conv": "CUDA events per captured convolution; activation layout and weight packing excluded",
@@ -231,14 +229,6 @@ def main(argv=None):
         },
         "tactics": TACTICS,
         "build_inputs": build_inputs(),
-        "source_hashes": {
-            str(p.relative_to(ROOT)): hashlib.sha256(p.read_bytes()).hexdigest()
-            for p in [
-                Path(__file__),
-                ROOT / "src/robotics_kernels/ampere_ada/convolution.py",
-                ROOT / "src/robotics_kernels/ampere_ada/csrc/convolution_fprop.cu",
-            ]
-        },
         "cases": cases,
         "selected_case_ids": [row["id"] for row in selected],
     }

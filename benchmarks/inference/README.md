@@ -13,7 +13,7 @@ Use [run.py](run.py) to time a complete policy call, from a prepared CPU observa
 
 Start with the [hands-on timing example](../../docs/hands-on.en.md#hardware) or [Cosmos recipe](../../docs/cosmos-quantization.md). This page defines input, switch and measurement interfaces.
 
-The model forward implementations live in `src/robotics_bench/models/`: PaliGemma/Gemma/SigLIP for PI0.5, and policy/sampler/DiT for Cosmos. Install their loader, framework and VAE/attention dependencies in the model environment. The source directories include their original hashes and licenses.
+The model forward implementations live in `src/robotics_bench/models/`: PaliGemma/Gemma/SigLIP for PI0.5, and policy/sampler/DiT for Cosmos. Install their loader, framework and VAE/attention dependencies in the model environment. The source directories list upstream files, adaptations and licenses.
 
 Activate the matching model environment and prepare missing weights with `tools/prepare_resources.py`; pass local resource paths via CLI flags.
 

@@ -31,4 +31,4 @@ python build_gallery.py
 
 需要指定浏览器时，向 mmdc 传入 Puppeteer 配置；渲染工具安装在独立文档环境。
 
-[build_gallery.py](build_gallery.py) 生成可缩放／下载的 `architecture-atlas.html`、`gallery.md` 和 `render-manifest.json`。这些产物均被 Git 忽略。
+[build_gallery.py](build_gallery.py) 生成可缩放／下载的 `architecture-atlas.html` 和 `gallery.md`。这些产物均被 Git 忽略。

@@ -20,7 +20,7 @@ python tools/compare_speedups.py --input examples/speedups/synthetic.json --mark
 | `format_version` | 字符串 `1.0` |
 | `synthetic` | 必需 boolean；合成数据必须为 true |
 | `case_id`, `timing_scope`, `clock_domain`, `baseline_id` | 非空字符串 |
-| `n_actions` | 每周期执行动作数，正整数；所有行相同 |
+| `execute_horizon` | 每周期执行动作数，正整数；所有行相同 |
 | `action_time_ms` | 每个动作的固定执行时间，正有限数 |
 | `runs` | 非空列表，每行 ID 唯一；baseline 必须存在且 overlap 为 0 |
 | 每行 `id`, `inference_time_ms`, `overlap_actions` | ID 非空；推理时间正有限；overlap 为 0 到 n 的整数 |

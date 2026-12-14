@@ -249,7 +249,7 @@ class CosmosEngine:
         self.text_embeddings = Path(text_embeddings).expanduser().resolve()
         self.vae_checkpoint = Path(vae_checkpoint).expanduser().resolve()
         self.config_name = config_name
-        self.num_inference_steps = num_inference_steps
+        self.sampling_steps = num_inference_steps
         self.action_horizon = action_horizon
         self._optimization_stack = None
         self._model = None
@@ -278,7 +278,7 @@ class CosmosEngine:
             "checkpoint": str(self.checkpoint),
             "vae_checkpoint": str(self.vae_checkpoint),
             "config_name": config_name,
-            "num_inference_steps": num_inference_steps,
+            "sampling_steps": num_inference_steps,
             "action_horizon": action_horizon,
         }
 
@@ -372,7 +372,7 @@ class CosmosEngine:
                 self._embeddings[task],
                 seed=sampling_seed,
                 randomize_seed=False,
-                num_denoising_steps_action=self.num_inference_steps,
+                num_denoising_steps_action=self.sampling_steps,
                 generate_future_state_and_value_in_parallel=False,
                 batch_size=1,
             )

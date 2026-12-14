@@ -30,7 +30,7 @@ Cosmos-Policy 和 LingBot-VA 机器人适配器由本仓维护；新增来源按
 
 同一模型/任务比较量化、异步及其组合时，使用 [组合实验协议](composable-experiments.md)：精度配置作用于 policy 构建，调度配置作用于 runner，保持共同实验案例与统一记录格式。
 
-静态 `paper_async` 的 `overlap_actions=n′` 满足 `0≤n′≤n_action_steps`，π0.5 入口映射到外部 `eval.async_delay`。按论文回取 `t−n′` 观测；论文未规定 state 和历史不足时的处理，本 case 显式选择 `same_snapshot` 与 `current_until_available`。该标签属于独立 case manifest，通用 v1 schema 的 `async` 仍表示实际并发。
+静态 `paper_async` 的 `overlap_actions=n′` 满足 `0≤n′≤execute_horizon`，π0.5 入口映射到外部 `eval.async_delay`。按论文回取 `t−n′` 观测；论文未规定 state 和历史不足时的处理，本 case 显式选择 `same_snapshot` 与 `current_until_available`。该标签属于独立 case manifest，通用 v1 schema 的 `async` 仍表示实际并发。
 
 量化配置独立于 policy 与 kernel。逐层记录路径、weight/activation/accumulator dtype、scale/group/zero-point、calibration/pack 版本、backend 及 fallback。fake quant 用于质量分析，低比特时延由实际 backend 测量。
 

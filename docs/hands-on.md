@@ -56,11 +56,11 @@ nvidia-smi
 
 **目标：** 在相同初态上比较原始BF16、优化BF16和INT8→INT4档位。pilot在同一进程中按相同配方完成推理计时与闭环评估。
 
-**第一步：绑定资源并预检。** 环境指南会创建 `.local/cosmos-libero.env`。检查源码、checkpoint、统计量、T5、VAE和LIBERO配置：
+**第一步：绑定资源并预检。** 在同一 Bash 会话复用环境指南中的 `COSMOS_ARGS`。检查源码、checkpoint、统计量、T5、VAE和LIBERO配置：
 
 ```bash
-source .local/cosmos-libero.env
-bash benchmarks/static/cosmos_libero/run.sh \
+# Use COSMOS_ARGS from the environment guide.
+"$ROBOTICS_COSMOS_PYTHON" benchmarks/static/cosmos_libero/run.py "${COSMOS_ARGS[@]}" \
   --suite libero_object --task-ids 0 --episodes 1 \
   --seed 195 --env-seed 0 --schedule sync \
   --output-dir "$ROBOTICS_RUN/cosmos-preflight" --dry-run
@@ -72,10 +72,10 @@ bash benchmarks/static/cosmos_libero/run.sh \
 
 ```bash
 export STATIC_PILOT="$ROBOTICS_RUN/cosmos-tiers"
-"$ROBOTICS_COSMOS_PYTHON" benchmarks/static/cosmos_libero/evaluate_pilot.py \
+"$ROBOTICS_COSMOS_PYTHON" benchmarks/static/cosmos_libero/evaluate_pilot.py "${COSMOS_ARGS[@]}" \
   --gpu "$ROBOTICS_GPU" --suite libero_object --task-id 0 \
   --initial-states 0 1 --seed 195 --env-seed 0 \
-  --steps 5 --action-steps 16 --action-time-ms 50 \
+  --sampling-steps 5 --execute-horizon 16 --action-time-ms 50 \
   --tiers 0 5 10 --integer-tactic 1 --repeats 9 \
   --output-dir "$STATIC_PILOT"
 cat "$STATIC_PILOT/summary.md"
@@ -100,7 +100,7 @@ for path in sorted(Path(os.environ["STATIC_PILOT"]).glob("*/episodes.jsonl")):
         "episodes": len(rows),
         "successes": len(successes),
         "success_rate": len(successes) / len(rows),
-        "successful_mean_chunks": mean(row["inference_calls"] for row in successes)
+        "successful_mean_chunks": mean(row["chunk_count"] for row in successes)
             if successes else None,
     }))
 PYTHON
@@ -115,13 +115,13 @@ PYTHON
 **目标：** 固定模型、动作执行长度和采样步数，改变观测年龄。每块执行5条动作时，n′=0、2、5均为合法设置；下面在n′=0时显式选择同步基线。
 
 ```bash
-source .local/pi05-libero.env
+# Use PI05_ARGS from the environment guide.
 for nprime in 0 2 5; do
   schedule=paper_async
   if [ "$nprime" -eq 0 ]; then schedule=sync; fi
-  bash benchmarks/static/pi05_libero/run.sh \
+  "$ROBOTICS_PI05_PYTHON" benchmarks/static/pi05_libero/run.py "${PI05_ARGS[@]}" \
     --suite libero_object --episodes 10 --batch-size 1 --seed 42 \
-    --n-action-steps 5 --num-inference-steps 10 \
+    --execute-horizon 5 --sampling-steps 10 \
     --schedule "$schedule" --overlap-actions "$nprime" \
     --gpu "$ROBOTICS_GPU" --record-video \
     --output-dir "$ROBOTICS_RUN/pi05-nprime-$nprime"
@@ -141,13 +141,13 @@ done
 Cosmos可在同一命令中启用两类控制。下面另开一组配对实验，固定T5量化，对照同步与n′=2：
 
 ```bash
-source .local/cosmos-libero.env
+# Use COSMOS_ARGS from the environment guide.
 for nprime in 0 2; do
   schedule=paper_async
   if [ "$nprime" -eq 0 ]; then schedule=sync; fi
-  bash benchmarks/static/cosmos_libero/run.sh \
+  "$ROBOTICS_COSMOS_PYTHON" benchmarks/static/cosmos_libero/run.py "${COSMOS_ARGS[@]}" \
     --suite libero_object --task-ids 0 --episodes 2 \
-    --seed 195 --env-seed 0 --n-action-steps 16 --num-inference-steps 5 \
+    --seed 195 --env-seed 0 --execute-horizon 16 --sampling-steps 5 \
     --precision int8 --quant-scope dit --quant-tier 5 --integer-tactic 1 \
     --schedule "$schedule" --overlap-actions "$nprime" \
     --gpu "$ROBOTICS_GPU" --record-video \
@@ -183,26 +183,27 @@ done
 
 ```bash
 source .local/kinetix.env
-bash benchmarks/dynamic/kinetix/run.sh \
-  --levels catapult --flow-steps 1,3,5 --latencies-ms 0,25,50 \
-  --mapping fine --episodes 16 --start-seed 0 \
+"$ROBOTICS_KINETIX_PYTHON" benchmarks/dynamic/kinetix/run.py \
+  --policy-dir "$ROBOTICS_KINETIX_POLICY_DIR" \
+  --levels catapult --sampling-steps 1,3,5 --latencies-ms 0,25,50 \
+  --mapping fine --episodes 16 --seed 0 \
   --output-dir "$ROBOTICS_RUN/kinetix-grid" --dry-run
 
-bash benchmarks/dynamic/kinetix/run.sh \
-  --levels catapult --flow-steps 1,3,5 --latencies-ms 0,25,50 \
-  --mapping fine --episodes 16 --start-seed 0 \
+"$ROBOTICS_KINETIX_PYTHON" benchmarks/dynamic/kinetix/run.py \
+  --policy-dir "$ROBOTICS_KINETIX_POLICY_DIR" \
+  --levels catapult --sampling-steps 1,3,5 --latencies-ms 0,25,50 \
+  --mapping fine --episodes 16 --seed 0 \
   --gpu "$ROBOTICS_GPU" --validate-native --record-video \
   --output-dir "$ROBOTICS_RUN/kinetix-grid"
 
-"$ROBOTICS_CPU_PYTHON" benchmarks/dynamic/kinetix/summarize.py \
-  --input "$ROBOTICS_RUN/kinetix-grid"
+cat "$ROBOTICS_RUN/kinetix-grid/summary.md"
 ```
 
-读取 `summary.md/.json/.csv`、`episodes.jsonl` 和 `requests.jsonl`。固定N观察延迟响应，固定延迟观察采样质量。`fine` 在原生物理网格的边界槽混合执行器指令；模型预测8条动作，执行4条后刷新，默认控制周期33.333 ms、预算256条指令。延迟参数单位为毫秒，不是再叠加到宿主运行上的sleep时长。
+读取 `summary.md/.json/.csv`、`episodes.jsonl` 和 `requests.jsonl`。固定 s 观察延迟响应，固定延迟观察采样质量。`fine` 在原生物理网格的边界槽混合执行器指令；模型预测8条动作，执行4条后刷新，默认控制周期33.333 ms、预算256条指令。延迟参数单位为毫秒，不是再叠加到宿主运行上的sleep时长。
 
 要对照映射方式，在新目录用 `--mapping coarse` 重跑。Coarse取整到控制步网格，同时报告requested/effective延迟；两组保持物理参数、噪声和seed列表一致。
 
-论文§4.5请接着阅读[预测器case study](kinetix-latency-study.md)：完整准备零延迟N=1…5基线，校准固定策略延迟响应，冻结预测，再验证硬件映射条件，并逐项解释报告。
+论文§4.5请接着阅读[预测器case study](kinetix-latency-study.md)：完整准备零延迟s=1…5基线，校准固定策略延迟响应，冻结预测，再验证硬件映射条件，并逐项解释报告。
 
 ### 4.2 DynamicVLA＋DOM：原生流式推理
 
@@ -237,9 +238,16 @@ bash benchmarks/dynamic/dynamicvla_dom/run.sh \
 为第3.3节的普通T5配置捕获真实初始观测，读取对应的实际任务指令，然后在Cosmos模型环境中计时：
 
 ```bash
-source .local/cosmos-libero.env
+# Reuse the prepared LIBERO paths from the resource report.
+mapfile -t timing_args < <(python3 -c 'import json, sys
+flags = json.load(open(sys.argv[1]))["cli_flags"]
+print(flags.pop("--libero-config-dir"))
+for flag, path in flags.items():
+    print(flag)
+    print(path)' "$HOME/.cache/robotics/reports/cosmos_libero.resources.json")
 export STATIC_CAPTURE="$ROBOTICS_RUN/cosmos-inputs"
 "$ROBOTICS_COSMOS_PYTHON" benchmarks/inference/capture/capture_libero.py \
+  --libero-config "${timing_args[0]}" \
   --case cosmos_libero --suite libero_object --task-id 0 \
   --initial-states 0 --env-seed 0 --gpu "$ROBOTICS_GPU" \
   --output-dir "$STATIC_CAPTURE"
@@ -250,6 +258,7 @@ print(json.loads((Path(os.environ["STATIC_CAPTURE"]) / "observation-000.json").r
 PYTHON
 )
 "$ROBOTICS_COSMOS_PYTHON" benchmarks/inference/run.py \
+  --cosmos-source "$ROBOTICS_COSMOS_SOURCE" "${timing_args[@]:1}" \
   --case cosmos_libero --input "$STATIC_CAPTURE/observation-000.npz" \
   --task "$TASK_TEXT" --gpu "$ROBOTICS_GPU" --steps 5 --seed 195 \
   --precision int8 --quant-scope dit --quant-tier 5 --integer-tactic 1 \
@@ -280,16 +289,17 @@ with target.open("w", newline="") as handle:
 print(target)
 PYTHON
 source .local/kinetix.env
-bash benchmarks/dynamic/kinetix/run.sh \
-  --levels catapult --flow-steps 1,2,3,4,5 \
+"$ROBOTICS_KINETIX_PYTHON" benchmarks/dynamic/kinetix/run.py \
+  --policy-dir "$ROBOTICS_KINETIX_POLICY_DIR" \
+  --levels catapult --sampling-steps 1,2,3,4,5 \
   --latency-profile "$ROBOTICS_RUN/agx30.csv" --mapping fine \
-  --episodes 16 --start-seed 0 --gpu "$ROBOTICS_GPU" \
+  --episodes 16 --seed 0 --gpu "$ROBOTICS_GPU" \
   --output-dir "$ROBOTICS_RUN/kinetix-agx30"
 ```
 
 `agx30` 将其记录的延迟重放到当前宿主GPU。档案对应历史Torch FP16、随机初始化权重的计时；runner执行训练后的JAX FP32策略，因此结果按“硬件延迟场景”解读。测量实际部署收益时，采集对应policy/backend的profile并保留来源。
 
-§4.5工作流使用另一种四profile CSV格式，并验证完整N=1…5。按[预测器实操](kinetix-latency-study.md)拟合质量/延迟因子，在验证前读出冻结的推荐N，再与实测结果对照；其中也说明了为何校准重叠点不计入留出误差。
+§4.5工作流使用另一种四profile CSV格式，并验证完整s=1…5。按[预测器实操](kinetix-latency-study.md)拟合质量/延迟因子，在验证前读出冻结的推荐 s，再与实测结果对照；其中也说明了为何校准重叠点不计入留出误差。
 
 <a id="analysis"></a>
 

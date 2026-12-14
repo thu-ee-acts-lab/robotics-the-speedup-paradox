@@ -24,8 +24,8 @@ LIBERO 的 wrapper 传入 control_freq，并将 step 委托内部环境；其 BD
 | 方式 | 适用情况 | 维护代价 |
 | --- | --- | --- |
 | 原版固定版本 + adapter/扩展 | 公开 API 已足够 | 首选；不承担下游源码维护 |
-| **独立 fork + 固定 SHA submodule** | 持续修改内部接口、多人协作、计划向上游贡献 | 两仓关联 PR；由维护者负责版本联动 |
-| 固定 upstream + 补丁目录 | 少量、稳定且容易重放的修改 | 检查应用顺序与基础 SHA；补丁频繁冲突时转 fork |
+| **独立 fork + 固定版本的 submodule** | 持续修改内部接口、多人协作、计划向上游贡献 | 两仓关联 PR；由维护者负责版本联动 |
+| 固定 upstream + 补丁目录 | 少量、稳定且容易重放的修改 | 检查补丁顺序和基线版本，频繁冲突时转 fork |
 | 直接 vendor/subtree | 明确要求单仓离线分发，且团队愿意维护来源同步 | 主仓有大量第三方 diff；需记录上游基线和更新过程 |
 
 fork 与主仓保留独立历史，方便核查差异和回收上游修复。submodule 在主仓保存指定提交，普通 update 按这个提交检出；环境安装/实验运行不使用 `--remote` 自动追踪最新分支。[Git submodule 文档](https://git-scm.com/book/en/v2/Git-Tools-Submodules)
@@ -47,7 +47,7 @@ robotics/
 └── docs/third_party/libero.md          # 改动目录、原因、上游/下游 PR
 ```
 
-fork 提交以 gitlink 为准；lock 记录 upstream URL/base SHA、依赖版本、环境约束和资产 hash。运行产物保存 gitlink/dirty 状态、import 来源及依赖版本；发布内容必须来自已提交版本。
+fork 提交以 gitlink 为准。lock 记录上游地址、基线版本、环境约束和资产来源。运行产物记录实际导入路径和依赖版本。发布内容必须来自已提交版本。
 
 simulator provenance 扩展需在对应 case manifest 中明确记录版本与来源字段。
 
@@ -57,8 +57,8 @@ simulator provenance 扩展需在对应 case manifest 中明确记录版本与�
 
 1. 在主项目任务卡说明触发场景、为什么公开 API 不够、拟改层及验收；关联模拟器 fork 的任务/PR。
 2. 在 fork 建 feature 分支，提交最小环境修改和对应测试。主仓可同时准备 Draft PR，提前 review adapter 与配置变更。
-3. 模拟器 PR 在团队 fork 审查并合并后，确定新的可获取 SHA；主仓 PR 再更新 gitlink、adapter、环境锁定信息和集成测试。
-4. 主仓 reviewer 必须查看模拟器 diff 或关联 PR，不能只批准一个 opaque SHA。两边验收通过后合并主仓。
+3. 模拟器 PR 在团队 fork 审查并合并后，确认合并提交可以拉取。主仓 PR 再更新 gitlink、adapter、环境锁定信息和集成测试。
+4. 主仓 reviewer 必须查看模拟器 diff 或关联 PR。两边验收通过后合并主仓。
 5. 通用改进可另向原上游提 PR；主仓无需等待上游接受，但应保留后续去掉下游修改的路径。
 
 主仓引用的提交必须已推送到公开 fork，并由长期保留的分支或 tag 指向。修改 submodule 前先建分支，提交完成后再更新主仓引用。

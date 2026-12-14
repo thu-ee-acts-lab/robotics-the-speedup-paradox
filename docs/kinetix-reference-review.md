@@ -1,6 +1,6 @@
 # KINETIX参考代码与接入边界
 
-修改 KINETIX 代码时，可以用本页查找参考实现和仓内模块的对应关系。模型与环境的实际执行代码在 `robotics_bench.kinetix`；下表列出的外部文件用于追踪方法来源。
+修改 KINETIX 代码时，可以用本页查找参考实现和仓内模块的对应关系。模型与环境的实际执行代码在 `robotics_bench.dynamic.kinetix`；下表列出的外部文件用于追踪方法来源。
 
 ## 各部分解决的问题
 
@@ -17,11 +17,11 @@
 
 参考 native-blend 实现位于 `kinetix-native-delay-clock` 工作区的 `run_torch_task_accuracy_eval.py`。本仓按协议重建执行器混合，源码及变更由仓内来源记录追踪。
 
-该工作区的 N=1～5 硬件数据见[2026-08-11档案](kinetix-hardware-latencies.md)：同架构随机权重、PyTorch eager FP16、独立进程重复及完整调用计时。当前 JAX checkpoint 的测量另行记录。
+该工作区的 s=1～5 硬件数据见[2026-08-11档案](kinetix-hardware-latencies.md)：同架构随机权重、PyTorch eager FP16、独立进程重复及完整调用计时。当前 JAX checkpoint 的测量另行记录。
 
 ## 两类时间不能混淆
 
-flow 采样变量的积分步长为 1/N；物理时间步为 dt，控制周期为 dt×frame_skip。减少 N 可以改变动作质量和完整推理工作量，但不应改变环境动力学。
+flow 采样变量的积分步长为 1/s；物理时间步为 dt，控制周期为 dt×frame_skip。减少 s 可以改变动作质量和完整推理工作量，但不应改变环境动力学。
 
 早期细分协议用更小 dt 和更大 frame_skip 保留控制周期。例如从 `1/60×2` 改到 `1/2400×80`，名义控制周期仍为 1/30 秒，但每模拟秒的接触/关节求解次数提高 40 倍。碰撞 Baumgarte 参数的单项缩放不能自动保持 warm-start、位置修正、关节限制、摩擦与终止采样等语义。
 
@@ -37,14 +37,14 @@ walker/half-cheetah 的零延迟质量对上述物理细分敏感。比较轻量
 2. 固定 flow 步数，改变注入延迟，得到任务对延迟的响应。
 3. 使用目标硬件完整 action-generation 测量，为每个 flow 步数映射延迟，观察组合结果。
 
-参考分解为 `A(t,H,N)≈G_t(N)×H_t(D_H(N))`：零延迟质量、延迟响应和硬件时延分别校准，再验证组合预测。按[预测器指南](kinetix-latency-study.md)冻结模型、报告拟合误差及全部选定条件；后端不同的外部 profile 标记为延迟重放场景。
+参考分解为 `A(t,H,s)≈G_t(s)×H_t(D_H(s))`：零延迟质量、延迟响应和硬件时延分别校准，再验证组合预测。按[预测器指南](kinetix-latency-study.md)冻结模型、报告拟合误差及全部选定条件；后端不同的外部 profile 标记为延迟重放场景。
 
 比较时固定调度与计时范围，分别标注 fake/dequantized 误差、真实低精度 GEMM、CUDA Graph 及 flow 步数设置；端到端收益使用完整调用和任务记录。
 
 ## 源码归属
 
-实际模型、环境、物理核心、关卡与渲染素材迁入 `robotics_bench.kinetix`，内部使用私有包名。JAX、Flax、通用环境接口和渲染库仍是正常 Python 依赖。原始 checkpoint 是独立资源。
+实际模型、环境、物理核心、关卡与渲染素材迁入 `robotics_bench.dynamic.kinetix`，内部使用私有包名。JAX、Flax、通用环境接口和渲染库仍是正常 Python 依赖。原始 checkpoint 是独立资源。
 
-迁入的运行依赖闭包保留 MIT 版权与原文件 hash；省略重复定义和训练/云端保存函数。原生端点等价检查验证移植后的物理计算。
+迁入的源码保留 MIT 版权和上游文件路径，省略重复定义和训练、云端保存函数。原生端点等价检查验证移植后的物理计算。
 
 CLI 和产物见[KINETIX case](../benchmarks/dynamic/kinetix/README.md)，分步实验见[实操指南](hands-on.md#dynamic)。小时间片研究保持独立分支与独立协议。

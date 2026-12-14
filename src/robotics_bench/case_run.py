@@ -5,9 +5,61 @@ from __future__ import annotations
 from contextlib import contextmanager, redirect_stderr, redirect_stdout
 from datetime import datetime, timezone
 import json
+import os
+import traceback
 from pathlib import Path
 import subprocess
 import sys
+
+
+def utc_now():
+    return datetime.now(timezone.utc).isoformat()
+
+
+@contextmanager
+def environment(overrides):
+    """Limit device selection and offline settings to the current run."""
+    saved = {key: os.environ.get(key) for key in overrides}
+    try:
+        os.environ.update(overrides)
+        yield
+    finally:
+        for key, value in saved.items():
+            if value is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = value
+
+
+@contextmanager
+def run_context(plan, overrides, *, manifest_name="case-manifest.json"):
+    """Own the output directory, environment, log and final run status."""
+    output = Path(plan["output_dir"])
+    output.mkdir(parents=True, exist_ok=False)
+    manifest = {**plan, "status": "running", "started_at": utc_now()}
+    path = output / manifest_name
+    write_json(path, manifest)
+    try:
+        with environment(overrides), console_log(output / "run.log"):
+            if "paper_async" in plan:
+                write_json(output / "paper-async.json", plan["paper_async"])
+            yield manifest
+        manifest["status"] = "completed"
+    except BaseException as error:
+        manifest.update(status="failed", error=f"{type(error).__name__}: {error}")
+        write_json(
+            output / "failure.json",
+            {"error": manifest["error"], "traceback": traceback.format_exc()},
+        )
+        raise
+    finally:
+        manifest["finished_at"] = utc_now()
+        write_json(path, manifest)
+
+
+def append_json(stream, row):
+    stream.write(json.dumps(row, allow_nan=False) + "\n")
+    stream.flush()
 
 
 def write_json(path: Path, value, *, default=None) -> None:
@@ -81,7 +133,7 @@ def coverage_report(planned, rows, max_steps, status, error=None):
         "successes": sum(row["success"] for row in rows),
         "max_primitive_steps": max_steps,
         "tasks": tasks,
-        "updated_at": datetime.now(timezone.utc).isoformat(),
+        "updated_at": utc_now(),
     }
     if error:
         value["error"] = error
