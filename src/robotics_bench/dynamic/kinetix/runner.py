@@ -1,6 +1,5 @@
 """One episode with native-time latency replay, without policy prefetch or autoreset."""
 
-import hashlib
 import time
 
 from .protocol import delay_plan
@@ -11,7 +10,7 @@ def run_episode(
     env,
     *,
     seed,
-    flow_steps,
+    sampling_steps,
     latency_ms,
     execute_horizon=4,
     mapping="fine",
@@ -23,8 +22,8 @@ def run_episode(
 
     if seed < 0 or seed >= 2**32:
         raise ValueError("seed must fit an unsigned 32-bit integer")
-    if flow_steps < 1:
-        raise ValueError("flow_steps must be >= 1")
+    if sampling_steps < 1:
+        raise ValueError("sampling_steps must be >= 1")
     budget = env.max_steps if max_steps is None else max_steps
     if not 0 < budget <= env.max_steps:
         raise ValueError("max_steps must be within the native episode budget")
@@ -38,11 +37,10 @@ def run_episode(
     )
     weights = np.asarray(plan["old_weights"], dtype=np.float32)
     observation = env.reset(seed)
-    initial_hash = hashlib.sha256(np.asarray(observation).tobytes()).hexdigest()
     policy.reset(seed)
     previous = np.zeros((policy.action_horizon, env.action_dim), dtype=np.float32)
     previous_source_step = None
-    steps = calls = 0
+    steps = chunk_count = 0
     total_reward = 0.0
     success = False
     reason = "budget_exhausted"
@@ -51,7 +49,7 @@ def run_episode(
     while steps < budget:
         source_step = steps
         started = time.perf_counter()
-        chunk = np.array(policy.infer(observation, flow_steps), copy=True)
+        chunk = np.array(policy.infer(observation, sampling_steps), copy=True)
         elapsed = time.perf_counter() - started
         if (
             chunk.shape != previous.shape
@@ -61,12 +59,12 @@ def run_episode(
             raise ValueError(
                 "Policy must return a finite floating-point action chunk of the declared shape"
             )
-        calls += 1
+        chunk_count += 1
         if on_event:
             on_event(
                 {
                     "kind": "inference",
-                    "inference_index": calls,
+                    "inference_index": chunk_count,
                     "observation_step": source_step,
                     "observation_sim_seconds": source_step * plan["control_dt_seconds"],
                     "release_sim_seconds": source_step * plan["control_dt_seconds"]
@@ -124,16 +122,15 @@ def run_episode(
     return {
         "init_state_id": seed,
         "env_seed": seed,
-        "initial_observation_sha256": initial_hash,
         "success": success,
         "primitive_steps": steps,
         "max_primitive_steps": budget,
         "physics_steps": steps * env.frame_skip,
         "simulated_seconds": steps * plan["control_dt_seconds"],
-        "inference_calls": calls,
+        "chunk_count": chunk_count,
         "episode_return": total_reward,
         "termination_reason": reason,
-        "flow_steps": flow_steps,
+        "sampling_steps": sampling_steps,
         "requested_latency_ms": plan["requested_latency_ms"],
         "effective_latency_ms": plan["effective_latency_ms"],
         "delay_mapping": mapping,
