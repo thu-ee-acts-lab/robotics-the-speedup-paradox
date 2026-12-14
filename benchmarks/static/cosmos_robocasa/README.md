@@ -12,7 +12,7 @@ bash benchmarks/static/cosmos_robocasa/run.sh \
   --robocasa-source /path/to/robocasa \
   --checkpoint /path/to/Cosmos-Policy-RoboCasa-Predict2-2B \
   --vae-checkpoint /path/to/tokenizer.pth \
-  --controller-config /path/to/controller_config.json \
+  --controller-config /path/to/controller_config.pkl \
   --task TurnOffMicrowave \
   --episodes 1 \
   --gpu 0 \

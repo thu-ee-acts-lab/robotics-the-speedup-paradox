@@ -15,7 +15,7 @@
 | `history_observation` | 同步host控制流，提供过去n′个动作对应的观测 | `paper_async`的实现方式，也可单独作为历史观测消融 |
 | `async` | 当前动作执行中发起后续请求；结果就绪后按队列规则接管 | 验证真实 overlap 和状态一致性 |
 
-`paper_async`使用独立 case manifest；通用 v1 的 schedule 枚举保持原定义。π0.5＋LIBERO 将 `overlap_actions=n′` 映射为外部 `eval.async_delay`，范围 `0≤n′≤n_action_steps`，默认 n=5。论文定义历史观测偏移；本 case 另行定义 `same_snapshot`（图像/state 同源）与 `current_until_available`（历史不足取当前观测）。[论文§3.1 与 B.1](https://arxiv.org/html/2606.28529v2)
+`paper_async`使用独立 case manifest；通用 v1 的 schedule 枚举保持原定义。π0.5＋LIBERO 将 `overlap_actions=n′` 映射为外部 `eval.async_delay`，范围 `0≤n′≤execute_horizon`，默认 n=5。论文定义历史观测偏移；本 case 另行定义 `same_snapshot`（图像/state 同源）与 `current_until_available`（历史不足取当前观测）。[论文§3.1 与 B.1](https://arxiv.org/html/2606.28529v2)
 
 [LingBot＋RoboTwin](../../benchmarks/static/lingbot_robotwin/README.md) 的有状态扩展同时延迟 KV/VAE 观测流：名义关键帧 k 取 max(0,k−n′)，负索引重复初始快照，保持观测时间单调；推理边界 t 的最新缓存观测为 t−n′。原生首块执行 16 条、后续 32 条，n′限制在 0..16。预测动作缓存条件沿用原始动作块，与测量 state 明确区分。该 case 仍串行执行，指令的物理时长可变，当前不据此生成固定 Tact 的论文加速比；具体约定随 manifest 和 `paper-async.json` 记录。
 
@@ -129,6 +129,6 @@ TISED 的分量拟合、选点与验证使用分开的配置/seed 或 held-out �
 
 ## KINETIX原生时间实现
 
-[KINETIX case](../../benchmarks/dynamic/kinetix/README.md) 使用专用 `kinetix-native-delay-run-v1`。默认 fine（native-blend）保持物理 dt、frame_skip、约束参数及控制边界终止；分数延迟用 process 后的执行器指令时间平均近似，槽内状态仍按原生网格求解。旧队列从零动作开始，无预取；宿主耗时独立于虚拟 release。每条控制记录观测来源与物理槽权重。
+[KINETIX case](../../benchmarks/dynamic/kinetix/README.md) 在 `case-manifest.json` 的 `options` 记录运行配置。默认 fine（native-blend）保持物理 dt、frame_skip、约束参数及控制边界终止；分数延迟用 process 后的执行器指令时间平均近似，槽内状态仍按原生网格求解。旧队列从零动作开始，无预取；宿主耗时独立于虚拟 release。每条控制记录观测来源与物理槽权重。
 
 coarse（legacy-round）保留控制周期取整对照，使用本 case 的 direct 启动规则。历史 RTC 预取协议与物理时间片细分按独立配置研究。

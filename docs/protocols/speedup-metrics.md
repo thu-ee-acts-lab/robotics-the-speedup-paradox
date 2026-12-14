@@ -1,8 +1,25 @@
 # 相对统一 baseline 的加速比
 
-用本页选择加速比的计算方式，并把推理耗时与闭环任务结果放在一起比较。公式参考 [The Speedup Paradox，arXiv:2606.28529v2](https://arxiv.org/pdf/2606.28529v2) 的 Eq.1–5 和成功条件统计 Eq.31，统一采用 **baseline 时间 / 当前配置时间**：大于 1 表示更快，小于 1 表示变慢，baseline 为 1。
+用本页选择加速比的计算方式，并把推理耗时与闭环任务结果放在一起比较。公式参考 [The Speedup Paradox，arXiv:2606.28529v3](https://arxiv.org/pdf/2606.28529v3) 的 Eq.1–5 和成功条件统计 Eq.34，统一采用 **baseline 时间 / 当前配置时间**：大于 1 表示更快，小于 1 表示变慢，baseline 为 1。
 
 同一个 case 中的量化、采样步数、cache 和异步配置使用共同 baseline。比较结果时，分别查看推理、动作块周期和完整任务的加速比。主表展示 `speedup_chunk_estimated`、`speedup_task_success`和 SR，模型内部收益看 `speedup_inference`。完整操作见 [实验指南](../hands-on.md)。
+
+## 论文符号与代码字段
+
+| 符号 | 统一字段 | 含义 |
+| --- | --- | --- |
+| s | `sampling_steps` | 一次推理的采样迭代次数 |
+| n | `execute_horizon` | 每个完整动作块的执行长度 |
+| n′ | `overlap_actions` | 静态策略使用的历史观测偏移 |
+| N | `chunk_count` | 每回合实际生成的动作块数，末块提前终止也计一次 |
+| Tinf | `inference_time_ms` | 声明来源的完整策略推理时间 |
+| Tact | `action_time_ms` | 论文模型中单条动作的执行时间 |
+| Tchunk | `cycle_time_ms` | 根据重叠深度估计的稳态周期 |
+| α | `latency_ratio_alpha` | 本配置的推理时间与基线的比值 |
+
+命令行用连字符，例如 `--execute-horizon`。Cosmos 和 π0.5 仍接受 `--n-action-steps`、`--num-inference-steps` 和 `--paper-*` 别名，KINETIX 仍接受 `--flow-steps`。调用上游模型时由适配器转换到对应框架的字段名。`action_horizon` 单独记录完整预测长度，RoboCasa 默认预测 32 条并执行 16 条。LingBot 首块执行 16 条指令，后续完整块执行 32 条，不为变长指令推算固定周期。
+
+原始回合中的 `inference_calls` 已改名为 `chunk_count`。汇总工具可读取旧日志，`successful_episodes.mean_chunk_count` 只统计成功回合，零成功时为空。计算器读取旧输入的 `n_actions`，新输入和输出统一使用 `execute_horizon`。
 
 ## 1. baseline 按实验案例固定
 
@@ -26,7 +43,7 @@ $$
 C_0=I_0+na.
 $$
 
-论文量化等模型内优化对应 `Cc=α I0+na`；执行感知优化对应 `Cc=I0+na−min(I0,ma)`。[论文 pp.3–4，Eq.1–3](https://arxiv.org/pdf/2606.28529v2#page=3)
+论文量化等模型内优化对应 `Cc=α I0+na`；执行感知优化对应 `Cc=I0+na−min(I0,ma)`。[论文 p.4，Eq.1–3](https://arxiv.org/pdf/2606.28529v3#page=4)
 
 为了同时表示量化、异步和组合，采用以下统一写法：
 
@@ -36,7 +53,7 @@ $$
 
 这是本仓合并论文两类周期模型的工程推导，假设规则重叠、固定动作长度和代表性推理成本。排队、通信与资源竞争通过测量或 trace 另行记录。
 
-静态 `paper_async` 按论文附录 B.1 回取 `t−n′` 观测，串行评估质量，上述周期单列为 `paper_model`。π0.5 默认 n=5、`Tact=1000/30 ms`，仿真步长独立设置。缺少 `Tinf` 时周期/加速比为空，质量实验仍可运行；`eval_s`单列宿主耗时。[论文§3.1 与 B.1](https://arxiv.org/html/2606.28529v2)
+静态 `paper_async` 按论文附录 B.1 回取 `t−n′` 观测，串行评估质量，上述周期单列为 `paper_model`。π0.5 默认 n=5、`Tact=1000/30 ms`，仿真步长独立设置。缺少 `Tinf` 时周期/加速比为空，质量实验仍可运行；`eval_s`单列宿主耗时。[论文§3.1 与 B.1](https://arxiv.org/html/2606.28529v3)
 
 | 配置 | `Ic` | `m` |
 | --- | --- | --- |
@@ -78,11 +95,11 @@ $$
 =\frac{N_0}{N_c}S_{\mathrm{chunk},c}}.
 $$
 
-帽号表示稳态模型估计，Nc 取自对应配置的任务统计。更多动作块可能抵消周期收益，形成论文中的 speedup paradox。[论文 p.4，Eq.4–5](https://arxiv.org/pdf/2606.28529v2#page=4)
+帽号表示稳态模型估计，Nc 取自对应配置的任务统计。更多动作块可能抵消周期收益，形成论文中的 speedup paradox。[论文 p.4，Eq.4–5](https://arxiv.org/pdf/2606.28529v3#page=4)
 
 ## 4. 成功条件均值与直接任务计时
 
-为对应论文附录 D.1，任务时间与 N 的默认统计范围是成功试验：[论文 p.23，Eq.31](https://arxiv.org/pdf/2606.28529v2#page=23)。直接任务加速比定义为：
+为对应论文附录 D.1，任务时间与 N 的默认统计范围是成功试验：[论文 p.26，Eq.34](https://arxiv.org/pdf/2606.28529v3#page=26)。直接任务加速比定义为：
 
 $$
 S_{\mathrm{task,succ},c}

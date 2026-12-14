@@ -38,8 +38,13 @@ def _validate(payload) -> tuple[dict, list[dict], dict]:
     common = {"format_version": "1.0", "synthetic": payload["synthetic"]}
     for field in ("case_id", "timing_scope", "clock_domain", "baseline_id"):
         common[field] = _text(_required(payload, field, "case"), field)
-    common["n_actions"] = _integer(
-        _required(payload, "n_actions", "case"), "n_actions", 1
+    horizon_key = (
+        "n_actions"
+        if "execute_horizon" not in payload and "n_actions" in payload
+        else "execute_horizon"
+    )
+    common["execute_horizon"] = _integer(
+        _required(payload, horizon_key, "case"), horizon_key, 1
     )
     common["action_time_ms"] = _positive(
         _required(payload, "action_time_ms", "case"), "action_time_ms"
@@ -64,8 +69,8 @@ def _validate(payload) -> tuple[dict, list[dict], dict]:
                 f"{context}.{field}",
                 1 if field == "trials" else 0,
             )
-        if run["overlap_actions"] > common["n_actions"]:
-            raise ValueError(f"{context}.overlap_actions must be <= n_actions")
+        if run["overlap_actions"] > common["execute_horizon"]:
+            raise ValueError(f"{context}.overlap_actions must be <= execute_horizon")
         if run["successes"] > run["trials"]:
             raise ValueError(f"{context}.successes must be <= trials")
         run["inference_time_ms"] = _positive(
@@ -102,7 +107,7 @@ def compare_speedups(payload: dict) -> dict:
     common, runs, baseline = _validate(payload)
     baseline_inference = baseline["inference_time_ms"]
     baseline_cycle = chunk_timing(
-        baseline_inference, common["n_actions"], common["action_time_ms"], 0
+        baseline_inference, common["execute_horizon"], common["action_time_ms"], 0
     )["cycle_time_ms"]
     baseline_sr = baseline["successes"] / baseline["trials"]
     chunk_field = "successful_chunk_count_mean"
@@ -119,7 +124,7 @@ def compare_speedups(payload: dict) -> dict:
         inference_ms = run["inference_time_ms"]
         timing = chunk_timing(
             inference_ms,
-            common["n_actions"],
+            common["execute_horizon"],
             common["action_time_ms"],
             run["overlap_actions"],
         )
@@ -226,7 +231,7 @@ def as_markdown(result: dict) -> str:
         f"case_id={_cell(result['case_id'])}; synthetic={str(result['synthetic']).lower()}",
         f"baseline_id={_cell(result['baseline_id'])}; estimate_model=paper_steady_state",
         f"timing_scope={_cell(result['timing_scope'])}; clock_domain={_cell(result['clock_domain'])}; "
-        f"n_actions={result['n_actions']}; action_time_ms={_cell(result['action_time_ms'])}",
+        f"execute_horizon={result['execute_horizon']}; action_time_ms={_cell(result['action_time_ms'])}",
         "",
         "Ratios > 1 mean faster. Estimates are not measured cycles; null means unavailable.",
         "",
