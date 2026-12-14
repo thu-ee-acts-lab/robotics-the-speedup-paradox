@@ -99,22 +99,9 @@ s=3、4 相对 s=5 的配对差值 95%区间为−1.50 至+2.35、−0.72 至+2.
 
 `flow_quality.py` 按任务并行并复用编译；三 GPU 总 wall time 约 99.6 分钟，未配套单 GPU 全矩阵基线。历史多 worker 曾提高吞吐却增加单回合耗时，两种指标分别测量。
 
-要检查评估本身能否更快，使用 `benchmark_eval.py` 对照 batch=1 的原路径和动作预处理 JIT。后者编译 motor/thruster 绑定、clip 和 select，物理内核与每步检查保持相同。这个选项只在 benchmark 中使用，`run.py` 和主质量扫描仍走原路径。
+以下历史对照比较 batch=1 的原路径和动作预处理 JIT。后者编译 motor/thruster 绑定、clip 和 select，物理内核与每步检查保持相同。当前运行入口和主质量扫描仍走原路径。
 
-```bash
-# Check that the selected GPU is idle before timing.
-nvidia-smi --query-gpu=index,utilization.gpu,memory.used --format=csv
-nvidia-smi --query-compute-apps=gpu_uuid,pid,process_name --format=csv
-
-"$ROBOTICS_KINETIX_PYTHON" -B -u benchmarks/dynamic/kinetix/benchmark_eval.py \
-  --policy-dir "$ROBOTICS_KINETIX_POLICY_DIR" --gpu 0 \
-  --level car_launch --flow-steps 5 --seeds 0,1,2,3 --repeats 3 \
-  --compare-preprocess --output-dir runs/dynamic/kinetix/eval-speed-001
-```
-
-`benchmark.json` 保存源码/关卡/checkpoint SHA256、Git 状态、运行栈、GPU/驱动、初始化、预热、回合时间与轨迹。`reference.pstats`／`reference_profile.txt` 为计时后独立 cProfile。省略 `--compare-preprocess` 测原路径，`--preprocess-jit` 测候选；加速比需要配对数据。
-
-每轮计时交替运行原实现和候选实现，然后在计时之外按 seed 记录完整状态、动作 hash 和语义事件。只有逐控制步轨迹一致、计时回合结果也一致时，才输出 `validated_speedup = reference rollout wall / candidate rollout wall`，否则填 null。
+每轮交替计时，再按相同 seed 对比控制轨迹和语义事件。只对逐控制步轨迹和终态均一致的结果计算加速比。
 
 计时包含 reset、完整回合和每步检查，排除冷启动/JIT、文件日志、录像、trace 与 cProfile。比较语义事件时，仅忽略 host policy 耗时。
 
@@ -153,33 +140,10 @@ RTX 6000 Ada、JAX 0.4.35/jaxlib 0.4.34 上的首次单任务正式配对测试�
 | trampoline | 1.240× | 通过 |
 | car_launch | 1.121× | 通过 |
 
-144 对计时结果都与对应 trace 匹配，检查覆盖每种实现的 4914 个状态和 1243 次模型输出。9 关通过全部检查；另 3 关虽然终态和步数相同，中间状态或动作 hash 仍有差异，所以保留原始耗时，并将有效加速比和整 12 关加速比填为 null。这组 4-seed 性能检查与 128-seed 质量实验分别报告。
+144 对计时结果都与对应 trace 匹配，检查覆盖每种实现的 4914 个状态和 1243 次模型输出。9 关通过全部检查；另 3 关虽然终态和步数相同，中间状态或动作仍有差异，所以保留原始耗时，并将有效加速比和整 12 关加速比填为 null。这组 4-seed 性能检查与 128-seed 质量实验分别报告。
 
-grasp_easy、seed0 诊断中，29 步的原始/JIT 预处理命令逐位相同，但两条路径各自重复运行也出现不同状态 hash；终态均成功、29 步。需将原生 GPU 重复性与优化差异分开定位。
+grasp_easy、seed0 诊断中，29 步的原始/JIT 预处理命令逐位相同，但两条路径在重复运行中都出现过状态差异；终态均成功、29 步。需将原生 GPU 重复性与优化差异分开定位。
 
 Jax2D 关节/碰撞包含重复索引 scatter 累加；[JAX 0.4.35说明](https://github.com/jax-ml/jax/blob/jax-v0.4.35/jax/_src/numpy/array_methods.py)指出并发更新顺序可能不确定。这是候选原因，首个差异算子尚待定位；现有检查阈值、solver、RNG 及物理参数保持不变。
-
-多任务结果可用标准库分析工具重新审查；绘图额外使用 Matplotlib：
-
-```bash
-# Each task directory contains the output of benchmark_eval.py --level TASK.
-"$ROBOTICS_KINETIX_PYTHON" -B benchmarks/dynamic/kinetix/analyze_eval_benchmarks.py \
-  --input runs/dynamic/kinetix/eval-speed-multitask-001
-```
-
-先打开 `analysis/report.md` 查看结果，再看 `task_metrics.csv` 和 `evaluation_speedup.png/.pdf`；完整数据在 `analysis/analysis.json`。分析器会从原始计时和 trace 重新核对来源、配置及一致性。
-
-缺少任务时用 `--allow-partial` 查看部分统计。所有任务完整且通过检查后，会同时给出 rollout 总时长之比和等任务权重几何平均。图中的线段表示三轮测量范围。
-
-复现单任务重复性诊断：
-
-```bash
-"$ROBOTICS_KINETIX_PYTHON" -B benchmarks/dynamic/kinetix/diagnose_eval_preprocess.py \
-  --policy-dir "$ROBOTICS_KINETIX_POLICY_DIR" --gpu 0 \
-  --level grasp_easy --flow-steps 5 --seed 0 --repeatability-trials 10 \
-  --output-dir runs/dynamic/kinetix/preprocess-diagnostic-001
-```
-
-工具先比较相同输入的预处理，再分别重复原始/候选回合，保存 hash、语义事件与源码身份。额外同步用于诊断，数据与性能样本分开。
 
 12 关原路径中，模型调用 host span 约 3.30%、环境约 96.29%；保持其余工作不变，消除全部模型调用的理想上界为 1.034×。后续重点是 host 调度/同步与批量执行，保留原生物理、独立随机流和每步首次终止/finite 检查，并先区分原生数值波动与优化差异。

@@ -41,7 +41,7 @@ flowchart LR
 
 仓内采用 [PCHIP 质量插值与 Hill 或常数延迟拟合](../benchmarks/dynamic/kinetix/studies/fitting.py)，coarse 模式按控制周期查表。默认四任务各用 512 个配对 seed。论文图 6 使用三任务、每条件 1024 个 seed 和另一组拟合函数。
 
-[记录读取模块](../benchmarks/dynamic/kinetix/studies/records.py) 支持当前的嵌套 `options` 和旧版平铺清单。旧回合的 `flow_steps` 和 `inference_calls` 读入时映射为 `sampling_steps` 和 `chunk_count`。硬件 CSV 也接受旧列名 `flow_steps`。新版研究计划使用可读编号，旧实验可复用零延迟回合，需重新生成计划。复用按 checkpoint 路径、任务设置、实际延迟和 seed 覆盖核对，路径相同的文件内容变化无法检测。请保留原始数据目录。
+[记录读取模块](../benchmarks/dynamic/kinetix/studies/records.py) 支持当前的嵌套 `options` 和旧版平铺清单。旧回合的 `flow_steps` 和 `inference_calls` 读入时映射为 `sampling_steps` 和 `chunk_count`。硬件 CSV 也接受旧列名 `flow_steps`。新版研究计划使用可读编号，旧实验可复用零延迟回合，需重新生成计划。复用按 checkpoint 路径、任务设置、实际延迟和 seed 覆盖核对。
 
 ## 时间与实验条件
 

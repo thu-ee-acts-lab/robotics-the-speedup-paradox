@@ -253,9 +253,6 @@ def execute(plan):
                     **row,
                     "env_seed": seed,
                     "description": simulator.description,
-                    "initial_observation_sha256": simulator.metadata[
-                        "initial_observation_sha256"
-                    ],
                 }
             )
             next_seed = seed + 1

@@ -45,6 +45,6 @@ walker/half-cheetah 的零延迟质量对上述物理细分敏感。比较轻量
 
 实际模型、环境、物理核心、关卡与渲染素材迁入 `robotics_bench.dynamic.kinetix`，内部使用私有包名。JAX、Flax、通用环境接口和渲染库仍是正常 Python 依赖。原始 checkpoint 是独立资源。
 
-迁入的运行依赖闭包保留 MIT 版权与原文件 hash；省略重复定义和训练/云端保存函数。原生端点等价检查验证移植后的物理计算。
+迁入的源码保留 MIT 版权和上游文件路径，省略重复定义和训练、云端保存函数。原生端点等价检查验证移植后的物理计算。
 
 CLI 和产物见[KINETIX case](../benchmarks/dynamic/kinetix/README.md)，分步实验见[实操指南](hands-on.md#dynamic)。小时间片研究保持独立分支与独立协议。

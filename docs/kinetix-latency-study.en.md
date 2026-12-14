@@ -41,7 +41,7 @@ The commands below run the predictor provided in this repository. See [the imple
 
 This workflow uses [PCHIP interpolation and Hill or constant delay fits](../benchmarks/dynamic/kinetix/studies/fitting.py), with a lookup table for coarse delays. The default study uses four tasks and 512 paired seeds per cell. Figure 6 uses three tasks, 1,024 seeds per cell and different response families.
 
-The [record reader](../benchmarks/dynamic/kinetix/studies/records.py) accepts nested `options` and older flat run manifests. It maps `flow_steps` to `sampling_steps` and `inference_calls` to `chunk_count` when reading older trials. Hardware CSV files also accept `flow_steps`. Re-plan older studies with the original quality trials to use the new execution IDs. Reuse checks checkpoint paths, task settings, effective delays and seed coverage. Keep the source files unchanged because in-place replacements can go undetected.
+The [record reader](../benchmarks/dynamic/kinetix/studies/records.py) accepts nested `options` and older flat run manifests. It maps `flow_steps` to `sampling_steps` and `inference_calls` to `chunk_count` when reading older trials. Hardware CSV files also accept `flow_steps`. Re-plan older studies with the original quality trials to use the new execution IDs. Reuse checks checkpoint paths, task settings, effective delays and seed coverage.
 
 ## Timing and experiment conditions
 

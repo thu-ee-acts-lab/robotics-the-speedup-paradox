@@ -10,7 +10,7 @@
 
 | 固定项 | 需要保存的内容 |
 | --- | --- |
-| 基础模型 | 架构、同源 checkpoint hash、adapter、processor版本/hash、预处理/action normalization |
+| 基础模型 | 架构、checkpoint、adapter 和 processor 版本、预处理与动作归一化 |
 | 任务场景 | simulator及依赖版本、任务定义、资产、初始状态集合、外部扰动 |
 | 执行语义 | control/physics dt、预测 horizon、实际执行长度、采样/接管/欠载规则 |
 | 生成参数 | denoise/refinement steps、基础采样策略；不与量化一起隐式改变 |
@@ -18,7 +18,7 @@
 | 硬件条件 | 设备、功耗/频率、软件、资源共部署、计时边界、warmup与采样方法 |
 | 随机输入 | 初始场景、环境随机流、policy噪声、延迟随机流；各自独立记录 |
 
-“同一模型”指相同架构与共同基础 checkpoint。packed 权重独立记录 hash、校准和量化配置；校准/调参与最终评估使用分开的数据。
+“同一模型”指相同架构与共同基础 checkpoint。对打包权重记录格式、校准和量化配置。校准、调参和最终评估使用分开的数据。
 
 “同一场景”指相同任务、初态、环境规律和可比随机输入。闭环动作可产生不同后续观测/轨迹；固定录制观测则属于单独的离线 replay 实验。
 

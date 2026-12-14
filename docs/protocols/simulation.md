@@ -35,7 +35,7 @@
 
 最小 envelope 为 `schema_version, run_id, episode_id, event_seq, event_type, clock_domain, timestamp_ns`。进程另记 `process_id, monotonic_origin`；跨机器时间差需时钟对齐方法及误差，否则仅计算各域内部 duration。
 
-关键关联字段：`observation_id, request_id, chunk_id, action_index, sim_tick`。配置和 artifact 用独立 manifest 存储并通过 hash 关联，事件中无需重复塞入完整配置。
+关键关联字段：`observation_id, request_id, chunk_id, action_index, sim_tick`。运行配置写入 manifest，事件通过 `run_id` 关联运行记录。
 
 | 事件 | 时刻的定义 | 最少附加数据 |
 | --- | --- | --- |
@@ -85,7 +85,7 @@ episode reset 增加 epoch；旧 epoch 的 Future 即使完成也必须丢弃。
 
 ## 可复现实验 manifest
 
-每个 run 保存：代码 SHA/dirty patch hash、配置 hash、模型 checkpoint hash、adapter/backend 版本、量化 layer manifest/calibration/pack hash、软件环境、GPU/CPU/驱动/功耗/频率/热状态、warmup 与测量次数、任务与 reset seed 清单、控制/物理 dt、chunk 长度、执行长度、协议版本、delay source 与采样 seed、队列/过期规则、预算及成功判据。
+每次运行记录模型与 checkpoint、adapter 和 backend 版本、量化层与校准配置、运行设备、预热与测量次数。闭环评估还记录任务和 seed、控制与物理 dt、预测和执行长度、延迟来源、队列与过期规则、预算和成功判据。
 
 delay profile 附带 scope（仅 forward 或完整 perception→action pipeline）、硬件、输入形状、精度、denoise step、预热方法、原始样本。均值重放、IID 重采样、保序 trace 重放应作为不同实验；发生时间相关抖动时只保存均值无法重现尾部风险。远程网络延迟单列。设备 label 不足以唯一标识 profile。
 

@@ -57,38 +57,15 @@ def build_plan(args):
     return plan
 
 
-def check_reference(reference: str | Path, index: int, actual: dict) -> None:
-    expected = json.loads(
-        (
-            Path(reference) / "initializations" / f"{index:06d}" / "episode.json"
-        ).read_text()
-    )
-    keys = (
-        "task",
-        "init_state_id",
-        "env_seed",
-        "layout_id",
-        "style_id",
-        "description",
-        "initial_state_sha256",
-        "initial_xml_sha256",
-        "initial_observation_sha256",
-    )
-    mismatch = [key for key in keys if expected.get(key) != actual.get(key)]
-    if mismatch:
-        raise RuntimeError(f"Episode initialization differs from reference: {mismatch}")
-
-
 def _request_handler(run, simulator, item):
     index = item["init_state_id"]
 
     def on_request(request):
         if request["inference_index"] == 1:
-            simulator.save_initialization(
-                run.output / "initializations" / f"{index:06d}"
-            )
+            folder = Path("initializations") / f"{index:06d}"
+            simulator.save_initialization(run.output / folder)
             if reference := run.manifest["reference_run"]:
-                check_reference(reference, index, simulator.episode_metadata)
+                simulator.check_reference(Path(reference) / folder)
         run.log_event(item, request)
 
     return on_request
@@ -129,18 +106,7 @@ def execute(plan):
                 item,
                 on_request=_request_handler(run, simulator, item),
             )
-            metadata = simulator.episode_metadata
-            run.record(
-                {
-                    **item,
-                    **row,
-                    "description": simulator.description,
-                    "initial_state_sha256": metadata["initial_state_sha256"],
-                    "initial_observation_sha256": metadata[
-                        "initial_observation_sha256"
-                    ],
-                }
-            )
+            run.record({**item, **row, "description": simulator.description})
 
 
 def main(argv: list[str] | None = None) -> int:

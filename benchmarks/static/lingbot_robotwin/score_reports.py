@@ -2,7 +2,6 @@
 
 import argparse
 import csv
-import hashlib
 import json
 import math
 from pathlib import Path
@@ -131,7 +130,7 @@ def _stability(metrics, name):
     }
 
 
-def score_episode(report, config, source_sha256):
+def score_episode(report, config):
     """Validate one evaluator report and expose its episode-level metrics."""
     if not isinstance(report, dict):
         raise ValueError("episode report must be an object")
@@ -231,7 +230,6 @@ def score_episode(report, config, source_sha256):
         "task_endpoint_compute_s": task_endpoint_compute,
         "task_endpoint_plus_control_s": task_endpoint_plus_control,
         **stability,
-        "source_sha256": source_sha256,
     }
     episode["_chunk_rows"] = chunk_rows
     return episode
@@ -257,11 +255,10 @@ def load_group(config, path):
         raise ValueError(f"no *_analysis.json reports found for {config}")
     reports = []
     for report_path in paths:
-        raw = report_path.read_bytes()
         report = _read_json(report_path)
         if not isinstance(report, dict):
             raise ValueError(f"{report_path} must contain one episode object")
-        reports.append((report, hashlib.sha256(raw).hexdigest()))
+        reports.append(report)
     return reports
 
 
@@ -286,25 +283,7 @@ def load_manifest(path):
         reports = group.get("reports")
         if not isinstance(reports, list) or not reports:
             raise ValueError(f"groups[{group_index}].reports must be nonempty")
-        result.append(
-            (
-                config,
-                [
-                    (
-                        report,
-                        hashlib.sha256(
-                            json.dumps(
-                                report,
-                                ensure_ascii=False,
-                                allow_nan=False,
-                                sort_keys=True,
-                            ).encode()
-                        ).hexdigest(),
-                    )
-                    for report in reports
-                ],
-            )
-        )
+        result.append((config, reports))
     baseline = _config_label(data.get("baseline_config"), "baseline_config")
     return result, baseline, data["synthetic"]
 
@@ -521,9 +500,9 @@ def main(argv=None):
                 args.synthetic,
             )
         episodes = [
-            score_episode(report, config, digest)
+            score_episode(report, config)
             for config, reports in groups
-            for report, digest in reports
+            for report in reports
         ]
         rows = summarize(episodes, baseline)
         write_outputs(args.output, episodes, rows, baseline, synthetic)

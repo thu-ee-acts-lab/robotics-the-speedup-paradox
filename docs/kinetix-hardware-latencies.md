@@ -50,7 +50,7 @@ CSV 保留三个进程均值，可按上式复算；600 次调用的合并均值
 
 来源为 `kinetix-native-delay-clock` 工作区的 **4 份快照、60 份原始计时 JSON**，覆盖 s=1～5 及对应 `flowN-repeat0/1/2.json`。归档核对精度、batch、预热次数、开关和随机权重，并重算进程均值的中位数。
 
-CSV 中的 `snapshot_file` 和 `snapshot_sha256` 可以定位原快照，`process_mean_*_ms` 用于复算表中数值。原始日志和 checkpoint 保存在本地。
+CSV 的 `snapshot_file` 记录原快照文件名。用 `process_mean_*_ms` 三列的中位数即可复算表中时延。原始日志和 checkpoint 保存在本地。
 
 ## 使用约定
 

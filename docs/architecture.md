@@ -71,7 +71,7 @@ KINETIX 每次读取 symbolic 观测并预测 8 条动作，执行前 4 条后�
 | [Cosmos RoboCasa入口](../benchmarks/static/cosmos_robocasa/run.py) | 固定任务/场景清单、初始化保存和reference比对 |
 | [LingBot RoboTwin入口](../benchmarks/static/lingbot_robotwin/run.py) | 双环境模型worker启停、RoboTwin仿真与缓存调度 |
 | [Cosmos引擎](../src/robotics_bench/static/engines/cosmos.py) | 原生模型加载、统计量和T5、图像预处理、动作块推理 |
-| [模型执行代码](../src/robotics_bench/models/) | PI0.5、Cosmos 与 DynamicVLA 主要 forward；不反向依赖优化层，各目录记录来源哈希 |
+| [模型执行代码](../src/robotics_bench/models/) | PI0.5、Cosmos 与 DynamicVLA 主要 forward；不反向依赖优化层，各目录记录上游来源和改动 |
 | [优化适配](../src/robotics_bench/optimizations/) / [算子](../src/robotics_kernels/README.md) | 实例范围开关、单向注入 BF16 融合、图缓存和显式低精度后端 |
 | [推理实验](../benchmarks/inference/README.md) / [profile分类](../benchmarks/inference/breakdown.py) | 完整policy调用计时、数值比较、实测ledger和CUDA内核分类 |
 | [LIBERO adapter](../src/robotics_bench/static/simulators/libero.py) | 任务初态、环境reset/step、成功与渲染 |
@@ -134,7 +134,7 @@ Cosmos 的 `paper_async` 在控制步 t 读取 t−n′ 时刻的图像和 propr
 
 ## 6. 配置、结果与契约的边界
 
-`run.sh` 选定解释器，CLI 读取资源路径和实验参数。先用 `--dry-run` 检查配置，再执行实验；运行结束后查看 manifest、权重加载检查、逐回合结果和汇总。RoboCasa 还保存初始状态、XML 和观测 hash，可用 `--reference-run` 对照起点。
+`run.sh` 选定解释器，CLI 读取资源路径和实验参数。先用 `--dry-run` 检查配置，再执行实验；运行结束后查看 manifest、权重加载检查、逐回合结果和汇总。RoboCasa 用 `--reference-run` 直接核对初始物理状态、场景 XML 和任务信息。
 
 各 case 按自身 manifest 与回合记录格式输出，统计工具按对应格式读取回合记录。
 

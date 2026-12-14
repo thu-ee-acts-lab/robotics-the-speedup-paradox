@@ -334,7 +334,7 @@ Cosmos saves `run.log`; PI0.5 console output can use the same `tee` pattern. Sta
 ## 7. Readiness checks and troubleshooting
 
 1. **Imports:** the selected interpreter imports its framework and simulator dependencies.
-2. **Preflight:** `--dry-run` resolves model, source, task and asset paths. It may hash large files.
+2. **Preflight:** `--dry-run` resolves model, source, task and asset paths.
 3. **One episode:** run the same command without `--dry-run`, selecting idle GPUs. Inspect completion, first observation, requests and summary before a larger batch.
 
 | Symptom | Next action |
