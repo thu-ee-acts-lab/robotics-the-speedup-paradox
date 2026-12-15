@@ -36,13 +36,21 @@ def parser():
     p.add_argument("--episodes", type=int, default=1)
     p.add_argument("--seed", type=int, default=42)
     p.add_argument(
-        "--num-steps", type=int, help="Override native flow refinement steps"
+        "--sampling-steps",
+        "--num-steps",
+        type=int,
+        help="Action-expert sampling steps (s)",
     )
     p.add_argument(
         "--object-speed-scale",
         type=float,
         default=1.0,
         help="Target initial velocity multiplier",
+    )
+    p.add_argument(
+        "--episode-seed-mode",
+        action="store_true",
+        help="Pair model sampling with each simulator trial seed",
     )
     p.add_argument("--rotation", choices=("euler", "rotvec", "quat"), default="euler")
     p.add_argument(
@@ -87,6 +95,13 @@ def build_plan(args):
     config = read(Path(paths["checkpoint"]) / "config.json")
     if args.streaming and config.get("chunk_size") != config.get("n_action_steps"):
         raise ValueError("Native streaming requires chunk_size == n_action_steps")
+    sampling_steps = (
+        args.sampling_steps
+        if args.sampling_steps is not None
+        else config.get("num_steps", 10)
+    )
+    if sampling_steps < 1 or args.episodes < 1:
+        raise ValueError("Require positive sampling steps and episodes")
     _, motion = scale_object_speed(read(paths["env_cfg"]), args.object_speed_scale)
     output = args.output_dir.expanduser().absolute()
     if output.exists():
@@ -149,8 +164,9 @@ def build_plan(args):
     ]
     if args.streaming:
         client.append("--streaming")
-    if args.num_steps is not None:
-        client.extend(["--num-steps", str(args.num_steps)])
+    client.extend(["--num-steps", str(sampling_steps)])
+    if args.episode_seed_mode:
+        client.append("--episode-seed-mode")
     source = Path(__file__).resolve().parents[3]
     env = {
         "PYTHONPATH": str(source),
@@ -164,9 +180,8 @@ def build_plan(args):
         episodes=args.episodes,
         seed=args.seed,
         rotation=args.rotation,
-        num_steps=args.num_steps
-        if args.num_steps is not None
-        else config.get("num_steps"),
+        sampling_steps=sampling_steps,
+        episode_seed_mode=args.episode_seed_mode,
         object_speed_scale=args.object_speed_scale,
         n_action_steps=config["n_action_steps"],
         action_horizon=config["chunk_size"],

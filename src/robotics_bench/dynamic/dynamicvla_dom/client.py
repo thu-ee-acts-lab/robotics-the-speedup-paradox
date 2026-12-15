@@ -31,6 +31,7 @@ def run(args):
         num_steps=args.num_steps,
         rotation=args.rotation,
         seed=args.seed,
+        episode_seed_mode=args.episode_seed_mode,
     )
     context = zmq.Context()
     obs = context.socket(zmq.SUB)
@@ -202,6 +203,7 @@ def main():
         "--rotation", choices=("euler", "rotvec", "quat"), default="euler"
     )
     parser.add_argument("--streaming", action="store_true")
+    parser.add_argument("--episode-seed-mode", action="store_true")
     parser.add_argument("--timeout", type=float, default=600)
     args = parser.parse_args()
     try:

@@ -68,6 +68,8 @@ def worker(checkpoint, config, mailbox, results, events, stop):
             if requested_epoch is not None:
                 policy.reset()
                 epoch = requested_epoch
+                if getattr(config, "episode_seed_mode", False):
+                    torch.manual_seed(config.runtime_seed + epoch)
                 events.put({"kind": "reset_ack", "episode_id": epoch})
             latest = mailbox.pop("obs", None)
             if latest is None:

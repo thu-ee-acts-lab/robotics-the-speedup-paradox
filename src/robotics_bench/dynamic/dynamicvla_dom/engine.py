@@ -16,11 +16,13 @@ class DynamicVLAEngine:
         num_steps=None,
         rotation="euler",
         seed=None,
+        episode_seed_mode=False,
     ):
         self.checkpoint = Path(checkpoint).expanduser().resolve()
         if rotation not in ("quat", "rotvec", "euler"):
             raise ValueError("Unsupported action rotation representation")
         self.seed = seed
+        self.episode_seed_mode = episode_seed_mode
         self.rotation = rotation
         self.streaming = bool(streaming)
         self.device = str(device)
@@ -72,6 +74,7 @@ class DynamicVLAEngine:
             raise RuntimeError(f"Requested device {self.device} is unavailable")
         config.device = self.device
         config.runtime_seed = self.seed
+        config.episode_seed_mode = self.episode_seed_mode
         self._offsets = (raw.get("delta_timestamps") or {}).get("observation", [0])
         if len(self._offsets) != config.n_obs_steps or any(
             type(x) is not int or x > 0 for x in self._offsets
@@ -130,6 +133,10 @@ class DynamicVLAEngine:
         self._record_events(drain(self.policy))
         if self.streaming:
             self._record_events(reset_episode(self.policy, episode_id))
+        elif self.episode_seed_mode:
+            import torch
+
+            torch.manual_seed(self.seed + episode_id)
         self.policy.reset()
         self.policy._episode_id = episode_id
         self.episode_id = episode_id
