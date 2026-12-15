@@ -5,8 +5,9 @@ from bisect import bisect_right
 from collections import defaultdict
 import json
 from pathlib import Path
-import shutil
 import re
+import shutil
+import subprocess
 from statistics import fmean
 
 from build_real_cases import DATA_DIR, read_jsonl
@@ -60,7 +61,39 @@ def timeline(controls, selections, dt):
     )
 
 
-def read_trials(root, videos):
+def export_video(source, dest):
+    if dest.suffix == ".mp4":
+        shutil.copy2(source, dest)
+    else:
+        # Chromium builds without H.264 support can still play the same frames.
+        subprocess.run(
+            [
+                "ffmpeg",
+                "-loglevel",
+                "error",
+                "-y",
+                "-i",
+                str(source),
+                "-an",
+                "-c:v",
+                "libvpx-vp9",
+                "-threads",
+                "2",
+                "-deadline",
+                "realtime",
+                "-cpu-used",
+                "5",
+                "-crf",
+                "26",
+                "-b:v",
+                "0",
+                str(dest),
+            ],
+            check=True,
+        )
+
+
+def read_trials(root, videos, *, webm=False):
     """Pair only complete, unmodified sequential runs by scene and trial seed."""
     pairs = {}
     devices = set()
@@ -105,8 +138,9 @@ def read_trials(root, videos):
             video = run / f"episode-{i:06d}.mp4"
             url = None
             if video.exists():
-                filename = f"dom-cr-{task}-{seed}-{key}.mp4"
-                shutil.copy2(video, videos / filename)
+                ext = "webm" if webm else "mp4"
+                filename = f"dom-cr-{task}-{seed}-{key}.{ext}"
+                export_video(video, videos / filename)
                 url = f"./data/videos/{filename}"
             pair["runs"][key] = dict(
                 **side,
@@ -132,6 +166,11 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("runs", type=Path)
     parser.add_argument("--data-dir", type=Path, default=DATA_DIR)
+    parser.add_argument(
+        "--webm",
+        action="store_true",
+        help="Encode VP9 with FFmpeg for browsers without H.264",
+    )
     args = parser.parse_args()
     videos = args.data_dir / "videos"
     videos.mkdir(parents=True, exist_ok=True)
@@ -139,7 +178,7 @@ def main():
     cases = (
         json.loads(path.read_text()) if path.exists() else {"static": [], "dynamic": []}
     )
-    case = read_trials(args.runs, videos)
+    case = read_trials(args.runs, videos, webm=args.webm)
     cases["dynamic"] = [case] + [c for c in cases["dynamic"] if c["id"] != case["id"]]
     tmp = path.with_suffix(".tmp")
     tmp.write_text(json.dumps(cases, ensure_ascii=False, allow_nan=False) + "\n")
