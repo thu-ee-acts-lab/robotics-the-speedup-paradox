@@ -262,10 +262,8 @@ def run_episode(
             time.sleep(step_dt - step_time)
         success = bool(term_manager.get_term(done_term).all())
         if success or bool(term_manager.dones.all()):
-            if accepted == 0:
-                raise RuntimeError(
-                    "Episode terminated without receiving a model action; not a policy failure"
-                )
+            # The runner distinguishes a starved policy from missing generation
+            # evidence after the client has drained any in-flight call at reset.
             termination_terms = [
                 name
                 for name in term_manager.active_terms
