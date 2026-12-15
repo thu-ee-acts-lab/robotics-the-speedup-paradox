@@ -11,6 +11,7 @@
     href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500;600&family=Newsreader:opsz,wght@6..72,400;6..72,500&family=Noto+Sans+SC:wght@400;500;600&family=Noto+Serif+SC:wght@400;500&display=swap"
   />
   <link rel="stylesheet" href="./styles.css" />
+  <link rel="stylesheet" href="./dom-cr.css" />
 </head>
 <body>
   <div class="page">
@@ -44,29 +45,34 @@
       </div>
     </section>
 
-    <main class="split">
-      <section id="col-left" class="col">
-        <header class="col-head">
-          <h2 data-title></h2>
-          <span class="col-meta" data-meta></span>
-        </header>
-        <div class="timeline-box" data-timeline></div>
-        <div class="video-box">
-          <video muted playsinline autoplay preload="auto"></video>
-        </div>
-      </section>
+    <div class="workspace">
+      <aside id="dom-cr" hidden></aside>
+      <main class="split">
+        <section id="col-left" class="col">
+          <header class="col-head">
+            <h2 data-title></h2>
+            <span class="col-meta" data-meta></span>
+          </header>
+          <div class="timeline-box" data-timeline></div>
+          <div class="video-box">
+            <video muted playsinline autoplay preload="auto"></video>
+            <span data-placeholder hidden></span>
+          </div>
+        </section>
 
-      <section id="col-right" class="col">
-        <header class="col-head">
-          <h2 data-title></h2>
-          <span class="col-meta" data-meta></span>
-        </header>
-        <div class="timeline-box" data-timeline></div>
-        <div class="video-box">
-          <video muted playsinline autoplay preload="auto"></video>
-        </div>
-      </section>
-    </main>
+        <section id="col-right" class="col">
+          <header class="col-head">
+            <h2 data-title></h2>
+            <span class="col-meta" data-meta></span>
+          </header>
+          <div class="timeline-box" data-timeline></div>
+          <div class="video-box">
+            <video muted playsinline autoplay preload="auto"></video>
+            <span data-placeholder hidden></span>
+          </div>
+        </section>
+      </main>
+    </div>
 
     <footer class="legend">
       <span class="lg"><i class="sw sw-infer"></i><span data-i18n="lgInfer">模型推理</span></span>
