@@ -43,6 +43,7 @@ class DynamicVLAEngine:
         self._events = []
         self._counts = {}
         self._action_calls = 0
+        self.first_window = None
 
     def load(self):
         if self.policy is not None:
@@ -158,6 +159,7 @@ class DynamicVLAEngine:
         self._history.clear()
         self._valid_observations = 0
         self._action_calls = 0
+        self.first_window = None
 
     def remember(self, observation):
         if observation.get("episode_id", self.episode_id) != self.episode_id:
@@ -187,6 +189,8 @@ class DynamicVLAEngine:
             )
             for offset in self._offsets
         ]
+        if self.first_window is None:
+            self.first_window = selected
         batch = transform_observations(
             selected,
             self.rotation,

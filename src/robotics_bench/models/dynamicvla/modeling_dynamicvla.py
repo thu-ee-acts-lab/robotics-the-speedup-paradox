@@ -423,10 +423,6 @@ class DynamicVLAPolicy(PreTrainedPolicy):
         ):
             # IMPORTANT: To align the inference time with the simulation time
             sleep_time = inference_time * (batch["dt_scale"] - 1)
-            logging.info(
-                "[Step%03d] Inference Time: %.4fs; Sleep Time: %.4fs"
-                % (batch["index"], inference_time, sleep_time)
-            )
             pacing_started = time.perf_counter()
             time.sleep(sleep_time)
             pacing_seconds = time.perf_counter() - pacing_started

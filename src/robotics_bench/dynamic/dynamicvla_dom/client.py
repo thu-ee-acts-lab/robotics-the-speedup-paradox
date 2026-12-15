@@ -7,11 +7,19 @@ import time
 import traceback
 
 from robotics_bench.case_run import write_json
+from .observations import save_observations
 
 
-def append(stream, value):
-    stream.write(json.dumps(value, allow_nan=False) + "\n")
-    stream.flush()
+def save_episode(output, episode, initial, window, ledgers):
+    """No serialization or filesystem writes while the simulator is stepping."""
+    snapshots = output / "observations"
+    save_observations(snapshots / f"{episode:06d}.npz", [initial])
+    if window:
+        save_observations(snapshots / f"{episode:06d}-window.npz", window)
+    for stream, rows in ledgers:
+        stream.writelines(json.dumps(row, allow_nan=False) + "\n" for row in rows)
+        stream.flush()
+        rows.clear()
 
 
 def run(args):
@@ -54,19 +62,20 @@ def run(args):
     try:
         engine.load()
         write_json(output / "engine.json", engine.describe())
-        actions.send_pyobj({"vla": "dynamicvla-native", "epoch": 0})
-        last_received = time.monotonic()
+        requests, delivered = [], []
+        initial = None
         with (
-            (output / "requests.jsonl").open("x") as requests,
-            (output / "client-actions.jsonl").open("x") as delivered,
+            (output / "requests.jsonl").open("x") as request_file,
+            (output / "client-actions.jsonl").open("x") as action_file,
         ):
+            actions.send_pyobj({"vla": "dynamicvla-native", "epoch": 0})
+            last_received = time.monotonic()
             while len(finished) < args.episodes:
                 if engine.use_worker and active is not None:
                     packet = engine.poll_chunk()
                     if packet is not None:
                         actions.send_pyobj(packet)
-                        append(
-                            delivered,
+                        delivered.append(
                             {
                                 "kind": "chunk_sent",
                                 "episode_id": active,
@@ -112,12 +121,9 @@ def run(args):
                         raise RuntimeError(
                             "Episode terminated without a model observation"
                         )
-                    for event in engine.finish_episode():
-                        append(requests, event)
-                    for event in message.get("arrivals", []):
-                        append(requests, event)
-                    append(
-                        delivered,
+                    requests.extend(engine.finish_episode())
+                    requests.extend(message.get("arrivals", []))
+                    delivered.append(
                         {
                             "kind": "terminal",
                             "episode_id": episode,
@@ -125,6 +131,14 @@ def run(args):
                             "received_wall_s": time.perf_counter(),
                         },
                     )
+                    save_episode(
+                        output,
+                        episode,
+                        initial,
+                        engine.first_window,
+                        [(request_file, requests), (action_file, delivered)],
+                    )
+                    initial = None
                     finished.add(episode)
                     active = None
                     actions.send_pyobj({"ack": True, "episode_id": episode})
@@ -136,35 +150,7 @@ def run(args):
                         )
                     engine.reset(episode_id=episode)
                     active = episode
-                    snapshots = output / "observations"
-                    snapshots.mkdir(exist_ok=True)
-                    arrays = {
-                        key: value
-                        for key, value in message.items()
-                        if key.startswith("observation.images.")
-                    }
-                    arrays.update(
-                        {
-                            f"end_effector.{key}": value
-                            for key, value in message["observation.state"][
-                                "end_effector"
-                            ].items()
-                        }
-                    )
-                    np.savez(snapshots / f"{episode:06d}.npz", **arrays)
-                    write_json(
-                        snapshots / f"{episode:06d}.json",
-                        {
-                            key: message[key]
-                            for key in (
-                                "episode_id",
-                                "index",
-                                "task",
-                                "sim_time_s",
-                                "step_dt_s",
-                            )
-                        },
-                    )
+                    initial = message
                 begin = time.perf_counter()
                 action = None
                 if args.streaming or args.virtual:
@@ -180,8 +166,7 @@ def run(args):
                 else:
                     action = engine.select_action(message)
                 end = time.perf_counter()
-                for event in engine.drain_events():
-                    append(requests, event)
+                requests.extend(engine.drain_events())
                 if action is not None:
                     if action.shape != (1, 8) or not np.isfinite(action).all():
                         raise ValueError("Model returned invalid DOM action")
@@ -193,8 +178,7 @@ def run(args):
                             **engine.last_action_metadata,
                         }
                     )
-                append(
-                    delivered,
+                delivered.append(
                     {
                         "kind": "observation_processed"
                         if args.streaming or args.virtual
