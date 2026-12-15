@@ -144,22 +144,49 @@ class DynamicVLAEngine:
     def reset(self, episode_id=None):
         if episode_id is None:
             episode_id = self.episode_id + 1
-        from robotics_bench.models.dynamicvla.streaming import drain, reset_episode
+        from robotics_bench.models.dynamicvla.streaming import (
+            drain,
+            reset_episode,
+            seed_rng,
+        )
 
         self._record_events(drain(self.policy))
         if self.use_worker:
             self._record_events(reset_episode(self.policy, episode_id))
-        elif self.episode_seed_mode:
-            import torch
-
-            torch.manual_seed(self.seed + episode_id)
         self.policy.reset()
+        if self.seed is not None and (
+            episode_id == 0 or (episode_id > 0 and self.episode_seed_mode)
+        ):
+            seed_rng(self.seed + episode_id)
         self.policy._episode_id = episode_id
         self.episode_id = episode_id
         self._history.clear()
         self._valid_observations = 0
         self._action_calls = 0
         self.first_window = None
+
+    def warmup(self, observation, timeout):
+        """Run one real observation through the configured path, then fence episode 0."""
+        self.reset(-1)
+        if self.streaming or self.virtual:
+            packet = self.submit(observation)
+            deadline = time.monotonic() + timeout
+            while packet is None:
+                if time.monotonic() >= deadline:
+                    raise TimeoutError("DynamicVLA warmup timed out")
+                packet = self.poll_chunk()
+                if packet is None:
+                    time.sleep(0.001)
+        else:
+            packet = dict(
+                episode_id=-1,
+                observation_index=observation["index"],
+                action=self.select_action(observation),
+            )
+        self.reset(0)
+        self._events.clear()
+        self._counts.clear()
+        return packet
 
     def remember(self, observation):
         if observation.get("episode_id", self.episode_id) != self.episode_id:
@@ -175,7 +202,9 @@ class DynamicVLAEngine:
         )
 
         self.remember(observation)
-        if self._valid_observations <= 3 or not observation.get("predict", True):
+        if (
+            self.episode_id >= 0 and self._valid_observations <= 3
+        ) or not observation.get("predict", True):
             return None
         # Offsets are simulator steps, even when transport skips a message.
         selected = [
