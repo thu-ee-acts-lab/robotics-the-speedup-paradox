@@ -31,6 +31,9 @@ def run(args):
         num_steps=args.num_steps,
         rotation=args.rotation,
         seed=args.seed,
+        extra_delay_ms=args.extra_delay_ms,
+        target_latency_ms=args.target_latency_ms,
+        measure_inference=args.measure_inference,
         episode_seed_mode=args.episode_seed_mode,
     )
     context = zmq.Context()
@@ -205,6 +208,9 @@ def main():
         "--rotation", choices=("euler", "rotvec", "quat"), default="euler"
     )
     parser.add_argument("--streaming", action="store_true")
+    parser.add_argument("--extra-delay-ms", type=float, default=0.0)
+    parser.add_argument("--target-latency-ms", type=float)
+    parser.add_argument("--measure-inference", action="store_true")
     parser.add_argument("--episode-seed-mode", action="store_true")
     parser.add_argument("--timeout", type=float, default=600)
     args = parser.parse_args()

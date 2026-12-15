@@ -4,6 +4,7 @@ import argparse
 from collections import defaultdict
 from datetime import datetime, timezone
 import json
+import math
 import os
 from pathlib import Path
 import signal
@@ -47,10 +48,22 @@ def parser():
         default=1.0,
         help="Target initial velocity multiplier",
     )
+    timing = p.add_mutually_exclusive_group()
+    timing.add_argument(
+        "--extra-delay-ms", type=float, help="Add wall time after CPU action readiness"
+    )
+    timing.add_argument(
+        "--target-latency-ms", type=float, help="Minimum wall time per generation"
+    )
     p.add_argument(
         "--episode-seed-mode",
         action="store_true",
         help="Pair model sampling with each simulator trial seed",
+    )
+    p.add_argument(
+        "--measure-inference",
+        action="store_true",
+        help="Synchronize and time model generation separately",
     )
     p.add_argument("--rotation", choices=("euler", "rotvec", "quat"), default="euler")
     p.add_argument(
@@ -103,6 +116,16 @@ def build_plan(args):
     if sampling_steps < 1 or args.episodes < 1:
         raise ValueError("Require positive sampling steps and episodes")
     _, motion = scale_object_speed(read(paths["env_cfg"]), args.object_speed_scale)
+    delay_mode, delay_ms = "measured", 0.0
+    for mode, value in (
+        ("additive", args.extra_delay_ms),
+        ("target_total", args.target_latency_ms),
+    ):
+        if value is not None:
+            if not math.isfinite(value) or value < 0:
+                raise ValueError("Latency must be finite and nonnegative")
+            delay_mode, delay_ms = mode, value
+
     output = args.output_dir.expanduser().absolute()
     if output.exists():
         raise ValueError(f"Output directory already exists: {output}")
@@ -165,8 +188,14 @@ def build_plan(args):
     if args.streaming:
         client.append("--streaming")
     client.extend(["--num-steps", str(sampling_steps)])
+    if delay_mode == "target_total":
+        client.extend(["--target-latency-ms", str(delay_ms)])
+    elif delay_mode == "additive":
+        client.extend(["--extra-delay-ms", str(delay_ms)])
     if args.episode_seed_mode:
         client.append("--episode-seed-mode")
+    if args.measure_inference:
+        client.append("--measure-inference")
     source = Path(__file__).resolve().parents[3]
     env = {
         "PYTHONPATH": str(source),
@@ -181,6 +210,9 @@ def build_plan(args):
         seed=args.seed,
         rotation=args.rotation,
         sampling_steps=sampling_steps,
+        delay_mode=delay_mode,
+        latency_ms=delay_ms,
+        measure_inference=args.measure_inference,
         episode_seed_mode=args.episode_seed_mode,
         object_speed_scale=args.object_speed_scale,
         n_action_steps=config["n_action_steps"],

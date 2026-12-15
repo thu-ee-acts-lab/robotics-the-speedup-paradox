@@ -4,6 +4,7 @@ from collections import deque
 import copy
 from dataclasses import fields
 import json
+import time
 from pathlib import Path
 
 
@@ -16,12 +17,18 @@ class DynamicVLAEngine:
         num_steps=None,
         rotation="euler",
         seed=None,
+        extra_delay_ms=0.0,
+        target_latency_ms=None,
+        measure_inference=False,
         episode_seed_mode=False,
     ):
         self.checkpoint = Path(checkpoint).expanduser().resolve()
         if rotation not in ("quat", "rotvec", "euler"):
             raise ValueError("Unsupported action rotation representation")
         self.seed = seed
+        self.extra_delay_ms = extra_delay_ms
+        self.target_latency_ms = target_latency_ms
+        self.measure_inference = measure_inference
         self.episode_seed_mode = episode_seed_mode
         self.rotation = rotation
         self.streaming = bool(streaming)
@@ -74,7 +81,11 @@ class DynamicVLAEngine:
             raise RuntimeError(f"Requested device {self.device} is unavailable")
         config.device = self.device
         config.runtime_seed = self.seed
+        config.extra_delay_ms = self.extra_delay_ms
+        config.target_latency_ms = self.target_latency_ms
+        config.measure_inference = self.measure_inference
         config.episode_seed_mode = self.episode_seed_mode
+        config.disable_dt_scale_sleep = self.target_latency_ms is not None
         self._offsets = (raw.get("delta_timestamps") or {}).get("observation", [0])
         if len(self._offsets) != config.n_obs_steps or any(
             type(x) is not int or x > 0 for x in self._offsets
@@ -200,13 +211,22 @@ class DynamicVLAEngine:
         return result
 
     def select_action(self, observation):
+        """Native single-action API. Only a new generation pays the delay."""
+        from robotics_bench.models.dynamicvla.streaming import release_generation
+
         batch = self._batch(observation)
         if batch is None:
             return None
+        started = time.perf_counter()
+        events = self.policy.generation_events
+        count = len(events)
         action = self.policy.select_action(batch)
         if action is None:
             return None
-        return self._absolute_poses(action)
+        result = self._absolute_poses(action)
+        if not self.streaming and len(events) > count:
+            release_generation(events[-1], self.policy.config, started)
+        return result
 
     @property
     def last_action_metadata(self):
