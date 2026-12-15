@@ -221,7 +221,7 @@ for speed in 1 1.25; do
 done
 ```
 
-Replace the example CSV with measured `profile_id,sampling_steps,latency_ms` values for the matching DOM policy. A fixed `--virtual-latency-ms` also works in simulation time. For wall-clock runs choose `--extra-delay-ms` or `--target-latency-ms` instead. The latter waits only for the remaining generation time and records overruns.
+Run the [real-input benchmark](../benchmarks/inference/README.md#dynamicvla-dom) on `observations/000000-window.npz` from the first episode. Replace the example CSV with its `latency.csv` and select the matching `--hardware` label. A fixed `--virtual-latency-ms` also works in simulation time. For wall-clock runs choose `--extra-delay-ms` or `--target-latency-ms` instead. The latter waits only for the remaining generation time and records overruns.
 
 The simulator applies a streaming chunk at the first available 40 ms control boundary, skipping the expired prefix. In `summary.json`, `action_delay_sim_ms` counts the first applied action per chunk, while `observation_age_sim_ms` includes subsequent actions and holds. See the [DOM guide](../benchmarks/dynamic/dynamicvla_dom/README.md).
 
