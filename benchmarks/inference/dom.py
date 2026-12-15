@@ -1,6 +1,7 @@
 """Replay captured DOM windows through the local DynamicVLA policy."""
 
 from contextlib import nullcontext
+import csv
 import json
 
 from robotics_bench.dynamic.dynamicvla_dom.engine import DynamicVLAEngine
@@ -62,3 +63,14 @@ def load_runner(args):
             },
         },
     )
+
+
+def write_latencies(path, profile_id, steps, records):
+    """Use the synchronized whole-chunk median for virtual DOM replay."""
+    with path.open("w", newline="") as stream:
+        writer = csv.writer(stream)
+        writer.writerow(["profile_id", "sampling_steps", "latency_ms"])
+        for record in records:
+            name = record["id"]
+            label = profile_id if name == "original" else f"{profile_id}-{name}"
+            writer.writerow([label, steps, record["median_ms"]])

@@ -44,6 +44,7 @@ def parser():
     p.add_argument(
         "--task", help="Instruction. DOM defaults to each input's JSON task."
     )
+    p.add_argument("--profile-id", help="DOM hardware label for latency.csv")
     p.add_argument("--rotation", choices=("euler", "rotvec", "quat"), default="euler")
     p.add_argument(
         "--dom-native",
@@ -307,6 +308,7 @@ def main(argv=None):
     }
     if is_dom:
         metadata["windows"] = windows
+        metadata["profile_id"] = args.profile_id or metadata["gpu"]
     (output / "manifest.json").write_text(json.dumps(metadata, indent=2) + "\n")
     call = apply = close = None
     records = []
@@ -473,6 +475,13 @@ def main(argv=None):
             )
             (output / "profile-breakdown.json").write_text(
                 json.dumps(breakdown, indent=2) + "\n"
+            )
+        if is_dom:
+            dom.write_latencies(
+                output / "latency.csv",
+                metadata["profile_id"],
+                model_info["steps"],
+                records,
             )
         metadata["status"] = "completed"
     except BaseException as error:
