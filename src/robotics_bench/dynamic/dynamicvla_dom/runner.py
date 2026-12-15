@@ -13,6 +13,7 @@ import time
 
 from robotics_bench.case_run import write_json
 from robotics_bench.statistics import summarize_episodes
+from .protocol import scale_object_speed
 
 
 def read(path):
@@ -36,6 +37,12 @@ def parser():
     p.add_argument("--seed", type=int, default=42)
     p.add_argument(
         "--num-steps", type=int, help="Override native flow refinement steps"
+    )
+    p.add_argument(
+        "--object-speed-scale",
+        type=float,
+        default=1.0,
+        help="Target initial velocity multiplier",
     )
     p.add_argument("--rotation", choices=("euler", "rotvec", "quat"), default="euler")
     p.add_argument(
@@ -80,7 +87,7 @@ def build_plan(args):
     config = read(Path(paths["checkpoint"]) / "config.json")
     if args.streaming and config.get("chunk_size") != config.get("n_action_steps"):
         raise ValueError("Native streaming requires chunk_size == n_action_steps")
-    read(paths["env_cfg"])
+    _, motion = scale_object_speed(read(paths["env_cfg"]), args.object_speed_scale)
     output = args.output_dir.expanduser().absolute()
     if output.exists():
         raise ValueError(f"Output directory already exists: {output}")
@@ -119,6 +126,7 @@ def build_plan(args):
         "--headless",
         "--enable_cameras",
     ]
+    server.extend(["--object-speed-scale", str(args.object_speed_scale)])
     if args.record_video:
         server.append("--record-video")
     client = [
@@ -159,6 +167,7 @@ def build_plan(args):
         num_steps=args.num_steps
         if args.num_steps is not None
         else config.get("num_steps"),
+        object_speed_scale=args.object_speed_scale,
         n_action_steps=config["n_action_steps"],
         action_horizon=config["chunk_size"],
         n_obs_steps=config["n_obs_steps"],
@@ -168,6 +177,7 @@ def build_plan(args):
     )
     return dict(
         case_id="dynamicvla_dom",
+        object_motion=motion,
         status="planned",
         options=options,
         resources=paths,

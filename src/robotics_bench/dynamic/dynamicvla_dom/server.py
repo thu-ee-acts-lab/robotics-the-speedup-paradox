@@ -17,6 +17,7 @@ import time
 
 from robotics_bench.dynamic import dynamicvla_dom
 from robotics_bench.case_run import write_json
+from .protocol import scale_object_speed
 
 
 NATIVE_DT = 0.04
@@ -272,7 +273,9 @@ def run(args, app):
     from robotics_bench.dynamic.dynamicvla_dom.native import simulation
 
     output = Path(args.output_dir)
-    config = json.loads(Path(args.env_cfg).read_text())
+    config, object_motion = scale_object_speed(
+        json.loads(Path(args.env_cfg).read_text()), args.object_speed_scale
+    )
     if not config["scene"]["robot"]["spawn"]["usd_path"].endswith(
         "panda_instanceable.usd"
     ):
@@ -329,6 +332,8 @@ def run(args, app):
                 },
                 "franka_usd": args.franka_usd,
                 "control_protocol": "native_hold_last",
+                "object_speed_scale": args.object_speed_scale,
+                "object_motion": object_motion,
                 "video_fps": 24,
                 "input_config": config,
                 "dependency_versions": dependency_versions(),
@@ -344,6 +349,13 @@ def run(args, app):
                 config["instruction"]
             )
             env.reset(seed=seed)
+            reset_velocity = (
+                env.unwrapped.scene["object"]
+                .data.root_lin_vel_w[0]
+                .detach()
+                .cpu()
+                .tolist()
+            )
             result, frames, trace = run_episode(
                 env,
                 obs_socket,
@@ -353,6 +365,13 @@ def run(args, app):
                 instruction,
                 seed,
                 args.record_video,
+            )
+            result.update(
+                object_speed_scale=args.object_speed_scale,
+                object_motion={
+                    **(object_motion or {}),
+                    "reset_lin_vel_mps": reset_velocity,
+                },
             )
             result["task"] = Path(args.env_cfg).stem
             result["video_path"] = None
@@ -417,6 +436,7 @@ def parser():
     result = argparse.ArgumentParser(description=__doc__)
     for name in ("scene-dir", "object-dir", "env-cfg", "output-dir", "franka-usd"):
         result.add_argument(f"--{name}", required=True)
+    result.add_argument("--object-speed-scale", type=float, default=1.0)
     result.add_argument("--seed", type=int, default=0)
     result.add_argument("--episodes", type=int, default=1)
     result.add_argument("--host", default="127.0.0.1")
