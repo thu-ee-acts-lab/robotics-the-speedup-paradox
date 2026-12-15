@@ -1,12 +1,41 @@
 """Process lifecycle around DynamicVLA's native latest-observation streaming policy.
 
-The indexed action merge remains in modeling_dynamicvla.py. This module owns
-bounded result transport, episode isolation and generation evidence.
+The worker owns bounded result transport and episode isolation. Queue helpers
+operate on absolute control indices in either the policy or the DOM server.
 """
 
 from queue import Empty, Full
 import time
 import traceback
+
+
+def merge_chunk(pending, incoming):
+    """Keep the pending prefix before the new chunk (DynamicVLA c1c70ac)."""
+    if not incoming:
+        return
+    if not pending or incoming[0]["index"] > pending[-1]["index"]:
+        pending.clear()
+        pending.extend(incoming)
+        return
+
+    # Both sequences are contiguous. Count from the start, not the end.
+    offset = incoming[0]["index"] - pending[0]["index"]
+    if offset <= 0:
+        pending.clear()
+        pending.extend(incoming[-offset:])
+    else:
+        while len(pending) > offset:
+            pending.pop()
+        pending.extend(incoming)
+
+
+def pop_due_action(pending, control_index):
+    """Skipped observations cannot shift past commands into the current tick."""
+    while pending and pending[0]["index"] < control_index:
+        pending.popleft()
+    if pending and pending[0]["index"] == control_index:
+        return pending.popleft()
+    return None
 
 
 def worker(checkpoint, config, mailbox, results, events, stop):

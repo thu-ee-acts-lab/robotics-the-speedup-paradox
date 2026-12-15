@@ -343,8 +343,6 @@ class DynamicVLAPolicy(PreTrainedPolicy):
         self._generated_chunks = 0
         self.last_action_metadata = None
         self._episode_id = getattr(self, "_episode_id", -1) + 1
-        self._obs_index = 0
-        self._action_index = 0
         if hasattr(self, "q_in"):
             self.q_in.clear()  # Clear the input queue
         if hasattr(self, "q_out"):
@@ -471,7 +469,7 @@ class DynamicVLAPolicy(PreTrainedPolicy):
         self, batch: dict[str, torch.Tensor], noise: torch.Tensor | None = None
     ) -> torch.Tensor:
         # NOTE: This function does not do any GPU computation.
-        from .streaming import check_worker
+        from .streaming import check_worker, merge_chunk, pop_due_action
 
         check_worker(self)
         assert "index" in batch
@@ -526,7 +524,6 @@ class DynamicVLAPolicy(PreTrainedPolicy):
             actions["actions"] = actions["actions"][skip_n_actions:]
             actions["index"] += skip_n_actions
 
-            prev_action_chunk = list(self._queues[ACTION])
             curr_action_chunk = [
                 {
                     "index": actions["index"] + i,
@@ -535,37 +532,17 @@ class DynamicVLAPolicy(PreTrainedPolicy):
                 }
                 for i, a in enumerate(actions["actions"])
             ]
-            if not prev_action_chunk:
-                # The action queue is empty
-                self._queues[ACTION].extend(
-                    [a for a in curr_action_chunk if a["index"] > self._action_index]
-                )
-            else:
-                self._queues[ACTION].clear()
-                prev_index_start = prev_action_chunk[0]["index"]
-                prev_index_end = prev_action_chunk[-1]["index"]
-                curr_index_start = curr_action_chunk[0]["index"]
-                if curr_index_start > prev_index_end:
-                    self._queues[ACTION].extend(curr_action_chunk)
-                elif curr_index_start > prev_index_start:
-                    keeplen = curr_index_start - prev_index_end
-                    self._queues[ACTION].extend(
-                        prev_action_chunk[:keeplen] + curr_action_chunk
-                    )
-                elif curr_index_start <= prev_index_start:
-                    droplen = prev_index_start - curr_index_start
-                    self._queues[ACTION].extend(curr_action_chunk[droplen:])
+            merge_chunk(self._queues[ACTION], curr_action_chunk)
 
-        if len(self._queues[ACTION]) == 0:
+        action = pop_due_action(self._queues[ACTION], batch["index"])
+        if action is None:
+            self.last_action_metadata = None
             return None
-        else:
-            action = self._queues[ACTION].popleft()
-            self._action_index = action["index"]
-            self.last_action_metadata = {
-                "chunk_id": action["chunk_id"],
-                "action_index": action["index"],
-            }
-            return action["action"]
+        self.last_action_metadata = {
+            "chunk_id": action["chunk_id"],
+            "action_index": action["index"],
+        }
+        return action["action"]
 
     @torch.no_grad()
     def _get_non_streaming_action(
