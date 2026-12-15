@@ -67,6 +67,8 @@ def run(args):
                 if "success" not in message and not message.get("completed"):
                     while obs.poll(0):
                         newer = obs.recv_pyobj()
+                        if active is not None and message.get("episode_id") == active:
+                            engine.remember(message)
                         message = newer
                         if "success" in newer or newer.get("completed"):
                             break

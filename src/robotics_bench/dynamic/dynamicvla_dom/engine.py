@@ -144,23 +144,32 @@ class DynamicVLAEngine:
         self._valid_observations = 0
         self._action_calls = 0
 
-    def select_action(self, observation):
-        import numpy as np
-        from robotics_bench.models.dynamicvla.preprocessing import (
-            transform_observations,
-        )
-        from robotics_bench.models.dynamicvla.rotations import get_quaternion
-
-        if "episode_id" in observation and observation["episode_id"] != self.episode_id:
+    def remember(self, observation):
+        if observation.get("episode_id", self.episode_id) != self.episode_id:
             raise ValueError("Observation episode_id does not match engine reset")
         if self._history and observation["index"] <= self._history[-1]["index"]:
             raise ValueError("Observation indices must increase within an episode")
         self._history.append(copy.deepcopy(observation))
         self._valid_observations += 1
+
+    def _batch(self, observation):
+        from robotics_bench.models.dynamicvla.preprocessing import (
+            transform_observations,
+        )
+
+        self.remember(observation)
         if self._valid_observations <= 3:
             return None
+        # Offsets are simulator steps, even when transport skips a message.
         selected = [
-            self._history[max(0, len(self._history) - 1 + offset)]
+            next(
+                (
+                    frame
+                    for frame in reversed(self._history)
+                    if frame["index"] <= observation["index"] + offset
+                ),
+                self._history[0],
+            )
             for offset in self._offsets
         ]
         batch = transform_observations(
@@ -170,24 +179,34 @@ class DynamicVLAEngine:
             "cpu" if self.streaming else self.device,
         )
         batch["_episode_id"] = self.episode_id
-        action = self.policy.select_action(batch)
         self._action_calls += 1
-        if action is None:
-            return None
-        action = action.detach().cpu().numpy()
+        return batch
+
+    def _absolute_poses(self, actions):
+        import numpy as np
+        from robotics_bench.models.dynamicvla.rotations import get_quaternion
+
+        values = actions.detach().cpu().numpy()
         result = np.concatenate(
             [
-                action[:, :3],
-                get_quaternion(action[:, 3:-1], self.rotation),
-                action[:, -1:],
+                values[:, :3],
+                get_quaternion(values[:, 3:-1], self.rotation),
+                values[:, -1:],
             ],
             axis=-1,
         )
-        if result.shape != (1, 8) or not np.isfinite(result).all():
-            raise ValueError(
-                "DynamicVLA must produce a finite [1, 8] absolute pose/gripper action"
-            )
+        if result.shape[1] != 8 or not np.isfinite(result).all():
+            raise ValueError("Expected finite DOM poses with quaternion and gripper")
         return result
+
+    def select_action(self, observation):
+        batch = self._batch(observation)
+        if batch is None:
+            return None
+        action = self.policy.select_action(batch)
+        if action is None:
+            return None
+        return self._absolute_poses(action)
 
     @property
     def last_action_metadata(self):
