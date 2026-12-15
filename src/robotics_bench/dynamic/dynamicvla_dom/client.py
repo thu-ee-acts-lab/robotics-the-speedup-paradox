@@ -52,11 +52,9 @@ def run(args):
     actions.setsockopt(zmq.LINGER, 1000)
     actions.setsockopt(zmq.SNDTIMEO, int(args.timeout * 1000))
     actions.connect(f"tcp://{args.host}:{args.act_port}")
-    active = None
     warmed = False
-    finished = set()
+    finished = 0
     started = time.monotonic()
-    last_received = started
     try:
         engine.load()
         write_json(output / "engine.json", engine.describe())
@@ -68,15 +66,15 @@ def run(args):
         ):
             actions.send_pyobj({"vla": "dynamicvla-native", "epoch": 0})
             last_received = time.monotonic()
-            while len(finished) < args.episodes:
-                if engine.use_worker and active is not None:
+            while finished < args.episodes:
+                if engine.use_worker and initial is not None:
                     packet = engine.poll_chunk()
                     if packet is not None:
                         actions.send_pyobj(packet)
                         delivered.append(
                             {
                                 "kind": "chunk_sent",
-                                "episode_id": active,
+                                "episode_id": finished,
                                 "chunk_id": packet["chunk_id"],
                                 "observation_index": packet["observation_index"],
                                 "sent_wall_s": time.perf_counter(),
@@ -97,14 +95,14 @@ def run(args):
                     last_received = time.monotonic()
                     continue
                 if (
-                    active is not None
+                    initial is not None
                     and not args.virtual
                     and "success" not in message
                     and not message.get("completed")
                 ):
                     while obs.poll(0):
                         newer = obs.recv_pyobj()
-                        if message.get("episode_id") == active:
+                        if message.get("episode_id") == finished:
                             engine.remember(message)
                         message = newer
                         if "success" in newer or newer.get("completed"):
@@ -117,12 +115,14 @@ def run(args):
                 episode = message.get("episode_id")
                 if type(episode) is not int or episode not in range(args.episodes):
                     raise ValueError("Invalid simulator episode identity")
-                if episode in finished:
+                if episode < finished:
                     if "success" in message:
                         actions.send_pyobj({"ack": True, "episode_id": episode})
                     continue
+                if episode != finished:
+                    raise RuntimeError("Simulator advanced episode before terminal ACK")
                 if "success" in message:
-                    if active != episode:
+                    if initial is None:
                         raise RuntimeError(
                             "Episode terminated without a model observation"
                         )
@@ -149,16 +149,10 @@ def run(args):
                         [(request_file, requests), (action_file, delivered)],
                     )
                     initial = None
-                    finished.add(episode)
-                    active = None
+                    finished += 1
                     actions.send_pyobj({"ack": True, "episode_id": episode})
                     continue
-                if episode != active:
-                    if active is not None or episode != len(finished):
-                        raise RuntimeError(
-                            "Simulator advanced episode without terminal/reset handshake"
-                        )
-                    active = episode
+                if initial is None:
                     initial = message
                 begin = time.perf_counter()
                 action = None
@@ -208,7 +202,7 @@ def run(args):
             output / "client-status.json",
             dict(
                 status="completed",
-                episodes=len(finished),
+                episodes=finished,
                 elapsed_s=time.monotonic() - started,
             ),
         )

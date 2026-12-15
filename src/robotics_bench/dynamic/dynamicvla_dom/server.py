@@ -11,7 +11,6 @@ import json
 import math
 import os
 from pathlib import Path
-import random
 import sys
 import time
 
@@ -374,9 +373,8 @@ def run_episode(
 
 
 def run(args, app):
-    import numpy as np
-    import torch
     import zmq
+    from robotics_bench.models.dynamicvla.streaming import seed_rng
     from robotics_bench.dynamic.dynamicvla_dom.native.environment import get_test_env
     from robotics_bench.dynamic.dynamicvla_dom.native.instruction_generator import (
         InstructionGenerator,
@@ -459,9 +457,7 @@ def run(args, app):
         )
 
         def reset_trial(seed):
-            random.seed(seed)
-            np.random.seed(seed)
-            torch.manual_seed(seed)
+            seed_rng(seed)
             instruction = InstructionGenerator.generate_instruction(
                 config["instruction"]
             )
