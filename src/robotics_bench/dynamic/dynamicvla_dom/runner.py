@@ -15,7 +15,7 @@ import time
 
 from robotics_bench.case_run import write_json
 from robotics_bench.statistics import summarize_episodes
-from .protocol import scale_object_speed
+from .protocol import profile_latency, scale_object_speed
 
 
 def read(path):
@@ -55,6 +55,20 @@ def parser():
     )
     timing.add_argument(
         "--target-latency-ms", type=float, help="Minimum wall time per generation"
+    )
+    timing.add_argument(
+        "--virtual-latency-ms",
+        "--latency-ms",
+        type=float,
+        help="Replay fixed policy latency in simulation time",
+    )
+    timing.add_argument(
+        "--latency-profile",
+        type=Path,
+        help="Virtual replay CSV: profile_id,sampling_steps,latency_ms",
+    )
+    p.add_argument(
+        "--hardware", "--profile-id", help="Select profile_id from a multi-platform CSV"
     )
     p.add_argument(
         "--episode-seed-mode",
@@ -117,10 +131,19 @@ def build_plan(args):
     if sampling_steps < 1 or args.episodes < 1:
         raise ValueError("Require positive sampling steps and episodes")
     _, motion = scale_object_speed(read(paths["env_cfg"]), args.object_speed_scale)
+    hardware = args.hardware
+    virtual_ms = args.virtual_latency_ms
+    if args.latency_profile:
+        profile = args.latency_profile.expanduser().resolve()
+        paths["latency_profile"] = str(profile)
+        hardware, virtual_ms = profile_latency(profile, hardware, sampling_steps)
+    elif hardware:
+        raise ValueError("--hardware requires --latency-profile")
     delay_mode, delay_ms = "measured", 0.0
     for mode, value in (
         ("additive", args.extra_delay_ms),
         ("target_total", args.target_latency_ms),
+        ("virtual", virtual_ms),
     ):
         if value is not None:
             if not math.isfinite(value) or value < 0:
@@ -168,6 +191,10 @@ def build_plan(args):
     server.extend(["--object-speed-scale", str(args.object_speed_scale)])
     if args.streaming:
         server.append("--streaming")
+    if delay_mode == "virtual":
+        server.extend(
+            ["--virtual-latency-ms", str(delay_ms), "--step-timeout", str(args.timeout)]
+        )
     if args.record_video:
         server.append("--record-video")
     client = [
@@ -191,7 +218,9 @@ def build_plan(args):
     if args.streaming:
         client.append("--streaming")
     client.extend(["--num-steps", str(sampling_steps)])
-    if delay_mode == "target_total":
+    if delay_mode == "virtual":
+        client.append("--virtual")
+    elif delay_mode == "target_total":
         client.extend(["--target-latency-ms", str(delay_ms)])
     elif delay_mode == "additive":
         client.extend(["--extra-delay-ms", str(delay_ms)])
@@ -208,16 +237,18 @@ def build_plan(args):
         "PYTHONUNBUFFERED": "1",
     }
     options = dict(
-        mode="native-streaming" if args.streaming else "native-non-streaming",
+        mode=("virtual" if delay_mode == "virtual" else "native")
+        + ("-streaming" if args.streaming else "-non-streaming"),
         episodes=args.episodes,
         seed=args.seed,
         rotation=args.rotation,
         sampling_steps=sampling_steps,
+        object_speed_scale=args.object_speed_scale,
         delay_mode=delay_mode,
         latency_ms=delay_ms,
-        measure_inference=args.measure_inference,
+        hardware=hardware,
         episode_seed_mode=args.episode_seed_mode,
-        object_speed_scale=args.object_speed_scale,
+        measure_inference=args.measure_inference,
         n_action_steps=config["n_action_steps"],
         action_horizon=config["chunk_size"],
         n_obs_steps=config["n_obs_steps"],

@@ -2,6 +2,7 @@
 
 from collections import deque
 from copy import deepcopy
+import csv
 import math
 
 from robotics_bench.models.dynamicvla.streaming import merge_chunk, pop_due_action
@@ -25,6 +26,26 @@ def scale_object_speed(config, scale):
         raise ValueError("Object velocity must be finite")
     state["lin_vel"] = scaled
     return config, {"source_lin_vel_mps": velocity, "configured_lin_vel_mps": scaled}
+
+
+def profile_latency(path, hardware, sampling_steps):
+    """Read one DOM policy latency per (hardware, sampling steps) pair."""
+    with path.open(newline="") as stream:
+        rows = list(csv.DictReader(stream))
+    labels = {row["profile_id"] for row in rows}
+    if hardware is None and len(labels) == 1:
+        hardware = labels.pop()
+    matches = [
+        row
+        for row in rows
+        if row["profile_id"] == hardware
+        and int(row["sampling_steps"]) == sampling_steps
+    ]
+    if not hardware or len(matches) != 1:
+        raise ValueError(
+            f"Select one --hardware row for sampling_steps={sampling_steps}"
+        )
+    return hardware, float(matches[0]["latency_ms"])
 
 
 class ChunkQueue:
