@@ -4,6 +4,7 @@ from collections import deque
 import copy
 from dataclasses import fields
 import json
+from queue import Empty
 import time
 from pathlib import Path
 
@@ -227,6 +228,29 @@ class DynamicVLAEngine:
         if not self.streaming and len(events) > count:
             release_generation(events[-1], self.policy.config, started)
         return result
+
+    def submit(self, observation):
+        batch = self._batch(observation)
+        if batch is not None:
+            self.policy.q_in["obs"] = (batch, None)
+
+    def poll_chunk(self):
+        """Forward complete predictions independently of incoming camera frames."""
+        from robotics_bench.models.dynamicvla.streaming import check_worker
+
+        check_worker(self.policy)
+        try:
+            packet = self.policy.q_out.get_nowait()
+        except Empty:
+            return None
+        if packet["episode_id"] != self.episode_id:
+            return None
+        return dict(
+            episode_id=self.episode_id,
+            observation_index=packet["index"],
+            chunk_id=packet["chunk_id"],
+            chunk=self._absolute_poses(packet["actions"][:, 0]),
+        )
 
     @property
     def last_action_metadata(self):
