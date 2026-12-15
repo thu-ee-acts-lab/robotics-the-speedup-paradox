@@ -154,6 +154,37 @@ def virtual_exchange(obs_socket, act_socket, queue, observation, timeout):
         queue.schedule(reply, step)
 
 
+def sample_observation(native, instruction, episode_id, seed, steps, dt_scale=1.0):
+    from robotics_bench.dynamic.dynamicvla_dom.native import simulation
+
+    step_dt = float(native.step_dt)
+    cameras = simulation.get_camera_views(native.scene.sensors, ["rgb"])
+    state = simulation.get_curr_state(
+        ee_state=native.scene["ee_frame"].data,
+        object_state=native.scene["object"].data,
+        env_origins=native.scene["robot"].data.root_pos_w,
+        robot_quat=native.scene["robot"].data.root_quat_w,
+        device=native.device,
+    )
+    observation = {
+        "task": instruction,
+        "episode_id": episode_id,
+        "trial_seed": seed,
+        "index": steps,
+        "step_dt_s": step_dt,
+        "dt_scale": dt_scale,
+        "sim_time_s": steps * step_dt,
+        "wall_time_s": time.perf_counter(),
+        "observation.state": {
+            "end_effector": {
+                k: v.cpu().numpy() for k, v in state["end_effector"].items()
+            }
+        },
+        **{f"observation.images.{k}": v["rgb"] for k, v in cameras.items()},
+    }
+    return observation, cameras
+
+
 def run_episode(
     env,
     obs_socket,
@@ -169,7 +200,6 @@ def run_episode(
     step_timeout=600,
 ):
     import torch
-    from robotics_bench.dynamic.dynamicvla_dom.native import simulation
     from robotics_bench.dynamic.dynamicvla_dom.native.configs.termination_cfg import (
         get_done_term,
     )
@@ -198,35 +228,15 @@ def run_episode(
     trace = []
     while app.is_running():
         tick = time.perf_counter()
-        cameras = simulation.get_camera_views(native.scene.sensors, ["rgb"])
-        state = simulation.get_curr_state(
-            ee_state=native.scene["ee_frame"].data,
-            object_state=native.scene["object"].data,
-            env_origins=native.scene["robot"].data.root_pos_w,
-            robot_quat=native.scene["robot"].data.root_quat_w,
-            device=native.device,
+        dt_scale = (
+            1.0 if virtual or step_time is None else max(1.0, step_time / step_dt)
+        )
+        observation, cameras = sample_observation(
+            native, instruction, episode_id, seed, steps, dt_scale
         )
         if record:
             frames.append(cameras)
-        path.append(state["end_effector"]["pos"].cpu().numpy().tolist())
-        observation = {
-            "task": instruction,
-            "episode_id": episode_id,
-            "trial_seed": seed,
-            "index": steps,
-            "step_dt_s": step_dt,
-            "dt_scale": 1.0
-            if virtual or step_time is None
-            else max(1.0, step_time / step_dt),
-            "sim_time_s": steps * step_dt,
-            "wall_time_s": time.perf_counter(),
-            "observation.state": {
-                "end_effector": {
-                    k: v.cpu().numpy() for k, v in state["end_effector"].items()
-                }
-            },
-            **{f"observation.images.{k}": v["rgb"] for k, v in cameras.items()},
-        }
+        path.append(observation["observation.state"]["end_effector"]["pos"].tolist())
         if virtual:
             virtual_exchange(obs_socket, act_socket, queue, observation, step_timeout)
         else:
