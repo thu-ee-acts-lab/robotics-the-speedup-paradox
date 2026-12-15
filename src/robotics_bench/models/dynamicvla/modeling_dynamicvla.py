@@ -397,7 +397,10 @@ class DynamicVLAPolicy(PreTrainedPolicy):
                 batch[k] = torch.stack(list(self._queues[k]), dim=1)
 
         images, img_masks = self.prepare_images(batch)
-        state = self.prepare_state(batch)
+        # Normalize in FP32 before matching the benchmark's prefix projections.
+        dtype = self.model.state_proj.weight.dtype
+        images = [image.to(dtype) for image in images]
+        state = self.prepare_state(batch).to(dtype)
         lang_tokens, lang_masks = self.prepare_language(batch)
 
         actions = self.model.sample_actions(
