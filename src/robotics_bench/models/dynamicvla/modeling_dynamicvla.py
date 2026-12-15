@@ -568,6 +568,7 @@ class DynamicVLAPolicy(PreTrainedPolicy):
         # Action queue logic for n_action_steps > 1. When the action_queue is depleted,
         # populate it by querying the policy.
         if len(self._queues[ACTION]) == 0:
+            self._chunk_source = batch.get("index")
             actions = self._get_action_chunk(batch, noise)
             # `self.predict_action_chunk` returns a (batch_size, n_action_steps, action_dim)
             # torch.Tensor, but the queue effectively has shape (n_action_steps, batch_size, *),
@@ -582,6 +583,7 @@ class DynamicVLAPolicy(PreTrainedPolicy):
 
         self.last_action_metadata = {
             "chunk_id": self._generated_chunks - 1,
+            "chunk_observation_index": self._chunk_source,
             "action_index_in_chunk": self.config.n_action_steps
             - len(self._queues[ACTION]),
         }

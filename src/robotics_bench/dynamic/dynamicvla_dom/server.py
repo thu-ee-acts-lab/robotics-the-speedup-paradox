@@ -61,7 +61,12 @@ def select_action(
         selected = action
         metadata = {
             key: message[key]
-            for key in ("chunk_id", "action_index", "action_index_in_chunk")
+            for key in (
+                "chunk_id",
+                "action_index",
+                "action_index_in_chunk",
+                "chunk_observation_index",
+            )
             if key in message
         }
         previous_index = index
@@ -220,11 +225,25 @@ def run_episode(
             last_action = torch.from_numpy(action).to(native.device)
             last_metadata = metadata
             accepted += 1
+        applied_wall = time.perf_counter()
+        source = last_metadata.get("chunk_observation_index")
+        age_sim_ms = age_wall_ms = None
+        if source is not None:
+            sampled_wall = (
+                observation["wall_time_s"]
+                if source == steps
+                else trace[source]["sample_wall_s"]
+            )
+            age_sim_ms = (steps - source) * step_dt * 1000
+            age_wall_ms = (applied_wall - sampled_wall) * 1000
         trace.append(
             {
                 "control_index": steps,
                 "sim_time_s": steps * step_dt,
-                "wall_time_s": time.perf_counter(),
+                "wall_time_s": applied_wall,
+                "sample_wall_s": observation["wall_time_s"],
+                "action_age_sim_ms": age_sim_ms,
+                "action_age_wall_ms": age_wall_ms,
                 "held": action is None,
                 "observation_index": previous_index if previous_index >= 0 else None,
                 "action": last_action.cpu().numpy().tolist(),
@@ -264,6 +283,13 @@ def run_episode(
                     "termination_reason": reason,
                     "termination_terms": termination_terms,
                     "actions_accepted": accepted,
+                    "policy_starved": accepted == 0,
+                    "expired_chunks": sum(
+                        event["kind"] == "chunk_expired" for event in queue.arrivals
+                    ),
+                    "expired_actions": sum(
+                        event["expired_actions"] for event in queue.arrivals
+                    ),
                     "applied_chunk_ids": applied_chunk_ids,
                     "applied_chunks": len(applied_chunk_ids),
                     "held_control_steps": held,
