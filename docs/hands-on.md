@@ -221,7 +221,7 @@ for speed in 1 1.25; do
 done
 ```
 
-实际硬件回放时将 CSV 换成对应 DOM 策略实测的 `profile_id,sampling_steps,latency_ms`。也可改用 `--virtual-latency-ms` 指定固定仿真时延。墙钟实验可选 `--extra-delay-ms` 或 `--target-latency-ms`，后者只补足生成耗时的差额并记录超时量。
+实测硬件时，用首回合的 `observations/000000-window.npz` 运行[真实输入 benchmark](../benchmarks/inference/README.md#dynamicvla-dom)，将上例的时延表换成输出的 `latency.csv`，并指定对应的 `--hardware`。也可改用 `--virtual-latency-ms` 指定固定仿真时延。墙钟实验可选 `--extra-delay-ms` 或 `--target-latency-ms`，后者只补足生成耗时的差额并记录超时量。
 
 仿真器按 40 ms 控制边界执行流式预测，跳过过期前缀。`summary.json` 的 `action_delay_sim_ms` 统计每块首次应用动作的延迟，`observation_age_sim_ms` 还计入后续动作和保持步。详见 [DOM 指南](../benchmarks/dynamic/dynamicvla_dom/README.md)。
 
