@@ -17,7 +17,7 @@ import time
 
 from robotics_bench.dynamic import dynamicvla_dom
 from robotics_bench.case_run import write_json
-from .protocol import scale_object_speed
+from .protocol import ChunkQueue, scale_object_speed
 
 
 NATIVE_DT = 0.04
@@ -133,7 +133,16 @@ def wait_for_ack(obs_socket, act_socket, terminal, timeout, app):
 
 
 def run_episode(
-    env, obs_socket, act_socket, app, episode_id, instruction, seed, record
+    env,
+    obs_socket,
+    act_socket,
+    app,
+    episode_id,
+    instruction,
+    seed,
+    record,
+    *,
+    streaming=False,
 ):
     import torch
     from robotics_bench.dynamic.dynamicvla_dom.native import simulation
@@ -152,6 +161,7 @@ def run_episode(
         raise ValueError(
             "Initial DOM adapter requires native 0.04 s physics and decimation=1"
         )
+    queue = ChunkQueue(episode_id, step_dt, streaming=streaming)
     last_action = torch.tensor([INITIAL_ACTION], device=native.device)
     frames, path = [], []
     steps = accepted = held = rejected = 0
@@ -191,10 +201,19 @@ def run_episode(
             **{f"observation.images.{k}": v["rgb"] for k, v in cameras.items()},
         }
         obs_socket.send_pyobj(observation)
-        action, previous_index, invalid, metadata = select_action(
-            _drain(act_socket), episode_id, steps, previous_index, with_metadata=True
-        )
-        rejected += invalid
+        messages = _drain(act_socket)
+        if streaming:
+            for packet in messages:
+                if not queue.receive(packet, steps):
+                    rejected += 1
+            action, metadata = queue.take(steps)
+            if action is not None:
+                previous_index = metadata["chunk_observation_index"]
+        else:
+            action, previous_index, invalid, metadata = select_action(
+                messages, episode_id, steps, previous_index, with_metadata=True
+            )
+            rejected += invalid
         if action is None:
             held += 1
         else:
@@ -258,6 +277,7 @@ def run_episode(
                 },
                 frames,
                 trace,
+                queue.arrivals,
             )
     raise RuntimeError("Isaac application closed before episode termination")
 
@@ -331,7 +351,9 @@ def run(args, app):
                     if type(s).__name__ == "Camera"
                 },
                 "franka_usd": args.franka_usd,
-                "control_protocol": "native_hold_last",
+                "control_protocol": "indexed_streaming"
+                if args.streaming
+                else "sequential",
                 "object_speed_scale": args.object_speed_scale,
                 "object_motion": object_motion,
                 "video_fps": 24,
@@ -356,7 +378,7 @@ def run(args, app):
                 .cpu()
                 .tolist()
             )
-            result, frames, trace = run_episode(
+            result, frames, trace, arrivals = run_episode(
                 env,
                 obs_socket,
                 act_socket,
@@ -365,6 +387,7 @@ def run(args, app):
                 instruction,
                 seed,
                 args.record_video,
+                streaming=args.streaming,
             )
             result.update(
                 object_speed_scale=args.object_speed_scale,
@@ -398,7 +421,11 @@ def run(args, app):
                 stream.flush()
             completed += 1
             successes += int(result["success"])
-            terminal = {**result, "env_name": result["task"], "eps_name": name}
+            terminal = {
+                "episode_id": episode_id,
+                "success": result["success"],
+                "arrivals": arrivals,
+            }
             wait_for_ack(obs_socket, act_socket, terminal, args.ack_timeout, app)
             # Preserve upstream manager reinitialization before the next explicit reset.
             manager = env.unwrapped.termination_manager
@@ -436,6 +463,7 @@ def parser():
     result = argparse.ArgumentParser(description=__doc__)
     for name in ("scene-dir", "object-dir", "env-cfg", "output-dir", "franka-usd"):
         result.add_argument(f"--{name}", required=True)
+    result.add_argument("--streaming", action="store_true")
     result.add_argument("--object-speed-scale", type=float, default=1.0)
     result.add_argument("--seed", type=int, default=0)
     result.add_argument("--episodes", type=int, default=1)

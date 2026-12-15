@@ -59,7 +59,21 @@ def run(args):
             (output / "client-actions.jsonl").open("x") as delivered,
         ):
             while len(finished) < args.episodes:
-                if not obs.poll(100):
+                if args.streaming and active is not None:
+                    packet = engine.poll_chunk()
+                    if packet is not None:
+                        actions.send_pyobj(packet)
+                        append(
+                            delivered,
+                            {
+                                "kind": "chunk_sent",
+                                "episode_id": active,
+                                "chunk_id": packet["chunk_id"],
+                                "observation_index": packet["observation_index"],
+                                "sent_wall_s": time.perf_counter(),
+                            },
+                        )
+                if not obs.poll(2 if args.streaming else 100):
                     if time.monotonic() - last_received > args.timeout:
                         raise TimeoutError(
                             "No simulator observation/terminal within timeout"
@@ -93,6 +107,8 @@ def run(args):
                             "Episode terminated without a model observation"
                         )
                     for event in engine.finish_episode():
+                        append(requests, event)
+                    for event in message.get("arrivals", []):
                         append(requests, event)
                     append(
                         delivered,
@@ -144,7 +160,11 @@ def run(args):
                         },
                     )
                 begin = time.perf_counter()
-                action = engine.select_action(message)
+                action = None
+                if args.streaming:
+                    engine.submit(message)
+                else:
+                    action = engine.select_action(message)
                 end = time.perf_counter()
                 for event in engine.drain_events():
                     append(requests, event)
@@ -162,7 +182,9 @@ def run(args):
                 append(
                     delivered,
                     {
-                        "kind": "action_selection",
+                        "kind": "observation_processed"
+                        if args.streaming
+                        else "action_selection",
                         "episode_id": episode,
                         "observation_index": message["index"],
                         "observation_sim_time_s": message["sim_time_s"],

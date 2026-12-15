@@ -165,6 +165,8 @@ def build_plan(args):
         "--enable_cameras",
     ]
     server.extend(["--object-speed-scale", str(args.object_speed_scale)])
+    if args.streaming:
+        server.append("--streaming")
     if args.record_video:
         server.append("--record-video")
     client = [
