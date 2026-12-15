@@ -126,15 +126,32 @@ def _drain(socket):
             return messages
 
 
-def wait_for_ack(obs_socket, act_socket, terminal, timeout, app):
+def wait_for_ack(obs_socket, act_socket, terminal, timeout, app, *, reliable=False):
     """Republish terminal until its episode-specific ACK; never reset on timeout."""
     deadline = time.monotonic() + timeout
+    sent = False
     while app.is_running() and time.monotonic() < deadline:
-        obs_socket.send_pyobj(terminal)
+        if not reliable or not sent:
+            obs_socket.send_pyobj(terminal)
+            sent = True
         if any(terminal_ack(m, terminal["episode_id"]) for m in _drain(act_socket)):
             return
         time.sleep(0.05)
     raise TimeoutError(f"Terminal ACK missing for episode {terminal['episode_id']}")
+
+
+def virtual_exchange(obs_socket, act_socket, queue, observation, timeout):
+    """One reliable request/reply per control step, including history-only frames."""
+    step = observation["index"]
+    observation["predict"] = queue.virtual_request(step)
+    obs_socket.send_pyobj(observation)
+    if not act_socket.poll(int(timeout * 1000)):
+        raise TimeoutError("Virtual DOM inference timed out")
+    reply = act_socket.recv_pyobj()
+    if (reply["episode_id"], reply["observation_index"]) != (queue.episode_id, step):
+        raise RuntimeError("Virtual DOM reply does not match the current observation")
+    if observation["predict"]:
+        queue.schedule(reply, step)
 
 
 def run_episode(
@@ -148,6 +165,8 @@ def run_episode(
     record,
     *,
     streaming=False,
+    virtual_ms=None,
+    step_timeout=600,
 ):
     import torch
     from robotics_bench.dynamic.dynamicvla_dom.native import simulation
@@ -166,7 +185,8 @@ def run_episode(
         raise ValueError(
             "Initial DOM adapter requires native 0.04 s physics and decimation=1"
         )
-    queue = ChunkQueue(episode_id, step_dt, streaming=streaming)
+    virtual = virtual_ms is not None
+    queue = ChunkQueue(episode_id, step_dt, streaming=streaming, virtual_ms=virtual_ms)
     last_action = torch.tensor([INITIAL_ACTION], device=native.device)
     frames, path = [], []
     steps = accepted = held = rejected = 0
@@ -195,7 +215,9 @@ def run_episode(
             "trial_seed": seed,
             "index": steps,
             "step_dt_s": step_dt,
-            "dt_scale": 1.0 if step_time is None else max(1.0, step_time / step_dt),
+            "dt_scale": 1.0
+            if virtual or step_time is None
+            else max(1.0, step_time / step_dt),
             "sim_time_s": steps * step_dt,
             "wall_time_s": time.perf_counter(),
             "observation.state": {
@@ -205,20 +227,24 @@ def run_episode(
             },
             **{f"observation.images.{k}": v["rgb"] for k, v in cameras.items()},
         }
-        obs_socket.send_pyobj(observation)
-        messages = _drain(act_socket)
-        if streaming:
-            for packet in messages:
-                if not queue.receive(packet, steps):
-                    rejected += 1
+        if virtual:
+            virtual_exchange(obs_socket, act_socket, queue, observation, step_timeout)
+        else:
+            obs_socket.send_pyobj(observation)
+            messages = _drain(act_socket)
+            if streaming:
+                for packet in messages:
+                    if not queue.receive(packet, steps):
+                        rejected += 1
+            else:
+                action, previous_index, invalid, metadata = select_action(
+                    messages, episode_id, steps, previous_index, with_metadata=True
+                )
+                rejected += invalid
+        if streaming or virtual:
             action, metadata = queue.take(steps)
             if action is not None:
                 previous_index = metadata["chunk_observation_index"]
-        else:
-            action, previous_index, invalid, metadata = select_action(
-                messages, episode_id, steps, previous_index, with_metadata=True
-            )
-            rejected += invalid
         if action is None:
             held += 1
         else:
@@ -258,7 +284,7 @@ def run_episode(
             applied_chunk_ids.append(chunk_id)
         steps += 1
         step_time = time.perf_counter() - tick
-        if step_time < step_dt:
+        if not virtual and step_time < step_dt:
             time.sleep(step_dt - step_time)
         success = bool(term_manager.get_term(done_term).all())
         if success or bool(term_manager.dones.all()):
@@ -288,6 +314,7 @@ def run_episode(
                     "expired_actions": sum(
                         event["expired_actions"] for event in queue.arrivals
                     ),
+                    "virtual_latency_ms": virtual_ms,
                     "applied_chunk_ids": applied_chunk_ids,
                     "applied_chunks": len(applied_chunk_ids),
                     "held_control_steps": held,
@@ -320,6 +347,7 @@ def run(args, app):
     config, object_motion = scale_object_speed(
         json.loads(Path(args.env_cfg).read_text()), args.object_speed_scale
     )
+    virtual = args.virtual_latency_ms is not None
     if not config["scene"]["robot"]["spawn"]["usd_path"].endswith(
         "panda_instanceable.usd"
     ):
@@ -327,7 +355,9 @@ def run(args, app):
     config["seed"] = args.seed
     env = None
     context = zmq.Context()
-    obs_socket = context.socket(zmq.PUB)
+    obs_socket = context.socket(zmq.PUSH if virtual else zmq.PUB)
+    if virtual:
+        obs_socket.setsockopt(zmq.SNDTIMEO, int(args.step_timeout * 1000))
     act_socket = context.socket(zmq.PULL)
     obs_socket.setsockopt(zmq.LINGER, 0)
     act_socket.setsockopt(zmq.LINGER, 0)
@@ -378,6 +408,8 @@ def run(args, app):
                 "control_protocol": "indexed_streaming"
                 if args.streaming
                 else "sequential",
+                "clock_domain": "virtual" if virtual else "realtime",
+                "virtual_latency_ms": args.virtual_latency_ms,
                 "object_speed_scale": args.object_speed_scale,
                 "object_motion": object_motion,
                 "video_fps": 24,
@@ -385,7 +417,6 @@ def run(args, app):
                 "dependency_versions": dependency_versions(),
             },
         )
-        successes = 0
         for episode_id in range(args.episodes):
             seed = args.seed + episode_id
             random.seed(seed)
@@ -412,6 +443,8 @@ def run(args, app):
                 seed,
                 args.record_video,
                 streaming=args.streaming,
+                virtual_ms=args.virtual_latency_ms,
+                step_timeout=args.step_timeout,
             )
             result.update(
                 object_speed_scale=args.object_speed_scale,
@@ -444,23 +477,22 @@ def run(args, app):
                 stream.write(json.dumps(result) + "\n")
                 stream.flush()
             completed += 1
-            successes += int(result["success"])
             terminal = {
                 "episode_id": episode_id,
                 "success": result["success"],
                 "arrivals": arrivals,
             }
-            wait_for_ack(obs_socket, act_socket, terminal, args.ack_timeout, app)
+            wait_for_ack(
+                obs_socket,
+                act_socket,
+                terminal,
+                args.ack_timeout,
+                app,
+                reliable=virtual,
+            )
             # Preserve upstream manager reinitialization before the next explicit reset.
             manager = env.unwrapped.termination_manager
             manager.__init__(manager.cfg, env.unwrapped)
-        obs_socket.send_pyobj(
-            {
-                "vla": hello["vla"],
-                "completed": True,
-                "success_rates": {Path(args.env_cfg).stem: successes / args.episodes},
-            }
-        )
         write_json(
             output / "server-status.json",
             {"status": "completed", "completed_episodes": completed},
@@ -489,6 +521,8 @@ def parser():
         result.add_argument(f"--{name}", required=True)
     result.add_argument("--streaming", action="store_true")
     result.add_argument("--object-speed-scale", type=float, default=1.0)
+    result.add_argument("--virtual-latency-ms", type=float)
+    result.add_argument("--step-timeout", type=float, default=600)
     result.add_argument("--seed", type=int, default=0)
     result.add_argument("--episodes", type=int, default=1)
     result.add_argument("--host", default="127.0.0.1")

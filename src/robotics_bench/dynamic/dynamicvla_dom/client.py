@@ -31,14 +31,16 @@ def run(args):
         num_steps=args.num_steps,
         rotation=args.rotation,
         seed=args.seed,
+        virtual=args.virtual,
         extra_delay_ms=args.extra_delay_ms,
         target_latency_ms=args.target_latency_ms,
         measure_inference=args.measure_inference,
         episode_seed_mode=args.episode_seed_mode,
     )
     context = zmq.Context()
-    obs = context.socket(zmq.SUB)
-    obs.setsockopt_string(zmq.SUBSCRIBE, "")
+    obs = context.socket(zmq.PULL if args.virtual else zmq.SUB)
+    if not args.virtual:
+        obs.setsockopt_string(zmq.SUBSCRIBE, "")
     obs.setsockopt(zmq.RCVHWM, 32)
     obs.connect(f"tcp://{args.host}:{args.img_port}")
     actions = context.socket(zmq.PUSH)
@@ -59,7 +61,7 @@ def run(args):
             (output / "client-actions.jsonl").open("x") as delivered,
         ):
             while len(finished) < args.episodes:
-                if args.streaming and active is not None:
+                if engine.use_worker and active is not None:
                     packet = engine.poll_chunk()
                     if packet is not None:
                         actions.send_pyobj(packet)
@@ -73,7 +75,7 @@ def run(args):
                                 "sent_wall_s": time.perf_counter(),
                             },
                         )
-                if not obs.poll(2 if args.streaming else 100):
+                if not obs.poll(2 if engine.use_worker else 100):
                     if time.monotonic() - last_received > args.timeout:
                         raise TimeoutError(
                             "No simulator observation/terminal within timeout"
@@ -81,7 +83,11 @@ def run(args):
                     continue
                 # Retain control messages. Only intermediate ordinary observations may be superseded.
                 message = obs.recv_pyobj()
-                if "success" not in message and not message.get("completed"):
+                if (
+                    not args.virtual
+                    and "success" not in message
+                    and not message.get("completed")
+                ):
                     while obs.poll(0):
                         newer = obs.recv_pyobj()
                         if active is not None and message.get("episode_id") == active:
@@ -161,8 +167,16 @@ def run(args):
                     )
                 begin = time.perf_counter()
                 action = None
-                if args.streaming:
-                    engine.submit(message)
+                if args.streaming or args.virtual:
+                    packet = engine.submit(message)
+                    if args.virtual:
+                        actions.send_pyobj(
+                            packet
+                            or {
+                                "episode_id": episode,
+                                "observation_index": message["index"],
+                            }
+                        )
                 else:
                     action = engine.select_action(message)
                 end = time.perf_counter()
@@ -183,7 +197,7 @@ def run(args):
                     delivered,
                     {
                         "kind": "observation_processed"
-                        if args.streaming
+                        if args.streaming or args.virtual
                         else "action_selection",
                         "episode_id": episode,
                         "observation_index": message["index"],
@@ -230,6 +244,7 @@ def main():
         "--rotation", choices=("euler", "rotvec", "quat"), default="euler"
     )
     parser.add_argument("--streaming", action="store_true")
+    parser.add_argument("--virtual", action="store_true")
     parser.add_argument("--extra-delay-ms", type=float, default=0.0)
     parser.add_argument("--target-latency-ms", type=float)
     parser.add_argument("--measure-inference", action="store_true")
