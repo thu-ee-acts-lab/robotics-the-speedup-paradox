@@ -41,12 +41,14 @@ def save_observations(path, frames):
     write_json(path.with_suffix(".json"), metadata)
 
 
-def load_observations(path, n_obs_steps, task=None):
+def load_observations(path, n_obs_steps, task=None, metadata_path=None):
     """Restore a captured DOM window or repeat a legacy single frame."""
     import numpy as np
 
-    sidecar = path.with_suffix(".json")
-    metadata = json.loads(sidecar.read_text()) if sidecar.exists() else {}
+    sidecar = metadata_path or path.with_suffix(".json")
+    metadata = (
+        json.loads(sidecar.read_text()) if metadata_path or sidecar.exists() else {}
+    )
     task = task or metadata.get("task")
     if not task:
         raise ValueError(f"Missing task in {sidecar}. Supply --task.")
@@ -84,6 +86,7 @@ def load_observations(path, n_obs_steps, task=None):
         frames *= n_obs_steps
     return frames, {
         "task": task,
+        "metadata": str(sidecar) if metadata else None,
         "observation_indices": [f["index"] for f in frames],
         "history": "repeat_initial_frame" if count < n_obs_steps else "captured",
     }

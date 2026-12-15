@@ -9,14 +9,16 @@ from robotics_bench.dynamic.dynamicvla_dom.observations import load_observations
 from robotics_bench.optimizations.dynamicvla import optimize_dynamicvla, prepare_bf16
 
 
-def load_inputs(paths, checkpoint, task):
+def load_inputs(paths, checkpoint, task, metadata_path):
     config = json.loads((checkpoint / "config.json").read_text())
     cameras = {
         key for key in config["input_features"] if key.startswith("observation.images.")
     }
     observations, details = [], []
-    for path in paths:
-        window, info = load_observations(path, config.get("n_obs_steps", 1), task)
+    for i, path in enumerate(paths):
+        window, info = load_observations(
+            path, config.get("n_obs_steps", 1), task, metadata_path if i == 0 else None
+        )
         missing = cameras.difference(window[0])
         if missing:
             raise ValueError(f"Missing DOM cameras in {path}: {sorted(missing)}")

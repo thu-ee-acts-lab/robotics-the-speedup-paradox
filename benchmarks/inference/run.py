@@ -44,6 +44,7 @@ def parser():
     p.add_argument(
         "--task", help="Instruction. DOM defaults to each input's JSON task."
     )
+    p.add_argument("--metadata", type=Path, help="DOM JSON sidecar for --input")
     p.add_argument("--profile-id", help="DOM hardware label for latency.csv")
     p.add_argument("--rotation", choices=("euler", "rotvec", "quat"), default="euler")
     p.add_argument(
@@ -221,6 +222,10 @@ def main(argv=None):
             "Require repeats>=3, warmup>=1, nonnegative seed and positive steps"
         )
     is_dom = args.case == "dynamicvla_dom"
+    if not is_dom and (args.metadata or args.profile_id or args.rotation != "euler"):
+        raise ValueError(
+            "--metadata, --profile-id and --rotation apply only to dynamicvla_dom"
+        )
     if not is_dom and not args.task:
         raise ValueError("--task is required for this case")
     config = configuration(args, model=args.case.split("_")[0])
@@ -268,7 +273,9 @@ def main(argv=None):
     ]
     if is_dom:
         args.checkpoint = resource(args, "checkpoint", "ROBOTICS_DYNAMICVLA_CHECKPOINT")
-        inputs, windows = dom.load_inputs(input_paths, args.checkpoint, args.task)
+        inputs, windows = dom.load_inputs(
+            input_paths, args.checkpoint, args.task, args.metadata
+        )
         args.task = windows[0]["task"]
     else:
         inputs = []
@@ -391,6 +398,8 @@ def main(argv=None):
                         "coverage": deepcopy(coverage),
                         "recorded_at": datetime.now(timezone.utc).isoformat(),
                     }
+                    if is_dom:
+                        record["p95_ms"] = float(np.percentile(samples, 95))
                     signature = (
                         current.precision,
                         current.scopes if current.precision != "bf16" else (),
