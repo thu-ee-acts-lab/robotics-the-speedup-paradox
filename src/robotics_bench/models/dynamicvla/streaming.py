@@ -38,6 +38,34 @@ def pop_due_action(pending, control_index):
     return None
 
 
+def release_generation(
+    event, config, started, *, clock=time.perf_counter, sleep=time.sleep
+):
+    """Gate this generation once, after device work and CPU transfer complete."""
+    ready = clock()
+    target = getattr(config, "target_latency_ms", None)
+    extra = getattr(config, "extra_delay_ms", 0.0)
+    elapsed_ms = (ready - started) * 1000
+    wait_ms = extra if target is None else max(0.0, target - elapsed_ms)
+    if wait_ms:
+        sleep(wait_ms / 1000)
+    released = clock()
+    service_ms = (released - started) * 1000
+    event.update(
+        worker_started_wall_s=started,
+        compute_ready_wall_s=ready,
+        worker_compute_ms=elapsed_ms - event.get("native_pacing_ms", 0.0),
+        extra_delay_requested_ms=extra,
+        target_latency_ms=target,
+        requested_wait_ms=wait_ms,
+        release_wait_ms=(released - ready) * 1000,
+        released_wall_s=released,
+        result_ready_wall_s=released,
+        effective_service_ms=service_ms,
+        overshoot_ms=max(0.0, service_ms - target) if target is not None else None,
+    )
+
+
 def worker(checkpoint, config, mailbox, results, events, stop):
     import torch
 
@@ -79,6 +107,7 @@ def worker(checkpoint, config, mailbox, results, events, stop):
             if epoch != batch["_episode_id"]:
                 policy.reset()
                 epoch = batch["_episode_id"]
+            service_started = time.perf_counter()
             batch = {
                 key: value.to(config.device)
                 if isinstance(value, torch.Tensor)
@@ -95,7 +124,8 @@ def worker(checkpoint, config, mailbox, results, events, stop):
                     actions[..., :dim] += state[..., :dim]
                 actions = actions.transpose(0, 1).cpu()
             event = policy.generation_events.pop()
-            event.update(episode_id=epoch, result_ready_wall_s=time.perf_counter())
+            event["episode_id"] = epoch
+            release_generation(event, config, service_started)
             result = {
                 "actions": actions,
                 "index": index,

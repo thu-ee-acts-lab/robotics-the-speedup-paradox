@@ -387,6 +387,10 @@ class DynamicVLAPolicy(PreTrainedPolicy):
     def _get_action_chunk(
         self, batch: dict[str, torch.Tensor], noise: torch.Tensor | None = None
     ) -> torch.Tensor:
+        device = batch[OBS_STATE].device
+        measure = getattr(self.config, "measure_inference", False)
+        if measure and device.type == "cuda":
+            torch.cuda.synchronize(device)
         tick = time.perf_counter()
         for k in batch:
             if k in self._queues and k != ACTION:
@@ -408,7 +412,10 @@ class DynamicVLAPolicy(PreTrainedPolicy):
         if self.config.adapt_to_pi_aloha:
             actions = self._pi_aloha_encode_actions(actions)
 
+        if measure and device.type == "cuda":
+            torch.cuda.synchronize(device)
         inference_time = time.perf_counter() - tick
+        pacing_seconds = 0.0
         if (
             not getattr(self.config, "disable_dt_scale_sleep", False)
             and "dt_scale" in batch
@@ -420,7 +427,9 @@ class DynamicVLAPolicy(PreTrainedPolicy):
                 "[Step%03d] Inference Time: %.4fs; Sleep Time: %.4fs"
                 % (batch["index"], inference_time, sleep_time)
             )
+            pacing_started = time.perf_counter()
             time.sleep(sleep_time)
+            pacing_seconds = time.perf_counter() - pacing_started
 
         self._generated_chunks += 1
         self.generation_events.append(
@@ -432,6 +441,8 @@ class DynamicVLAPolicy(PreTrainedPolicy):
                 "started_wall_s": tick,
                 "finished_wall_s": time.perf_counter(),
                 "model_host_duration_s": inference_time,
+                "model_compute_ms": 1000 * inference_time if measure else None,
+                "native_pacing_ms": 1000 * pacing_seconds,
                 "generated_actions": int(actions.shape[1]),
                 "dt_scale": batch.get("dt_scale", 1.0),
             }
