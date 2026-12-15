@@ -39,7 +39,7 @@ export KINETIX_ANALYSIS_PYTHON="$ROBOTICS_REPO/.local/envs/analysis/bin/python"
 | Cosmos + RoboCasa | Separate Cosmos stack, robosuite 1.5.1 and RoboCasa fork | `cosmos_robocasa.resources.json` |
 | PI0.5 + LIBERO | Compatible VLASH evaluator, LeRobot and LIBERO | `pi05_libero.resources.json` |
 | LingBot + RoboTwin | Separate model and SAPIEN/cuRobo environments | `lingbot-robotwin.env` |
-| DynamicVLA + DOM | Separate PyTorch and Isaac environments | `dynamicvla-dom.env` |
+| DynamicVLA + DOM | Separate PyTorch and Isaac environments | `DOM_ARGS` |
 
 The following combinations were used for existing static runs; use the upstream install recipe and verify its resolved versions on your machine.
 
@@ -284,18 +284,23 @@ cd "$ROBOTICS_REPO"
 python3.11 -m venv .local/envs/dynamicvla
 .local/envs/dynamicvla/bin/python -m pip install \
   -r benchmarks/dynamic/dynamicvla_dom/requirements-model.txt
-cp -n benchmarks/dynamic/dynamicvla_dom/paths.env.example .local/dynamicvla-dom.env
-${EDITOR:-vi} .local/dynamicvla-dom.env
-source .local/dynamicvla-dom.env
-# Here ROBOTICS_DOM_PYTHON is Isaac's python.sh, as in the template.
+export ROBOTICS_DOM_PYTHON=/path/to/isaacsim/python.sh
 "$ROBOTICS_DOM_PYTHON" -m pip install \
   -r benchmarks/dynamic/dynamicvla_dom/requirements-simulator.txt
-bash benchmarks/dynamic/dynamicvla_dom/run.sh \
-  --model-gpu 0 --sim-gpu 1 --episodes 1 --seed 42 --streaming \
+DOM_ARGS=(
+  --model-python "$ROBOTICS_REPO/.local/envs/dynamicvla/bin/python"
+  --sim-python "$ROBOTICS_DOM_PYTHON"
+  --checkpoint /path/to/dynamicvla_checkpoint
+  --scene-dir /path/to/dom_scenes --object-dir /path/to/dom_objects
+  --env-cfg /path/to/scene.json --franka-usd /path/to/franka.usd
+  --model-gpu 0 --sim-gpu 1
+)
+bash benchmarks/dynamic/dynamicvla_dom/run.sh "${DOM_ARGS[@]}" \
+  --episodes 1 --seed 42 --streaming \
   --output-dir runs/dynamic/dynamicvla_dom/setup-001 --dry-run
 ```
 
-Set `ROBOTICS_DYNAMICVLA_PYTHON` to the new model environment's absolute `bin/python`, and fill the remaining six paths. **You should see:** preflight prints two process commands. Remove `--dry-run` to start model and simulator on the selected idle GPUs; the run writes `client.log`, `server.log`, `summary.md` and MP4. Use `--no-record-video` to disable video.
+Replace the paths and run the commands in Bash. Preflight prints the two commands. Remove `--dry-run` to run one episode. Reuse `DOM_ARGS` in the same shell for [speed and latency comparisons](hands-on.en.md#dynamic).
 
 <a id="3-models-tasks-and-simulator-assets"></a>
 ## 6. Resource locations and output files
