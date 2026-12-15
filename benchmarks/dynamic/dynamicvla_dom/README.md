@@ -1,31 +1,51 @@
 # DynamicVLA + DOM
 
-在 Isaac Sim / DOM 动态物体操作任务上以双进程离线运行 DynamicVLA（支持 `--streaming` 原生流式模式）。
+通过独立的 PyTorch 客户端和 Isaac Sim 服务端评估运动物体任务。可分别改变物体初速度、动作专家采样步数和推理时延。
 
+<a id="environments-and-resources"></a>
 ## 运行
 
-通过纯命令行显式传入模型 Python、仿真 Python（Isaac Sim `python.sh`）及本地资产路径：
+按[环境指南](../../../docs/environment_setup.md)准备模型、仿真环境和 DOM 场景 JSON。在仓库根目录用 Bash 指定路径。
 
 ```bash
-bash benchmarks/dynamic/dynamicvla_dom/run.sh \
-  --model-python /path/to/dynamicvla-env/bin/python \
-  --sim-python /path/to/isaacsim/python.sh \
-  --checkpoint /path/to/dynamicvla_checkpoint \
-  --scene-dir /path/to/dom_scenes \
-  --object-dir /path/to/dom_objects \
-  --env-cfg /path/to/env_cfg.yaml \
-  --franka-usd /path/to/franka.usd \
-  --episodes 1 \
-  --seed 42 \
-  --model-gpu 0 \
-  --sim-gpu 1 \
-  --output-dir runs/dynamic/dynamicvla_dom/demo
+dom=(
+  --model-python /path/to/dynamicvla-env/bin/python
+  --sim-python /path/to/isaacsim/python.sh
+  --checkpoint /path/to/dynamicvla_checkpoint
+  --scene-dir /path/to/dom_scenes --object-dir /path/to/dom_objects
+  --env-cfg /path/to/scene.json --franka-usd /path/to/franka.usd
+  --model-gpu 0 --sim-gpu 1 --seed 42 --episode-seed-mode
+)
+bash benchmarks/dynamic/dynamicvla_dom/run.sh "${dom[@]}" \
+  --streaming --sampling-steps 10 --object-speed-scale 1.25 --episodes 2 \
+  --latency-profile benchmarks/dynamic/dynamicvla_dom/latency.synthetic.csv \
+  --hardware synthetic_slow --output-dir runs/dynamic/dynamicvla_dom/demo --dry-run
 ```
 
-- 仅检查路径并打印启动命令：`--dry-run`。
-- 启用流式推理：`--streaming`。
-- 常用参数：`--num-steps`、`--rotation {euler,rotvec,quat}`、`--no-record-video`、`--timeout`。
+`--dry-run` 打印解析后的速度、时延和启动命令。正式执行时去掉该参数，使用新的输出目录。`--no-record-video` 关闭录像。
 
-## 输出
+- `--object-speed-scale` 默认为 1。只缩放 `scene.object.init_state.lin_vel` 的三个分量，保持方向、初始角速度和其他物体不变。0 表示零初速度。后续运动由物理引擎决定。
+- `--sampling-steps`（兼容 `--num-steps`）对应 s，默认沿用 checkpoint。`--episode-seed-mode` 使模型与仿真在每回合使用 `seed + episode_id`，默认模型沿用连续随机流。
+- `--streaming` 启用[按动作时间索引执行](https://arxiv.org/pdf/2601.22153#page=4)。服务端在每次控制时按 `control_index - chunk_observation_index` 选择完整预测块的有效后缀。新预测覆盖同一时刻的旧动作，没有有效动作就保持上一目标。默认顺序模式从每块的第一个动作开始执行。
 
-`case-manifest.json`、`episodes.jsonl`、`summary.json`、`summary.md`、`model.log`、`sim.log`。
+## 时延选项
+
+四个参数互斥。默认使用本机实际速度和原生节奏。改变时延时固定物体速度、采样步数、seed 和计时开关。
+
+| 选项 | 生效方式 |
+| --- | --- |
+| `--extra-delay-ms 100` | 每次生成完成、动作传回 CPU 后再等 100 ms，保留原生节奏补偿。 |
+| `--target-latency-ms 200` | 关闭节奏补偿，在墙钟上补足本次生成至 200 ms，实际耗时超出时直接释放并记录 `overshoot_ms`。 |
+| `--virtual-latency-ms 95` | 在仿真时间回放固定时延，0 可作零延迟基线。 |
+| `--latency-profile FILE --hardware ID` | 从 CSV 按 `profile_id,sampling_steps` 选取唯一的 `latency_ms`，走虚拟回放。仅有一个档位时可省略 `--hardware`。 |
+
+[示例时延表](latency.synthetic.csv)只含合成值。研究硬件时请换用对应 DOM 模型、精度和输入的完整策略计时。虚拟回放逐步交换观测，实际计算耗时只影响宿主耗时。头三帧用于历史观测，流式每次释放后在首个可用控制边界重新预测，顺序模式等当前动作块耗尽再请求。
+
+原生控制周期保持 40 ms。虚拟释放时刻精确记录，执行取首个不早于释放的控制步。例如 95 ms 在第 3 步生效，流式丢弃 3 条动作。所有 0 到 40 ms 之间的正时延均落到下一步。20 条动作的流式预测延迟达到 800 ms 时整块过期。
+
+## 读结果
+
+- `case-manifest.json`、`effective-config.json` 和 `episodes.jsonl` 记录配置、实际 reset 速度与回合结果。`client.log`、`server.log` 分别记录两个进程。
+- `requests.jsonl` 区分生成、接收和过期，按 `episode_id,chunk_id` 关联。`--measure-inference` 额外同步设备，记录 `model_compute_ms`。`effective_service_ms` 包含生成、原生节奏与注入等待，不含客户端图像预处理和 ZMQ 传输。流式 worker 包括输入传输，顺序客户端从准备好输入后开始计时。
+- `episode-*-controls.jsonl` 记录实际应用的目标。`summary.json` 和 `summary.md` 中 `action_delay_sim_ms` 统计每个应用块的首次执行延迟，`observation_age_sim_ms` 还包含之后的动作和保持步。两者另有墙钟指标。没有模型来源的初始保持步不计入年龄。
+- 有生成记录但未应用任何动作的回合记作 `policy_starved`。缺失模型生成证据的空回合会使评估报错。

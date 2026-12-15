@@ -1,12 +1,69 @@
 """Process lifecycle around DynamicVLA's native latest-observation streaming policy.
 
-The indexed action merge remains in modeling_dynamicvla.py. This module owns
-bounded result transport, episode isolation and generation evidence.
+The worker owns bounded result transport and episode isolation. Queue helpers
+operate on absolute control indices in either the policy or the DOM server.
 """
 
 from queue import Empty, Full
 import time
 import traceback
+
+
+def merge_chunk(pending, incoming):
+    """Keep the pending prefix before the new chunk (DynamicVLA c1c70ac)."""
+    if not incoming:
+        return
+    if not pending or incoming[0]["index"] > pending[-1]["index"]:
+        pending.clear()
+        pending.extend(incoming)
+        return
+
+    # Both sequences are contiguous. Count from the start, not the end.
+    offset = incoming[0]["index"] - pending[0]["index"]
+    if offset <= 0:
+        pending.clear()
+        pending.extend(incoming[-offset:])
+    else:
+        while len(pending) > offset:
+            pending.pop()
+        pending.extend(incoming)
+
+
+def pop_due_action(pending, control_index):
+    """Skipped observations cannot shift past commands into the current tick."""
+    while pending and pending[0]["index"] < control_index:
+        pending.popleft()
+    if pending and pending[0]["index"] == control_index:
+        return pending.popleft()
+    return None
+
+
+def release_generation(
+    event, config, started, *, clock=time.perf_counter, sleep=time.sleep
+):
+    """Gate this generation once, after device work and CPU transfer complete."""
+    ready = clock()
+    target = getattr(config, "target_latency_ms", None)
+    extra = getattr(config, "extra_delay_ms", 0.0)
+    elapsed_ms = (ready - started) * 1000
+    wait_ms = extra if target is None else max(0.0, target - elapsed_ms)
+    if wait_ms:
+        sleep(wait_ms / 1000)
+    released = clock()
+    service_ms = (released - started) * 1000
+    event.update(
+        worker_started_wall_s=started,
+        compute_ready_wall_s=ready,
+        worker_compute_ms=elapsed_ms - event.get("native_pacing_ms", 0.0),
+        extra_delay_requested_ms=extra,
+        target_latency_ms=target,
+        requested_wait_ms=wait_ms,
+        release_wait_ms=(released - ready) * 1000,
+        released_wall_s=released,
+        result_ready_wall_s=released,
+        effective_service_ms=service_ms,
+        overshoot_ms=max(0.0, service_ms - target) if target is not None else None,
+    )
 
 
 def worker(checkpoint, config, mailbox, results, events, stop):
@@ -39,6 +96,8 @@ def worker(checkpoint, config, mailbox, results, events, stop):
             if requested_epoch is not None:
                 policy.reset()
                 epoch = requested_epoch
+                if getattr(config, "episode_seed_mode", False):
+                    torch.manual_seed(config.runtime_seed + epoch)
                 events.put({"kind": "reset_ack", "episode_id": epoch})
             latest = mailbox.pop("obs", None)
             if latest is None:
@@ -48,6 +107,7 @@ def worker(checkpoint, config, mailbox, results, events, stop):
             if epoch != batch["_episode_id"]:
                 policy.reset()
                 epoch = batch["_episode_id"]
+            service_started = time.perf_counter()
             batch = {
                 key: value.to(config.device)
                 if isinstance(value, torch.Tensor)
@@ -64,7 +124,8 @@ def worker(checkpoint, config, mailbox, results, events, stop):
                     actions[..., :dim] += state[..., :dim]
                 actions = actions.transpose(0, 1).cpu()
             event = policy.generation_events.pop()
-            event.update(episode_id=epoch, result_ready_wall_s=time.perf_counter())
+            event["episode_id"] = epoch
+            release_generation(event, config, service_started)
             result = {
                 "actions": actions,
                 "index": index,
