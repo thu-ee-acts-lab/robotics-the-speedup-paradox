@@ -450,27 +450,24 @@ def execute(plan):
                 env=env,
                 start_new_session=True,
             )
-        while any(process.poll() is None for process in processes.values()):
-            for role, process in processes.items():
-                status_path = output / f"{role}-status.json"
-                if status_path.exists() and read(status_path).get("status") == "failed":
+        pending = dict(processes)
+        while pending:
+            for role, process in list(pending.items()):
+                code = process.poll()
+                if code is None:
+                    continue
+                if code != 0:
                     raise RuntimeError(
-                        f"{role} reported failure: {read(status_path).get('error')}"
+                        f"{role} exited with {code}; see {output / (role + '.log')}"
                     )
-                if process.poll() not in (None, 0):
+                status = read(output / f"{role}-status.json")
+                if status["status"] != "completed":
                     raise RuntimeError(
-                        f"{role} exited with {process.returncode}; see {output / (role + '.log')}"
+                        f"{role} did not complete: {status.get('error')}"
                     )
-            time.sleep(0.5)
-        for role, process in processes.items():
-            if process.returncode != 0:
-                raise RuntimeError(
-                    f"{role} exited with {process.returncode}; inspect worker log"
-                )
-        if read(output / "client-status.json")["status"] != "completed":
-            raise RuntimeError("Client did not complete")
-        if read(output / "server-status.json")["status"] != "completed":
-            raise RuntimeError("Server did not complete")
+                del pending[role]
+            if pending:
+                time.sleep(0.5)
         summarize(output, plan["options"]["episodes"])
         manifest["status"] = "completed"
     except BaseException as error:

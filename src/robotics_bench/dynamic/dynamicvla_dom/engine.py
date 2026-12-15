@@ -43,6 +43,7 @@ class DynamicVLAEngine:
         self._events = []
         self._counts = {}
         self._action_calls = 0
+        self.first_window = None
 
     def load(self):
         if self.policy is not None:
@@ -143,21 +144,59 @@ class DynamicVLAEngine:
     def reset(self, episode_id=None):
         if episode_id is None:
             episode_id = self.episode_id + 1
-        from robotics_bench.models.dynamicvla.streaming import drain, reset_episode
+        from robotics_bench.models.dynamicvla.streaming import (
+            drain,
+            reset_episode,
+            seed_rng,
+        )
 
         self._record_events(drain(self.policy))
         if self.use_worker:
             self._record_events(reset_episode(self.policy, episode_id))
-        elif self.episode_seed_mode:
-            import torch
-
-            torch.manual_seed(self.seed + episode_id)
         self.policy.reset()
+        if self.seed is not None and (
+            episode_id == 0 or (episode_id > 0 and self.episode_seed_mode)
+        ):
+            seed_rng(self.seed + episode_id)
         self.policy._episode_id = episode_id
         self.episode_id = episode_id
         self._history.clear()
         self._valid_observations = 0
         self._action_calls = 0
+        self.first_window = None
+
+    def process(self, observation):
+        """Dispatch a sensor sample. A streaming worker replies through poll_chunk."""
+        if self.use_worker:
+            return self.submit(observation)
+        source = dict(
+            episode_id=self.episode_id, observation_index=observation["index"]
+        )
+        if self.virtual:
+            return self.submit(observation) or source
+        action = self.select_action(observation)
+        if action is None:
+            return None
+        if action.shape != (1, 8):
+            raise ValueError("Expected one DOM pose")
+        return dict(source, action=action, **self.last_action_metadata)
+
+    def warmup(self, observation, timeout):
+        """Run one real observation through the configured path, then fence episode 0."""
+        self.reset(-1)
+        packet = self.process(observation)
+        deadline = time.monotonic() + timeout
+        while packet is None and self.use_worker:
+            if time.monotonic() >= deadline:
+                raise TimeoutError("DynamicVLA warmup timed out")
+            time.sleep(0.001)
+            packet = self.poll_chunk()
+        if packet is None:
+            raise RuntimeError("DynamicVLA warmup did not produce an action")
+        self.reset(0)
+        self._events.clear()
+        self._counts.clear()
+        return packet
 
     def remember(self, observation):
         if observation.get("episode_id", self.episode_id) != self.episode_id:
@@ -168,12 +207,10 @@ class DynamicVLAEngine:
         self._valid_observations += 1
 
     def _batch(self, observation):
-        from robotics_bench.models.dynamicvla.preprocessing import (
-            transform_observations,
-        )
-
         self.remember(observation)
-        if self._valid_observations <= 3 or not observation.get("predict", True):
+        if (
+            self.episode_id >= 0 and self._valid_observations <= 3
+        ) or not observation.get("predict", True):
             return None
         # Offsets are simulator steps, even when transport skips a message.
         selected = [
@@ -187,14 +224,23 @@ class DynamicVLAEngine:
             )
             for offset in self._offsets
         ]
+        if self.first_window is None:
+            self.first_window = selected
+        self._action_calls += 1
+        return self._transform(selected)
+
+    def _transform(self, frames):
+        from robotics_bench.models.dynamicvla.preprocessing import (
+            transform_observations,
+        )
+
         batch = transform_observations(
-            selected,
+            frames,
             self.rotation,
             self.policy.config.input_features,
             "cpu" if self.use_worker else self.device,
         )
         batch["_episode_id"] = self.episode_id
-        self._action_calls += 1
         return batch
 
     def _absolute_poses(self, actions):
@@ -232,6 +278,20 @@ class DynamicVLAEngine:
             release_generation(events[-1], self.policy.config, started)
         return result
 
+    def _predict_poses(self, batch):
+        state = batch["observation.state"][:, -1:, :]
+        actions = self.policy.predict_action_chunk(batch)
+        if self.policy.config.use_delta_action:
+            dim = actions.shape[-1] - 1
+            actions[..., :dim] += state[..., :dim]
+        return self._absolute_poses(actions[0])
+
+    def infer_chunk(self, frames):
+        """Replay one raw observation window without the control loop or pacing."""
+        poses = self._predict_poses(self._transform(frames))
+        self.policy.generation_events.clear()
+        return poses
+
     def submit(self, observation):
         """Publish the latest frame to the worker or generate a virtual-clock reply."""
         from robotics_bench.models.dynamicvla.streaming import release_generation
@@ -245,12 +305,7 @@ class DynamicVLAEngine:
 
         # Virtual replay waits for the host here without advancing simulation time.
         started = time.perf_counter()
-        state = batch["observation.state"][:, -1:, :]
-        actions = self.policy.predict_action_chunk(batch)
-        if self.policy.config.use_delta_action:
-            dim = actions.shape[-1] - 1
-            actions[..., :dim] += state[..., :dim]
-        chunk = self._absolute_poses(actions[0, : self.policy.config.n_action_steps])
+        chunk = self._predict_poses(batch)[: self.policy.config.n_action_steps]
         event = self.policy.generation_events[-1]
         release_generation(event, self.policy.config, started)
         return dict(
@@ -280,7 +335,7 @@ class DynamicVLAEngine:
 
     @property
     def last_action_metadata(self):
-        return copy.deepcopy(getattr(self.policy, "last_action_metadata", None))
+        return self.policy.last_action_metadata
 
     def describe(self):
         result = {

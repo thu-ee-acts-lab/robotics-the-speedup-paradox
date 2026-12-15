@@ -11,7 +11,6 @@ import json
 import math
 import os
 from pathlib import Path
-import random
 import sys
 import time
 
@@ -154,6 +153,67 @@ def virtual_exchange(obs_socket, act_socket, queue, observation, timeout):
         queue.schedule(reply, step)
 
 
+def sample_observation(native, instruction, episode_id, seed, steps, dt_scale=1.0):
+    from robotics_bench.dynamic.dynamicvla_dom.native import simulation
+
+    step_dt = float(native.step_dt)
+    cameras = simulation.get_camera_views(native.scene.sensors, ["rgb"])
+    state = simulation.get_curr_state(
+        ee_state=native.scene["ee_frame"].data,
+        object_state=native.scene["object"].data,
+        env_origins=native.scene["robot"].data.root_pos_w,
+        robot_quat=native.scene["robot"].data.root_quat_w,
+        device=native.device,
+    )
+    observation = {
+        "task": instruction,
+        "episode_id": episode_id,
+        "trial_seed": seed,
+        "index": steps,
+        "step_dt_s": step_dt,
+        "dt_scale": dt_scale,
+        "sim_time_s": steps * step_dt,
+        "wall_time_s": time.perf_counter(),
+        "observation.state": {
+            "end_effector": {
+                k: v.cpu().numpy() for k, v in state["end_effector"].items()
+            }
+        },
+        **{f"observation.images.{k}": v["rgb"] for k, v in cameras.items()},
+    }
+    return observation, cameras
+
+
+def warmup_pipeline(
+    env, obs_socket, act_socket, instruction, seed, *, virtual, timeout
+):
+    """Complete one disposable sensor-to-actuator pass before starting the clock."""
+    import torch
+
+    native = env.unwrapped
+    observation, _ = sample_observation(native, instruction, -1, seed, 0)
+    deadline = time.monotonic() + timeout
+    obs_socket.send_pyobj(observation)
+    while not act_socket.poll(500):
+        if time.monotonic() >= deadline:
+            raise TimeoutError("No action returned for DOM warmup")
+        if not virtual:
+            # PUB/SUB may drop the first frame while the subscription connects.
+            obs_socket.send_pyobj(observation)
+    reply = act_socket.recv_pyobj()
+    if "chunk" in reply:
+        queue = ChunkQueue(-1, native.step_dt, streaming=True)
+        queue.receive(reply, 0)
+        action, _ = queue.take(0)
+    else:
+        action, _, _ = select_action([reply], -1, 0)
+    if action is None:
+        raise RuntimeError("Missing DOM warmup action")
+    env.step(torch.from_numpy(action).to(native.device))
+    if torch.device(native.device).type == "cuda":
+        torch.cuda.synchronize(native.device)
+
+
 def run_episode(
     env,
     obs_socket,
@@ -169,7 +229,6 @@ def run_episode(
     step_timeout=600,
 ):
     import torch
-    from robotics_bench.dynamic.dynamicvla_dom.native import simulation
     from robotics_bench.dynamic.dynamicvla_dom.native.configs.termination_cfg import (
         get_done_term,
     )
@@ -198,35 +257,15 @@ def run_episode(
     trace = []
     while app.is_running():
         tick = time.perf_counter()
-        cameras = simulation.get_camera_views(native.scene.sensors, ["rgb"])
-        state = simulation.get_curr_state(
-            ee_state=native.scene["ee_frame"].data,
-            object_state=native.scene["object"].data,
-            env_origins=native.scene["robot"].data.root_pos_w,
-            robot_quat=native.scene["robot"].data.root_quat_w,
-            device=native.device,
+        dt_scale = (
+            1.0 if virtual or step_time is None else max(1.0, step_time / step_dt)
+        )
+        observation, cameras = sample_observation(
+            native, instruction, episode_id, seed, steps, dt_scale
         )
         if record:
             frames.append(cameras)
-        path.append(state["end_effector"]["pos"].cpu().numpy().tolist())
-        observation = {
-            "task": instruction,
-            "episode_id": episode_id,
-            "trial_seed": seed,
-            "index": steps,
-            "step_dt_s": step_dt,
-            "dt_scale": 1.0
-            if virtual or step_time is None
-            else max(1.0, step_time / step_dt),
-            "sim_time_s": steps * step_dt,
-            "wall_time_s": time.perf_counter(),
-            "observation.state": {
-                "end_effector": {
-                    k: v.cpu().numpy() for k, v in state["end_effector"].items()
-                }
-            },
-            **{f"observation.images.{k}": v["rgb"] for k, v in cameras.items()},
-        }
+        path.append(observation["observation.state"]["end_effector"]["pos"].tolist())
         if virtual:
             virtual_exchange(obs_socket, act_socket, queue, observation, step_timeout)
         else:
@@ -334,9 +373,8 @@ def run_episode(
 
 
 def run(args, app):
-    import numpy as np
-    import torch
     import zmq
+    from robotics_bench.models.dynamicvla.streaming import seed_rng
     from robotics_bench.dynamic.dynamicvla_dom.native.environment import get_test_env
     from robotics_bench.dynamic.dynamicvla_dom.native.instruction_generator import (
         InstructionGenerator,
@@ -417,15 +455,30 @@ def run(args, app):
                 "dependency_versions": dependency_versions(),
             },
         )
-        for episode_id in range(args.episodes):
-            seed = args.seed + episode_id
-            random.seed(seed)
-            np.random.seed(seed)
-            torch.manual_seed(seed)
+
+        def reset_trial(seed):
+            seed_rng(seed)
             instruction = InstructionGenerator.generate_instruction(
                 config["instruction"]
             )
             env.reset(seed=seed)
+            return instruction
+
+        warmup_pipeline(
+            env,
+            obs_socket,
+            act_socket,
+            reset_trial(args.seed),
+            args.seed,
+            virtual=virtual,
+            timeout=args.connection_timeout,
+        )
+        for episode_id in range(args.episodes):
+            # Preserve upstream manager reinitialization before the next explicit reset.
+            manager = env.unwrapped.termination_manager
+            manager.__init__(manager.cfg, env.unwrapped)
+            seed = args.seed + episode_id
+            instruction = reset_trial(seed)
             reset_velocity = (
                 env.unwrapped.scene["object"]
                 .data.root_lin_vel_w[0]
@@ -490,9 +543,6 @@ def run(args, app):
                 app,
                 reliable=virtual,
             )
-            # Preserve upstream manager reinitialization before the next explicit reset.
-            manager = env.unwrapped.termination_manager
-            manager.__init__(manager.cfg, env.unwrapped)
         write_json(
             output / "server-status.json",
             {"status": "completed", "completed_episodes": completed},
