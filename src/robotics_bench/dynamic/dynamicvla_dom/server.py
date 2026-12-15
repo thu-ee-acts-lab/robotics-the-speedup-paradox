@@ -478,6 +478,9 @@ def run(args, app):
             timeout=args.connection_timeout,
         )
         for episode_id in range(args.episodes):
+            # Preserve upstream manager reinitialization before the next explicit reset.
+            manager = env.unwrapped.termination_manager
+            manager.__init__(manager.cfg, env.unwrapped)
             seed = args.seed + episode_id
             instruction = reset_trial(seed)
             reset_velocity = (
@@ -544,9 +547,6 @@ def run(args, app):
                 app,
                 reliable=virtual,
             )
-            # Preserve upstream manager reinitialization before the next explicit reset.
-            manager = env.unwrapped.termination_manager
-            manager.__init__(manager.cfg, env.unwrapped)
         write_json(
             output / "server-status.json",
             {"status": "completed", "completed_episodes": completed},

@@ -24,14 +24,11 @@ def save_episode(output, episode, initial, window, ledgers):
 
 def run(args):
     import numpy as np
-    import torch
     import zmq
 
     from robotics_bench.dynamic.dynamicvla_dom.engine import DynamicVLAEngine
 
     output = args.output_dir
-    torch.manual_seed(args.seed)
-    np.random.seed(args.seed)
     engine = DynamicVLAEngine(
         args.checkpoint,
         streaming=args.streaming,
@@ -129,7 +126,12 @@ def run(args):
                         raise RuntimeError(
                             "Episode terminated without a model observation"
                         )
-                    requests.extend(engine.finish_episode())
+                    window = engine.first_window
+                    if episode + 1 < args.episodes:
+                        engine.reset(episode + 1)
+                        requests.extend(engine.drain_events())
+                    else:
+                        requests.extend(engine.finish_episode())
                     requests.extend(message.get("arrivals", []))
                     delivered.append(
                         {
@@ -143,7 +145,7 @@ def run(args):
                         output,
                         episode,
                         initial,
-                        engine.first_window,
+                        window,
                         [(request_file, requests), (action_file, delivered)],
                     )
                     initial = None
@@ -156,8 +158,6 @@ def run(args):
                         raise RuntimeError(
                             "Simulator advanced episode without terminal/reset handshake"
                         )
-                    if engine.episode_id != episode:
-                        engine.reset(episode_id=episode)
                     active = episode
                     initial = message
                 begin = time.perf_counter()
@@ -176,6 +176,7 @@ def run(args):
                     action = engine.select_action(message)
                 end = time.perf_counter()
                 requests.extend(engine.drain_events())
+                selection = engine.last_action_metadata if action is not None else None
                 if action is not None:
                     if action.shape != (1, 8) or not np.isfinite(action).all():
                         raise ValueError("Model returned invalid DOM action")
@@ -184,7 +185,7 @@ def run(args):
                             "action": action,
                             "episode_id": episode,
                             "observation_index": message["index"],
-                            **engine.last_action_metadata,
+                            **selection,
                         }
                     )
                 delivered.append(
@@ -199,9 +200,7 @@ def run(args):
                         "finished_wall_s": end,
                         "action_sent": action is not None,
                         "action": action.tolist() if action is not None else None,
-                        "selected_action": engine.last_action_metadata
-                        if action is not None
-                        else None,
+                        "selected_action": selection,
                     },
                 )
         write_json(output / "engine.json", engine.describe())
