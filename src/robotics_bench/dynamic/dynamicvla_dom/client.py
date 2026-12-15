@@ -23,7 +23,6 @@ def save_episode(output, episode, initial, window, ledgers):
 
 
 def run(args):
-    import numpy as np
     import zmq
 
     from robotics_bench.dynamic.dynamicvla_dom.engine import DynamicVLAEngine
@@ -155,32 +154,17 @@ def run(args):
                 if initial is None:
                     initial = message
                 begin = time.perf_counter()
-                action = None
-                if args.streaming or args.virtual:
-                    packet = engine.submit(message)
-                    if args.virtual:
-                        actions.send_pyobj(
-                            packet
-                            or {
-                                "episode_id": episode,
-                                "observation_index": message["index"],
-                            }
-                        )
-                else:
-                    action = engine.select_action(message)
+                packet = engine.process(message)
                 end = time.perf_counter()
+                if packet is not None:
+                    actions.send_pyobj(packet)
                 requests.extend(engine.drain_events())
-                selection = engine.last_action_metadata if action is not None else None
+                action = packet.get("action") if packet else None
+                selection = phase = None
                 if action is not None:
-                    if action.shape != (1, 8) or not np.isfinite(action).all():
-                        raise ValueError("Model returned invalid DOM action")
-                    actions.send_pyobj(
-                        {
-                            "action": action,
-                            "episode_id": episode,
-                            "observation_index": message["index"],
-                            **selection,
-                        }
+                    selection = engine.last_action_metadata
+                    phase = (
+                        "cache_pop" if selection["action_index_in_chunk"] else "refill"
                     )
                 delivered.append(
                     {
@@ -195,6 +179,7 @@ def run(args):
                         "action_sent": action is not None,
                         "action": action.tolist() if action is not None else None,
                         "selected_action": selection,
+                        "phase": phase,
                     },
                 )
         write_json(output / "engine.json", engine.describe())

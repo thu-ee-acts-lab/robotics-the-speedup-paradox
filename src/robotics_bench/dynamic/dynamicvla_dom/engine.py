@@ -165,24 +165,34 @@ class DynamicVLAEngine:
         self._action_calls = 0
         self.first_window = None
 
+    def process(self, observation):
+        """Dispatch a sensor sample. A streaming worker replies through poll_chunk."""
+        if self.use_worker:
+            return self.submit(observation)
+        source = dict(
+            episode_id=self.episode_id, observation_index=observation["index"]
+        )
+        if self.virtual:
+            return self.submit(observation) or source
+        action = self.select_action(observation)
+        if action is None:
+            return None
+        if action.shape != (1, 8):
+            raise ValueError("Expected one DOM pose")
+        return dict(source, action=action, **self.last_action_metadata)
+
     def warmup(self, observation, timeout):
         """Run one real observation through the configured path, then fence episode 0."""
         self.reset(-1)
-        if self.streaming or self.virtual:
-            packet = self.submit(observation)
-            deadline = time.monotonic() + timeout
-            while packet is None:
-                if time.monotonic() >= deadline:
-                    raise TimeoutError("DynamicVLA warmup timed out")
-                packet = self.poll_chunk()
-                if packet is None:
-                    time.sleep(0.001)
-        else:
-            packet = dict(
-                episode_id=-1,
-                observation_index=observation["index"],
-                action=self.select_action(observation),
-            )
+        packet = self.process(observation)
+        deadline = time.monotonic() + timeout
+        while packet is None and self.use_worker:
+            if time.monotonic() >= deadline:
+                raise TimeoutError("DynamicVLA warmup timed out")
+            time.sleep(0.001)
+            packet = self.poll_chunk()
+        if packet is None:
+            raise RuntimeError("DynamicVLA warmup did not produce an action")
         self.reset(0)
         self._events.clear()
         self._counts.clear()
@@ -325,7 +335,7 @@ class DynamicVLAEngine:
 
     @property
     def last_action_metadata(self):
-        return copy.deepcopy(getattr(self.policy, "last_action_metadata", None))
+        return self.policy.last_action_metadata
 
     def describe(self):
         result = {
