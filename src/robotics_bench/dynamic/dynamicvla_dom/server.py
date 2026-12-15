@@ -185,6 +185,36 @@ def sample_observation(native, instruction, episode_id, seed, steps, dt_scale=1.
     return observation, cameras
 
 
+def warmup_pipeline(
+    env, obs_socket, act_socket, instruction, seed, *, virtual, timeout
+):
+    """Complete one disposable sensor-to-actuator pass before starting the clock."""
+    import torch
+
+    native = env.unwrapped
+    observation, _ = sample_observation(native, instruction, -1, seed, 0)
+    deadline = time.monotonic() + timeout
+    obs_socket.send_pyobj(observation)
+    while not act_socket.poll(500):
+        if time.monotonic() >= deadline:
+            raise TimeoutError("No action returned for DOM warmup")
+        if not virtual:
+            # PUB/SUB may drop the first frame while the subscription connects.
+            obs_socket.send_pyobj(observation)
+    reply = act_socket.recv_pyobj()
+    if "chunk" in reply:
+        queue = ChunkQueue(-1, native.step_dt, streaming=True)
+        queue.receive(reply, 0)
+        action, _ = queue.take(0)
+    else:
+        action, _, _ = select_action([reply], -1, 0)
+    if action is None:
+        raise RuntimeError("Missing DOM warmup action")
+    env.step(torch.from_numpy(action).to(native.device))
+    if torch.device(native.device).type == "cuda":
+        torch.cuda.synchronize(native.device)
+
+
 def run_episode(
     env,
     obs_socket,
@@ -427,8 +457,8 @@ def run(args, app):
                 "dependency_versions": dependency_versions(),
             },
         )
-        for episode_id in range(args.episodes):
-            seed = args.seed + episode_id
+
+        def reset_trial(seed):
             random.seed(seed)
             np.random.seed(seed)
             torch.manual_seed(seed)
@@ -436,6 +466,20 @@ def run(args, app):
                 config["instruction"]
             )
             env.reset(seed=seed)
+            return instruction
+
+        warmup_pipeline(
+            env,
+            obs_socket,
+            act_socket,
+            reset_trial(args.seed),
+            args.seed,
+            virtual=virtual,
+            timeout=args.connection_timeout,
+        )
+        for episode_id in range(args.episodes):
+            seed = args.seed + episode_id
+            instruction = reset_trial(seed)
             reset_velocity = (
                 env.unwrapped.scene["object"]
                 .data.root_lin_vel_w[0]

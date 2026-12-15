@@ -56,6 +56,7 @@ def run(args):
     actions.setsockopt(zmq.SNDTIMEO, int(args.timeout * 1000))
     actions.connect(f"tcp://{args.host}:{args.act_port}")
     active = None
+    warmed = False
     finished = set()
     started = time.monotonic()
     last_received = started
@@ -92,14 +93,21 @@ def run(args):
                     continue
                 # Retain control messages. Only intermediate ordinary observations may be superseded.
                 message = obs.recv_pyobj()
+                if message.get("episode_id") == -1:
+                    if not warmed:
+                        actions.send_pyobj(engine.warmup(message, args.timeout))
+                        warmed = True
+                    last_received = time.monotonic()
+                    continue
                 if (
-                    not args.virtual
+                    active is not None
+                    and not args.virtual
                     and "success" not in message
                     and not message.get("completed")
                 ):
                     while obs.poll(0):
                         newer = obs.recv_pyobj()
-                        if active is not None and message.get("episode_id") == active:
+                        if message.get("episode_id") == active:
                             engine.remember(message)
                         message = newer
                         if "success" in newer or newer.get("completed"):
@@ -148,7 +156,8 @@ def run(args):
                         raise RuntimeError(
                             "Simulator advanced episode without terminal/reset handshake"
                         )
-                    engine.reset(episode_id=episode)
+                    if engine.episode_id != episode:
+                        engine.reset(episode_id=episode)
                     active = episode
                     initial = message
                 begin = time.perf_counter()

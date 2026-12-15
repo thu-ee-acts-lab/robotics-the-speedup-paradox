@@ -94,14 +94,6 @@ def worker(checkpoint, config, mailbox, results, events, stop):
             .eval()
             .to(config.device)
         )
-        dummy = {
-            key: torch.zeros(1, config.n_obs_steps, *feat.shape, device=config.device)
-            for key, feat in config.input_features.items()
-        }
-        dummy["task"] = ["dummy text input"]
-        with torch.no_grad():
-            policy._get_action_chunk(dummy)
-        policy.generation_events.clear()
         results.put({"initialized": True})
         epoch = None
         while not stop.is_set():
