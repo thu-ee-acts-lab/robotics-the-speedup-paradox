@@ -18,6 +18,7 @@ class DynamicVLAEngine:
         num_steps=None,
         rotation="euler",
         seed=None,
+        virtual=False,
         extra_delay_ms=0.0,
         target_latency_ms=None,
         measure_inference=False,
@@ -27,6 +28,8 @@ class DynamicVLAEngine:
         if rotation not in ("quat", "rotvec", "euler"):
             raise ValueError("Unsupported action rotation representation")
         self.seed = seed
+        self.virtual = virtual
+        self.use_worker = streaming and not virtual
         self.extra_delay_ms = extra_delay_ms
         self.target_latency_ms = target_latency_ms
         self.measure_inference = measure_inference
@@ -74,7 +77,7 @@ class DynamicVLAEngine:
             }
         # LeRobot 0.3 validates only backend names, not indexed Torch devices.
         device_type = torch.device(self.device).type
-        kwargs.update(device=device_type, enable_streaming=self.streaming)
+        kwargs.update(device=device_type, enable_streaming=self.use_worker)
         if self.num_steps is not None:
             kwargs["num_steps"] = self.num_steps
         config = DynamicVLAConfig(**kwargs)
@@ -86,7 +89,9 @@ class DynamicVLAEngine:
         config.target_latency_ms = self.target_latency_ms
         config.measure_inference = self.measure_inference
         config.episode_seed_mode = self.episode_seed_mode
-        config.disable_dt_scale_sleep = self.target_latency_ms is not None
+        config.disable_dt_scale_sleep = (
+            self.virtual or self.target_latency_ms is not None
+        )
         self._offsets = (raw.get("delta_timestamps") or {}).get("observation", [0])
         if len(self._offsets) != config.n_obs_steps or any(
             type(x) is not int or x > 0 for x in self._offsets
@@ -103,11 +108,9 @@ class DynamicVLAEngine:
         if raw.get("rotation") not in (None, self.rotation):
             raise ValueError("Requested rotation conflicts with checkpoint metadata")
         self._history = deque(maxlen=1 - min(self._offsets))
-        if self.streaming:
-            if config.n_action_steps != config.chunk_size:
-                raise ValueError(
-                    "Native streaming requires n_action_steps == chunk_size"
-                )
+        if self.streaming and config.n_action_steps != config.chunk_size:
+            raise ValueError("Streaming requires n_action_steps == chunk_size")
+        if self.use_worker:
             self.policy = DynamicVLAPolicy.get_streaming_model(
                 str(self.checkpoint), config
             )
@@ -143,7 +146,7 @@ class DynamicVLAEngine:
         from robotics_bench.models.dynamicvla.streaming import drain, reset_episode
 
         self._record_events(drain(self.policy))
-        if self.streaming:
+        if self.use_worker:
             self._record_events(reset_episode(self.policy, episode_id))
         elif self.episode_seed_mode:
             import torch
@@ -170,7 +173,7 @@ class DynamicVLAEngine:
         )
 
         self.remember(observation)
-        if self._valid_observations <= 3:
+        if self._valid_observations <= 3 or not observation.get("predict", True):
             return None
         # Offsets are simulator steps, even when transport skips a message.
         selected = [
@@ -188,7 +191,7 @@ class DynamicVLAEngine:
             selected,
             self.rotation,
             self.policy.config.input_features,
-            "cpu" if self.streaming else self.device,
+            "cpu" if self.use_worker else self.device,
         )
         batch["_episode_id"] = self.episode_id
         self._action_calls += 1
@@ -225,14 +228,37 @@ class DynamicVLAEngine:
         if action is None:
             return None
         result = self._absolute_poses(action)
-        if not self.streaming and len(events) > count:
+        if not self.use_worker and len(events) > count:
             release_generation(events[-1], self.policy.config, started)
         return result
 
     def submit(self, observation):
+        """Publish the latest frame to the worker or generate a virtual-clock reply."""
+        from robotics_bench.models.dynamicvla.streaming import release_generation
+
         batch = self._batch(observation)
-        if batch is not None:
+        if batch is None:
+            return None
+        if self.use_worker:
             self.policy.q_in["obs"] = (batch, None)
+            return None
+
+        # Virtual replay waits for the host here without advancing simulation time.
+        started = time.perf_counter()
+        state = batch["observation.state"][:, -1:, :]
+        actions = self.policy.predict_action_chunk(batch)
+        if self.policy.config.use_delta_action:
+            dim = actions.shape[-1] - 1
+            actions[..., :dim] += state[..., :dim]
+        chunk = self._absolute_poses(actions[0, : self.policy.config.n_action_steps])
+        event = self.policy.generation_events[-1]
+        release_generation(event, self.policy.config, started)
+        return dict(
+            episode_id=self.episode_id,
+            observation_index=observation["index"],
+            chunk_id=event["chunk_id"],
+            chunk=chunk,
+        )
 
     def poll_chunk(self):
         """Forward complete predictions independently of incoming camera frames."""
@@ -261,6 +287,7 @@ class DynamicVLAEngine:
             "engine": "dynamicvla",
             "checkpoint": str(self.checkpoint),
             "streaming": self.streaming,
+            "virtual": self.virtual,
             "rotation": self.rotation,
             "seed": self.seed,
             "device": self.device,
@@ -283,7 +310,7 @@ class DynamicVLAEngine:
 
     def finish_episode(self):
         """Wait for an in-flight generation and collect its evidence at terminal."""
-        if self.policy is not None and self.streaming:
+        if self.policy is not None and self.use_worker:
             from robotics_bench.models.dynamicvla.streaming import reset_episode
 
             self._record_events(reset_episode(self.policy, self.episode_id))

@@ -30,13 +30,35 @@ def scale_object_speed(config, scale):
 class ChunkQueue:
     """One episode's absolute action timeline, consumed only at env.step."""
 
-    def __init__(self, episode_id, step_dt, *, streaming):
+    def __init__(self, episode_id, step_dt, *, streaming, virtual_ms=None):
         self.episode_id = episode_id
         self.step_dt = step_dt
         self.streaming = streaming
+        self.virtual_ms = virtual_ms
         self.pending = deque()
+        self.inflight = None
         self.arrivals = []
         self.last_source = -1
+
+    def virtual_request(self, step):
+        # One in-flight call. Replan on a fresh observation once it is available.
+        if self.inflight is not None and self.inflight["release_step"] <= step:
+            self.receive(self.inflight, step)
+            self.inflight = None
+        return (
+            step >= 3 and self.inflight is None and (self.streaming or not self.pending)
+        )
+
+    def schedule(self, packet, step):
+        # Preserve continuous release time. A control cannot use a future result.
+        packet["release_sim_seconds"] = step * self.step_dt + self.virtual_ms / 1000
+        packet["release_step"] = step + math.ceil(
+            self.virtual_ms / (1000 * self.step_dt)
+        )
+        if packet["release_step"] == step:
+            self.receive(packet, step)
+        else:
+            self.inflight = packet
 
     def receive(self, packet, step):
         import numpy as np
@@ -64,6 +86,7 @@ class ChunkQueue:
                 "observation_index": source,
                 "receive_observation_index": step,
                 "expired_actions": skipped,
+                "release_sim_seconds": packet.get("release_sim_seconds"),
             }
         )
         # Each valid suffix starts at this tick. Trim skipped ticks in the old
