@@ -1,5 +1,6 @@
 """Raw DOM snapshots for offline policy replay, stored after each episode."""
 
+import json
 from pathlib import Path
 
 from robotics_bench.case_run import write_json
@@ -38,3 +39,51 @@ def save_observations(path, frames):
     }
     metadata["observation_indices"] = [frame["index"] for frame in frames]
     write_json(path.with_suffix(".json"), metadata)
+
+
+def load_observations(path, n_obs_steps, task=None):
+    """Restore a captured DOM window or repeat a legacy single frame."""
+    import numpy as np
+
+    sidecar = path.with_suffix(".json")
+    metadata = json.loads(sidecar.read_text()) if sidecar.exists() else {}
+    task = task or metadata.get("task")
+    if not task:
+        raise ValueError(f"Missing task in {sidecar}. Supply --task.")
+    with np.load(path, allow_pickle=False) as data:
+        arrays = {key: data[key] for key in data.files}
+    if arrays["end_effector.pos"].ndim == 2:
+        arrays = {key: value[None] for key, value in arrays.items()}
+    count = len(arrays["end_effector.pos"])
+    if count not in (1, n_obs_steps) or any(len(v) != count for v in arrays.values()):
+        raise ValueError(f"Expected one DOM frame or a window of {n_obs_steps} frames")
+    indices = metadata.get("observation_indices", [metadata.get("index", 0)])
+    if len(indices) != count:
+        raise ValueError(f"Missing or inconsistent observation_indices in {sidecar}")
+    frames = []
+    for i, index in enumerate(indices):
+        state = {
+            k.removeprefix("end_effector."): v[i]
+            for k, v in arrays.items()
+            if k.startswith("end_effector.")
+        }
+        frames.append(
+            {
+                "task": task,
+                "index": index,
+                "dt_scale": 1.0,
+                "observation.state": {"end_effector": state},
+                **{
+                    k: v[i]
+                    for k, v in arrays.items()
+                    if k.startswith("observation.images.")
+                },
+            }
+        )
+    if count == 1:
+        frames *= n_obs_steps
+    return frames, {
+        "task": task,
+        "observation_indices": [f["index"] for f in frames],
+        "history": "repeat_initial_frame" if count < n_obs_steps else "captured",
+    }
