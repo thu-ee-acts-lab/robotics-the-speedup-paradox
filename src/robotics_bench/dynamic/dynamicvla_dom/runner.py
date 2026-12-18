@@ -2,6 +2,7 @@
 
 import argparse
 from collections import defaultdict
+from copy import copy
 from datetime import datetime, timezone
 from itertools import product
 import json
@@ -43,14 +44,14 @@ def parser():
         "--num-steps",
         nargs="+",
         type=int,
-        help="Action-expert sampling steps (s)",
+        help="One or more sampling step counts. Multiple values reuse the session.",
     )
     p.add_argument(
         "--object-speed-scale",
         nargs="+",
         type=float,
         default=[1.0],
-        help="Target initial velocity multiplier",
+        help="One or more initial velocity multipliers, crossed with sampling steps",
     )
     timing = p.add_mutually_exclusive_group()
     timing.add_argument(
@@ -129,7 +130,8 @@ def build_plan(args):
     if len(steps) == len(speeds) == 1:
         return _condition_plan(args, steps[0], speeds[0])
 
-    args = argparse.Namespace(**{**vars(args), "episode_seed_mode": True})
+    args = copy(args)
+    args.episode_seed_mode = True
     conditions = []
     for n, speed in product(steps, speeds):
         plan = _condition_plan(args, n, speed)

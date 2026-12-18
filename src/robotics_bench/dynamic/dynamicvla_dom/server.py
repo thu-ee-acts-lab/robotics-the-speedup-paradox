@@ -415,6 +415,7 @@ def run(args, app):
     obs_socket.setsockopt(zmq.LINGER, 0)
     act_socket.setsockopt(zmq.LINGER, 0)
     completed = 0
+    active_manifest = None
     try:
         obs_socket.bind(f"tcp://{args.host}:{args.img_port}")
         act_socket.bind(f"tcp://{args.host}:{args.act_port}")
@@ -477,10 +478,9 @@ def run(args, app):
                 set_reset_velocity(env.unwrapped, motion["configured_lin_vel_mps"])
             folder = Path(case.output_dir)
             if args.sweep:
-                path = folder / "case-manifest.json"
-                write_json(
-                    path, dict(**case.manifest, started_at=started, status="running")
-                )
+                active_manifest = folder / "case-manifest.json"
+                case.manifest.update(started_at=started, status="running")
+                write_json(active_manifest, case.manifest)
             write_json(
                 folder / "effective-config.json",
                 dict(
@@ -491,26 +491,27 @@ def run(args, app):
                     virtual_latency_ms=case.virtual_latency_ms,
                 ),
             )
-            run_condition(case, app, env, obs_socket, act_socket, config, motion)
-            completed += case.episodes
+            for _ in run_episodes(
+                case, app, env, obs_socket, act_socket, config, motion
+            ):
+                completed += 1
             if args.sweep:
                 from .runner import summarize
 
                 summarize(folder, case.episodes)
-                write_json(
-                    path,
-                    dict(
-                        **case.manifest,
-                        started_at=started,
-                        finished_at=utc_now(),
-                        status="completed",
-                    ),
-                )
+                case.manifest.update(finished_at=utc_now(), status="completed")
+                write_json(active_manifest, case.manifest)
+                active_manifest = None
         write_json(
             output / "server-status.json",
             {"status": "completed", "completed_episodes": completed},
         )
     except BaseException as error:
+        if active_manifest:
+            case.manifest.update(
+                finished_at=utc_now(), status="failed", error=str(error)
+            )
+            write_json(active_manifest, case.manifest)
         write_json(
             output / "server-status.json",
             {
@@ -534,7 +535,7 @@ def set_reset_velocity(native, velocity):
     state[:, 7:10] = state.new_tensor(velocity)
 
 
-def run_condition(args, app, env, obs_socket, act_socket, config, object_motion):
+def run_episodes(args, app, env, obs_socket, act_socket, config, object_motion):
     from robotics_bench.models.dynamicvla.streaming import seed_rng
     from robotics_bench.dynamic.dynamicvla_dom.native.instruction_generator import (
         InstructionGenerator,
@@ -627,6 +628,7 @@ def run_condition(args, app, env, obs_socket, act_socket, config, object_motion)
             app,
             reliable=virtual,
         )
+        yield result
 
 
 def parser():
