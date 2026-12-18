@@ -16,6 +16,7 @@ import time
 
 from robotics_bench.dynamic import dynamicvla_dom
 from robotics_bench.case_run import utc_now, write_json
+from .native.camera_io import step_without_render
 from .protocol import ChunkQueue, conditions, scale_object_speed
 
 
@@ -154,12 +155,24 @@ def virtual_exchange(obs_socket, act_socket, queue, observation, timeout):
 
 
 def sample_observation(
-    native, instruction, episode_id, seed, steps, dt_scale=1.0, policy_cameras=None
+    native,
+    instruction,
+    episode_id,
+    seed,
+    steps,
+    dt_scale=1.0,
+    policy_cameras=None,
+    *,
+    read_cameras=True,
 ):
     from robotics_bench.dynamic.dynamicvla_dom.native import simulation
 
     step_dt = float(native.step_dt)
-    cameras = simulation.get_camera_views(native.scene.sensors, ["rgb"])
+    cameras = (
+        simulation.get_camera_views(native.scene.sensors, ["rgb"])
+        if read_cameras
+        else {}
+    )
     state = simulation.get_curr_state(
         ee_state=native.scene["ee_frame"].data,
         object_state=native.scene["object"].data,
@@ -244,6 +257,7 @@ def run_episode(
     virtual_ms=None,
     step_timeout=600,
     policy_cameras=None,
+    render_offsets=None,
 ):
     import torch
     from robotics_bench.dynamic.dynamicvla_dom.native.configs.termination_cfg import (
@@ -262,7 +276,22 @@ def run_episode(
             "Initial DOM adapter requires native 0.04 s physics and decimation=1"
         )
     virtual = virtual_ms is not None
-    queue = ChunkQueue(episode_id, step_dt, streaming=streaming, virtual_ms=virtual_ms)
+    if render_offsets is not None:
+        if not virtual or streaming or record:
+            raise ValueError(
+                "On-demand rendering requires virtual sequential control without video"
+            )
+        if native.cfg.sim.render_interval != 1:
+            raise ValueError(
+                "On-demand rendering requires the native render interval of 1"
+            )
+    queue = ChunkQueue(
+        episode_id,
+        step_dt,
+        streaming=streaming,
+        virtual_ms=virtual_ms,
+        render_offsets=render_offsets,
+    )
     last_action = torch.tensor([INITIAL_ACTION], device=native.device)
     frames, path = [], []
     steps = accepted = held = rejected = 0
@@ -272,13 +301,21 @@ def run_episode(
     step_time = None
     started = time.perf_counter()
     trace = []
+    read_cameras = True
     while app.is_running():
         tick = time.perf_counter()
         dt_scale = (
             1.0 if virtual or step_time is None else max(1.0, step_time / step_dt)
         )
         observation, cameras = sample_observation(
-            native, instruction, episode_id, seed, steps, dt_scale, policy_cameras
+            native,
+            instruction,
+            episode_id,
+            seed,
+            steps,
+            dt_scale,
+            policy_cameras,
+            read_cameras=read_cameras,
         )
         if record:
             frames.append(cameras)
@@ -333,7 +370,12 @@ def run_episode(
                 **last_metadata,
             }
         )
-        env.step(last_action)
+        # Rendering in step k supplies the camera data for observation k + 1.
+        read_cameras = queue.camera_due(steps + 1)
+        if read_cameras:
+            env.step(last_action)
+        else:
+            step_without_render(env, last_action)
         # Count only the selected target actually handed to a successful env.step;
         # superseded queue messages and repeated hold steps add no new chunk.
         chunk_id = last_metadata.get("chunk_id")
@@ -454,6 +496,7 @@ def run(args, app):
             wait_for_model()
         setup = {
             "policy_cameras": args.policy_cameras,
+            "render_offsets": args.render_offsets,
             "scene_setup_s": scene_ready - scene_started,
             "model_wait_s": (scene_started - setup_started)
             + (time.perf_counter() - scene_ready),
@@ -564,7 +607,9 @@ def run_episodes(args, app, env, obs_socket, act_socket, config, object_motion):
         instruction = InstructionGenerator.generate_instruction(config["instruction"])
         env.reset(seed=seed)
         # Refresh RTX sensors before sampling a reused scene, without a physics step.
-        if args.sweep and not env.unwrapped.cfg.rerender_on_reset:
+        if (
+            args.sweep or args.render_offsets is not None
+        ) and not env.unwrapped.cfg.rerender_on_reset:
             env.unwrapped.sim.render()
         return instruction
 
@@ -602,6 +647,7 @@ def run_episodes(args, app, env, obs_socket, act_socket, config, object_motion):
             virtual_ms=args.virtual_latency_ms,
             step_timeout=args.step_timeout,
             policy_cameras=args.policy_cameras,
+            render_offsets=args.render_offsets,
         )
         result.update(
             warmup_s=warmup_s if episode_id == 0 else 0.0,
@@ -654,6 +700,7 @@ def parser():
         result.add_argument(f"--{name}", required=True)
     result.add_argument("--streaming", action="store_true")
     result.add_argument("--policy-cameras", nargs="+")
+    result.add_argument("--render-offsets", type=int, nargs="+")
     result.add_argument("--sweep", action="store_true")
     result.add_argument("--parallel-start", action="store_true")
     result.add_argument("--object-speed-scale", type=float, default=1.0)
