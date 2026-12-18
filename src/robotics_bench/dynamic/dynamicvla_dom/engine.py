@@ -311,6 +311,7 @@ class DynamicVLAEngine:
         if batch is None:
             return None
         if self.use_worker:
+            batch["_sampling_steps"] = self.policy.config.num_steps
             self.policy.q_in["obs"] = (batch, None)
             return None
 
