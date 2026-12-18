@@ -89,6 +89,11 @@ def parser():
         action="store_true",
         help="Build the scene while the policy loads",
     )
+    p.add_argument(
+        "--rgb-only",
+        action="store_true",
+        help="Use RGB sensors and transmit only policy cameras",
+    )
     p.add_argument("--model-gpu", default="0")
     p.add_argument("--sim-gpu", default="1")
     p.add_argument("--img-port", type=int, default=3186)
@@ -200,6 +205,15 @@ def build_plan(args):
         server.extend(
             ["--virtual-latency-ms", str(delay_ms), "--step-timeout", str(args.timeout)]
         )
+    if args.rgb_only:
+        cameras = [
+            key.removeprefix("observation.images.")
+            for key in config["input_features"]
+            if key.startswith("observation.images.")
+        ]
+        if not cameras:
+            raise ValueError("No policy cameras in checkpoint")
+        server.extend(["--policy-cameras", *cameras])
     if args.parallel_start:
         server.append("--parallel-start")
     if args.record_video:
@@ -261,6 +275,7 @@ def build_plan(args):
         n_obs_steps=config["n_obs_steps"],
         record_video=args.record_video,
         parallel_start=args.parallel_start,
+        rgb_only=args.rgb_only,
         model_gpu=args.model_gpu,
         sim_gpu=args.sim_gpu,
     )

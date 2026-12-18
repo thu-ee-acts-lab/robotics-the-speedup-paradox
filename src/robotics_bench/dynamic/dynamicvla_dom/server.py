@@ -153,7 +153,9 @@ def virtual_exchange(obs_socket, act_socket, queue, observation, timeout):
         queue.schedule(reply, step)
 
 
-def sample_observation(native, instruction, episode_id, seed, steps, dt_scale=1.0):
+def sample_observation(
+    native, instruction, episode_id, seed, steps, dt_scale=1.0, policy_cameras=None
+):
     from robotics_bench.dynamic.dynamicvla_dom.native import simulation
 
     step_dt = float(native.step_dt)
@@ -179,19 +181,33 @@ def sample_observation(native, instruction, episode_id, seed, steps, dt_scale=1.
                 k: v.cpu().numpy() for k, v in state["end_effector"].items()
             }
         },
-        **{f"observation.images.{k}": v["rgb"] for k, v in cameras.items()},
+        **{
+            f"observation.images.{k}": v["rgb"]
+            for k, v in cameras.items()
+            if policy_cameras is None or k in policy_cameras
+        },
     }
     return observation, cameras
 
 
 def warmup_pipeline(
-    env, obs_socket, act_socket, instruction, seed, *, virtual, timeout
+    env,
+    obs_socket,
+    act_socket,
+    instruction,
+    seed,
+    *,
+    virtual,
+    timeout,
+    policy_cameras=None,
 ):
     """Complete one disposable sensor-to-actuator pass before starting the clock."""
     import torch
 
     native = env.unwrapped
-    observation, _ = sample_observation(native, instruction, -1, seed, 0)
+    observation, _ = sample_observation(
+        native, instruction, -1, seed, 0, policy_cameras=policy_cameras
+    )
     deadline = time.monotonic() + timeout
     obs_socket.send_pyobj(observation)
     while not act_socket.poll(500):
@@ -227,6 +243,7 @@ def run_episode(
     streaming=False,
     virtual_ms=None,
     step_timeout=600,
+    policy_cameras=None,
 ):
     import torch
     from robotics_bench.dynamic.dynamicvla_dom.native.configs.termination_cfg import (
@@ -261,7 +278,7 @@ def run_episode(
             1.0 if virtual or step_time is None else max(1.0, step_time / step_dt)
         )
         observation, cameras = sample_observation(
-            native, instruction, episode_id, seed, steps, dt_scale
+            native, instruction, episode_id, seed, steps, dt_scale, policy_cameras
         )
         if record:
             frames.append(cameras)
@@ -390,6 +407,10 @@ def run(args, app):
         "panda_instanceable.usd"
     ):
         raise ValueError("Initial DOM adapter supports only Franka scenes")
+    if args.policy_cameras:
+        from .native.camera_io import configure_rgb
+
+        configure_rgb(config["scene"], args.policy_cameras, args.record_video)
     config["seed"] = args.seed
     env = None
     context = zmq.Context()
@@ -436,6 +457,7 @@ def run(args, app):
         write_json(
             output / "effective-config.json",
             {
+                "policy_cameras": args.policy_cameras,
                 "scene_setup_s": scene_ready - scene_started,
                 "physics_dt_s": float(env.unwrapped.physics_dt),
                 "control_dt_s": float(env.unwrapped.step_dt),
@@ -476,6 +498,7 @@ def run(args, app):
             args.seed,
             virtual=virtual,
             timeout=args.connection_timeout,
+            policy_cameras=args.policy_cameras,
         )
         for episode_id in range(args.episodes):
             # Preserve upstream manager reinitialization before the next explicit reset.
@@ -502,6 +525,7 @@ def run(args, app):
                 streaming=args.streaming,
                 virtual_ms=args.virtual_latency_ms,
                 step_timeout=args.step_timeout,
+                policy_cameras=args.policy_cameras,
             )
             result.update(
                 object_speed_scale=args.object_speed_scale,
@@ -574,6 +598,7 @@ def parser():
     for name in ("scene-dir", "object-dir", "env-cfg", "output-dir", "franka-usd"):
         result.add_argument(f"--{name}", required=True)
     result.add_argument("--streaming", action="store_true")
+    result.add_argument("--policy-cameras", nargs="+")
     result.add_argument("--parallel-start", action="store_true")
     result.add_argument("--object-speed-scale", type=float, default=1.0)
     result.add_argument("--virtual-latency-ms", type=float)
