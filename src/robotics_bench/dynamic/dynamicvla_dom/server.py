@@ -391,12 +391,7 @@ def run_episode(
 
 def run(args, app):
     import zmq
-    from robotics_bench.models.dynamicvla.streaming import seed_rng
     from robotics_bench.dynamic.dynamicvla_dom.native.environment import get_test_env
-    from robotics_bench.dynamic.dynamicvla_dom.native.instruction_generator import (
-        InstructionGenerator,
-    )
-    from robotics_bench.dynamic.dynamicvla_dom.native import simulation
 
     output = Path(args.output_dir)
     config, object_motion = scale_object_speed(
@@ -482,95 +477,8 @@ def run(args, app):
             },
         )
 
-        def reset_trial(seed):
-            seed_rng(seed)
-            instruction = InstructionGenerator.generate_instruction(
-                config["instruction"]
-            )
-            env.reset(seed=seed)
-            return instruction
-
-        warmup_pipeline(
-            env,
-            obs_socket,
-            act_socket,
-            reset_trial(args.seed),
-            args.seed,
-            virtual=virtual,
-            timeout=args.connection_timeout,
-            policy_cameras=args.policy_cameras,
-        )
-        for episode_id in range(args.episodes):
-            # Preserve upstream manager reinitialization before the next explicit reset.
-            manager = env.unwrapped.termination_manager
-            manager.__init__(manager.cfg, env.unwrapped)
-            seed = args.seed + episode_id
-            instruction = reset_trial(seed)
-            reset_velocity = (
-                env.unwrapped.scene["object"]
-                .data.root_lin_vel_w[0]
-                .detach()
-                .cpu()
-                .tolist()
-            )
-            result, frames, trace, arrivals = run_episode(
-                env,
-                obs_socket,
-                act_socket,
-                app,
-                episode_id,
-                instruction,
-                seed,
-                args.record_video,
-                streaming=args.streaming,
-                virtual_ms=args.virtual_latency_ms,
-                step_timeout=args.step_timeout,
-                policy_cameras=args.policy_cameras,
-            )
-            result.update(
-                object_speed_scale=args.object_speed_scale,
-                object_motion={
-                    **(object_motion or {}),
-                    "reset_lin_vel_mps": reset_velocity,
-                },
-            )
-            result["task"] = Path(args.env_cfg).stem
-            result["video_path"] = None
-            name = f"episode-{episode_id:06d}"
-            if frames:
-                views = {}
-                for frame in frames:
-                    for camera, values in frame.items():
-                        for sensor, image in values.items():
-                            views.setdefault(f"{camera}_{sensor}", []).append(
-                                image.squeeze(0)
-                            )
-                video = output / f"{name}.mp4"
-                simulation.dump_video(
-                    simulation.get_frames(views, state_keys=[]), video
-                )
-                result["video_path"] = str(video)
-                result["video_frames"] = len(frames)
-            with (output / f"{name}-controls.jsonl").open("w") as stream:
-                for row in trace:
-                    stream.write(json.dumps(row) + "\n")
-            with (output / "episodes.jsonl").open("a") as stream:
-                stream.write(json.dumps(result) + "\n")
-                stream.flush()
-            completed += 1
-            terminal = {
-                "episode_id": episode_id,
-                "success": result["success"],
-                "arrivals": arrivals,
-            }
-            wait_for_ack(
-                obs_socket,
-                act_socket,
-                terminal,
-                args.ack_timeout,
-                app,
-                reliable=virtual,
-            )
+        run_condition(args, app, env, obs_socket, act_socket, config, object_motion)
+        completed += args.episodes
         write_json(
             output / "server-status.json",
             {"status": "completed", "completed_episodes": completed},
@@ -591,6 +499,98 @@ def run(args, app):
         obs_socket.close()
         act_socket.close()
         context.term()
+
+
+def run_condition(args, app, env, obs_socket, act_socket, config, object_motion):
+    from robotics_bench.models.dynamicvla.streaming import seed_rng
+    from robotics_bench.dynamic.dynamicvla_dom.native.instruction_generator import (
+        InstructionGenerator,
+    )
+    from robotics_bench.dynamic.dynamicvla_dom.native import simulation
+
+    output = Path(args.output_dir)
+    virtual = args.virtual_latency_ms is not None
+
+    def reset_trial(seed):
+        seed_rng(seed)
+        instruction = InstructionGenerator.generate_instruction(config["instruction"])
+        env.reset(seed=seed)
+        return instruction
+
+    warmup_pipeline(
+        env,
+        obs_socket,
+        act_socket,
+        reset_trial(args.seed),
+        args.seed,
+        virtual=virtual,
+        timeout=args.connection_timeout,
+        policy_cameras=args.policy_cameras,
+    )
+    for episode_id in range(args.episodes):
+        # Preserve upstream manager reinitialization before the next explicit reset.
+        manager = env.unwrapped.termination_manager
+        manager.__init__(manager.cfg, env.unwrapped)
+        seed = args.seed + episode_id
+        instruction = reset_trial(seed)
+        reset_velocity = (
+            env.unwrapped.scene["object"].data.root_lin_vel_w[0].detach().cpu().tolist()
+        )
+        result, frames, trace, arrivals = run_episode(
+            env,
+            obs_socket,
+            act_socket,
+            app,
+            episode_id,
+            instruction,
+            seed,
+            args.record_video,
+            streaming=args.streaming,
+            virtual_ms=args.virtual_latency_ms,
+            step_timeout=args.step_timeout,
+            policy_cameras=args.policy_cameras,
+        )
+        result.update(
+            object_speed_scale=args.object_speed_scale,
+            object_motion={
+                **(object_motion or {}),
+                "reset_lin_vel_mps": reset_velocity,
+            },
+        )
+        result["task"] = Path(args.env_cfg).stem
+        result["video_path"] = None
+        name = f"episode-{episode_id:06d}"
+        if frames:
+            views = {}
+            for frame in frames:
+                for camera, values in frame.items():
+                    for sensor, image in values.items():
+                        views.setdefault(f"{camera}_{sensor}", []).append(
+                            image.squeeze(0)
+                        )
+            video = output / f"{name}.mp4"
+            simulation.dump_video(simulation.get_frames(views, state_keys=[]), video)
+            result["video_path"] = str(video)
+            result["video_frames"] = len(frames)
+        with (output / f"{name}-controls.jsonl").open("w") as stream:
+            for row in trace:
+                stream.write(json.dumps(row) + "\n")
+        with (output / "episodes.jsonl").open("a") as stream:
+            stream.write(json.dumps(result) + "\n")
+            stream.flush()
+        terminal = {
+            "episode_id": episode_id,
+            "success": result["success"],
+            "arrivals": arrivals,
+        }
+        wait_for_ack(
+            obs_socket,
+            act_socket,
+            terminal,
+            args.ack_timeout,
+            app,
+            reliable=virtual,
+        )
 
 
 def parser():
