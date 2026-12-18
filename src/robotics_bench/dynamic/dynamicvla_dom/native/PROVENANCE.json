@@ -6,6 +6,8 @@
   "changes": [
     "Namespaced imports and evaluation-only extraction",
     "Franka-only adapter with explicit offline USD binding",
+    "Local ground.usda defines the invisible Z collision plane used by the Isaac Sim 4.5 grid without its visual materials or textures.",
+    "Optional RGB-only sensors are selected before environment creation.",
     "Effective physics timestep writes sim.dt (upstream assigned unused env_cfg.dt)",
     "No training, state machine, stall-pose or paper synchronization code",
     "Single-environment Franka source subset; unused generation helpers removed",
