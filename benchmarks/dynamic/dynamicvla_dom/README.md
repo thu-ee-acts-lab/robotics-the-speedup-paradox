@@ -49,3 +49,32 @@ bash benchmarks/dynamic/dynamicvla_dom/run.sh "${dom[@]}" \
 - `requests.jsonl` 区分生成、接收和过期，按 `episode_id,chunk_id` 关联。`--measure-inference` 额外同步设备，记录 `model_compute_ms`。`effective_service_ms` 包含生成、原生节奏与注入等待，不含客户端图像预处理和 ZMQ 传输。流式 worker 包括输入传输，顺序客户端从准备好输入后开始计时。
 - `episode-*-controls.jsonl` 记录实际应用的目标。`summary.json` 和 `summary.md` 中 `action_delay_sim_ms` 统计每个应用块的首次执行延迟，`observation_age_sim_ms` 还包含之后的动作和保持步。两者另有墙钟指标。没有模型来源的初始保持步不计入年龄。
 - 有生成记录但未应用任何动作的回合记作 `policy_starved`。缺失模型生成证据的空回合会使评估报错。
+
+## 在同一场景批量运行
+
+同一个场景可以复用 Isaac Sim、模型和通信连接。以下命令沿用上面的 `dom` 参数，在两档初速度下各跑 4 种采样步数。每组一个回合，默认顺序控制，等待期间保持上一条指令。保持 40 ms 物理步长，保留三视角录像。
+
+```bash
+bash benchmarks/dynamic/dynamicvla_dom/run.sh "${dom[@]}" \
+  --sampling-steps 1 2 5 10 --object-speed-scale 1 1.25 \
+  --parallel-start --rgb-only --fast-cache --episodes 1 \
+  --output-dir runs/dynamic/dynamicvla_dom/dom-cr-batch
+```
+
+任一参数有多个值时，按步数和物速的所有组合依次运行。`--episodes` 指每组回合数。切换条件时按原始场景速度重新设置物体默认线速度，执行一次独立预热，清空历史和动作队列。批量模式自动启用 `--episode-seed-mode`，每组从同一 seed 重新编号。渲染和实时调度仍可能改变观测与任务结果。单组沿用原有输出结构和种子选项。
+
+三个开关可单独使用，默认关闭。隐藏地面统一使用包内的碰撞平面，保持原高度和碰撞材质，建场无需访问远程地面资产。
+
+| 开关 | 生效范围 |
+| --- | --- |
+| `--parallel-start` | 模型加载期间创建场景，双方就绪后开始预热。 |
+| `--rgb-only` | 创建相机时关闭语义分割，只传输和保存 checkpoint 要求的 RGB 视角。录像保留全部场景相机，加 `--no-record-video` 时只创建策略相机。 |
+| `--fast-cache` | 仅实时顺序控制。保留原始观测历史，缓存命中时跳过图像预处理，生成新块时按原时间索引组装输入。流式及虚拟回放请省略。 |
+
+批量根目录的 `sweep-manifest.json` 记录整批起止时间。各组目录如 `s2-v125/` 独立保存配置、回合、观测、日志和汇总。子目录的时间不含共享启动和退出，`effective-config.json` 中的 `scene_setup_s` 和 `model_wait_s` 是整批共享的建场与等候模型时间。每组首回合在 `episodes.jsonl` 中单列 `warmup_s`。比较整批墙钟耗时请使用根目录记录，比较每步耗时请使用 `wall_duration_s / primitive_steps`。
+
+录像完成后可用[配对回放](../../../frontend/README.md#dom-cr)检查两档物速下的动作和时间轴。
+
+```bash
+python frontend/build_dom_cr.py runs/dynamic/dynamicvla_dom/dom-cr-batch
+```
