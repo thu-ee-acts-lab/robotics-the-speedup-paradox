@@ -78,3 +78,24 @@ bash benchmarks/dynamic/dynamicvla_dom/run.sh "${dom[@]}" \
 ```bash
 python frontend/build_dom_cr.py runs/dynamic/dynamicvla_dom/dom-cr-batch
 ```
+
+## 对比渲染预设与虚拟时钟
+
+`--rendering-mode` 选择 Isaac Lab 的 `balanced`（默认）或 `performance`。预设在建场时生效，每个预设单独启动。显式指定时，服务端在 `effective-config.json` 中记录运行时的 `rendering_mode` 和 `rtx_settings`，可核对 DLSS、采样光照及反射降噪。更换预设可能改变策略输入和动作。
+
+以下命令复用上面的 `dom` 参数。固定双相机 RGB、场景和种子，分别比较原生实时控制和 95 ms 虚拟回放。每条命令运行两种采样步数与两档物速的组合。
+
+```bash
+for mode in balanced performance; do
+  common=("${dom[@]}" --rendering-mode "$mode" --parallel-start --rgb-only
+          --no-record-video --sampling-steps 2 10 --object-speed-scale 1 1.25)
+  bash benchmarks/dynamic/dynamicvla_dom/run.sh "${common[@]}" \
+    --fast-cache --output-dir "runs/dynamic/dynamicvla_dom/real-$mode"
+  bash benchmarks/dynamic/dynamicvla_dom/run.sh "${common[@]}" \
+    --virtual-latency-ms 95 --output-dir "runs/dynamic/dynamicvla_dom/virtual-$mode"
+done
+```
+
+顺序虚拟回放在每步收发观测和回复，等待主机计算时暂停推进仿真。以 20 条动作的 checkpoint 为例，任务未终止时，第 3 步请求，连续释放时刻为 215 ms。第 6 步（240 ms）开始执行第一个动作，第 25 步执行最后一个动作，第 26 步再次请求。此例的 `action_delay_sim_ms` 是 120 ms。用 `requests.jsonl` 中的 `release_sim_seconds` 与 `receive_observation_index` 对照连续时间和实际控制边界。
+
+比较渲染性能时，分别在同一时钟内按总控制步数加权计算墙钟均值。两种时钟的请求节奏不同，报告时分开列出任务结果、终止原因和实际动作延迟。
