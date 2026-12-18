@@ -1,4 +1,5 @@
 from dataclasses import MISSING
+from pathlib import Path
 
 import isaaclab.sim as sim_utils
 
@@ -57,7 +58,11 @@ class SceneCfg(InteractiveSceneCfg):
     ground: AssetBaseCfg = AssetBaseCfg(
         prim_path="/World/GroundPlane",
         init_state=AssetBaseCfg.InitialStateCfg(pos=[0, 0, -0.1]),
-        spawn=GroundPlaneCfg(visible=False, color=(0.0, 0.0, 0.0)),
+        spawn=GroundPlaneCfg(
+            usd_path=str(Path(__file__).resolve().parents[1] / "ground.usda"),
+            visible=False,
+            color=None,
+        ),
     )
 
 
