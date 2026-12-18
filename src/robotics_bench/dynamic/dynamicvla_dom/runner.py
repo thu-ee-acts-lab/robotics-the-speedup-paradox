@@ -94,6 +94,11 @@ def parser():
         action="store_true",
         help="Use RGB sensors and transmit only policy cameras",
     )
+    p.add_argument(
+        "--fast-cache",
+        action="store_true",
+        help="Skip image preparation on sequential cache hits",
+    )
     p.add_argument("--model-gpu", default="0")
     p.add_argument("--sim-gpu", default="1")
     p.add_argument("--img-port", type=int, default=3186)
@@ -245,6 +250,10 @@ def build_plan(args):
         client.extend(["--target-latency-ms", str(delay_ms)])
     elif delay_mode == "additive":
         client.extend(["--extra-delay-ms", str(delay_ms)])
+    if args.fast_cache:
+        if args.streaming or delay_mode == "virtual":
+            raise ValueError("--fast-cache requires realtime sequential control")
+        client.append("--fast-cache")
     if args.episode_seed_mode:
         client.append("--episode-seed-mode")
     if args.measure_inference:
@@ -276,6 +285,7 @@ def build_plan(args):
         record_video=args.record_video,
         parallel_start=args.parallel_start,
         rgb_only=args.rgb_only,
+        fast_cache=args.fast_cache,
         model_gpu=args.model_gpu,
         sim_gpu=args.sim_gpu,
     )

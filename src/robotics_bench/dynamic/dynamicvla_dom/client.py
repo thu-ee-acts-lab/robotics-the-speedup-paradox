@@ -40,6 +40,7 @@ def run(args):
         target_latency_ms=args.target_latency_ms,
         measure_inference=args.measure_inference,
         episode_seed_mode=args.episode_seed_mode,
+        fast_cache=getattr(args, "fast_cache", False),
     )
     context = zmq.Context()
     obs = context.socket(zmq.PULL if args.virtual else zmq.SUB)
@@ -215,6 +216,7 @@ def main():
         "--rotation", choices=("euler", "rotvec", "quat"), default="euler"
     )
     parser.add_argument("--streaming", action="store_true")
+    parser.add_argument("--fast-cache", action="store_true")
     parser.add_argument("--virtual", action="store_true")
     parser.add_argument("--extra-delay-ms", type=float, default=0.0)
     parser.add_argument("--target-latency-ms", type=float)

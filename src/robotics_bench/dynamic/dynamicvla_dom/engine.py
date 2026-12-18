@@ -23,6 +23,7 @@ class DynamicVLAEngine:
         target_latency_ms=None,
         measure_inference=False,
         episode_seed_mode=False,
+        fast_cache=False,
     ):
         self.checkpoint = Path(checkpoint).expanduser().resolve()
         if rotation not in ("quat", "rotvec", "euler"):
@@ -34,6 +35,7 @@ class DynamicVLAEngine:
         self.target_latency_ms = target_latency_ms
         self.measure_inference = measure_inference
         self.episode_seed_mode = episode_seed_mode
+        self.fast_cache = fast_cache
         self.rotation = rotation
         self.streaming = bool(streaming)
         self.device = str(device)
@@ -264,6 +266,15 @@ class DynamicVLAEngine:
         """Native single-action API. Only a new generation pays the delay."""
         from robotics_bench.models.dynamicvla.streaming import release_generation
 
+        if (
+            self.fast_cache
+            and observation.get("predict", True)
+            and self.policy.has_cached_action()
+        ):
+            # Keep raw history for the next refill, including frames skipped by the transport.
+            self.remember(observation)
+            self._action_calls += 1
+            return self._absolute_poses(self.policy.pop_cached_action())
         batch = self._batch(observation)
         if batch is None:
             return None
