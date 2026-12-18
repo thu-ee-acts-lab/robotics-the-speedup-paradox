@@ -549,6 +549,9 @@ def run_episodes(args, app, env, obs_socket, act_socket, config, object_motion):
         seed_rng(seed)
         instruction = InstructionGenerator.generate_instruction(config["instruction"])
         env.reset(seed=seed)
+        # Refresh RTX sensors before sampling a reused scene, without a physics step.
+        if args.sweep and not env.unwrapped.cfg.rerender_on_reset:
+            env.unwrapped.sim.render()
         return instruction
 
     warmup_started = time.perf_counter()
