@@ -17,7 +17,7 @@ import time
 
 from robotics_bench.case_run import write_json
 from robotics_bench.statistics import summarize_episodes
-from .protocol import profile_latency, scale_object_speed
+from .protocol import observation_offsets, profile_latency, scale_object_speed
 
 
 def read(path):
@@ -97,6 +97,11 @@ def parser():
         "--rendering-mode",
         choices=("balanced", "performance"),
         help="Isaac Lab rendering preset (default: balanced)",
+    )
+    p.add_argument(
+        "--on-demand-render",
+        action="store_true",
+        help="Render only the required virtual sequential observations (requires --no-record-video)",
     )
     p.add_argument(
         "--rgb-only",
@@ -243,6 +248,12 @@ def _condition_plan(args, steps, speed):
         server.extend(
             ["--virtual-latency-ms", str(delay_ms), "--step-timeout", str(args.timeout)]
         )
+    if args.on_demand_render:
+        if delay_mode != "virtual" or args.streaming or args.record_video:
+            raise ValueError(
+                "--on-demand-render requires virtual sequential control and --no-record-video"
+            )
+        server.extend(["--render-offsets", *map(str, observation_offsets(config))])
     if args.rgb_only:
         cameras = [
             key.removeprefix("observation.images.")
@@ -317,6 +328,7 @@ def _condition_plan(args, steps, speed):
         n_obs_steps=config["n_obs_steps"],
         record_video=args.record_video,
         rendering_mode=args.rendering_mode or "balanced",
+        on_demand_render=args.on_demand_render,
         parallel_start=args.parallel_start,
         rgb_only=args.rgb_only,
         fast_cache=args.fast_cache,
@@ -411,6 +423,9 @@ def summarize(output, expected_episodes):
         "policy_starved_episodes": sum(
             bool(row.get("policy_starved")) for row in episodes
         ),
+        "camera_samples": sum(row["camera_samples"] for row in episodes)
+        if all("camera_samples" in row for row in episodes)
+        else None,
         "held_control_steps": sum(row.get("held_control_steps", 0) for row in episodes),
         "expired_chunks": sum(row.get("expired_chunks", 0) for row in episodes),
         "expired_actions": sum(row.get("expired_actions", 0) for row in episodes),

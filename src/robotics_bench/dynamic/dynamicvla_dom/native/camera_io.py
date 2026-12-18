@@ -2,6 +2,19 @@ from collections.abc import Mapping, Sequence
 from typing import Any
 
 
+def step_without_render(env, action):
+    """Skip just the render inside one Isaac Lab control step (decimation 1)."""
+    native = env.unwrapped
+    sim = native.cfg.sim
+    previous = sim.render_interval
+    # Isaac Lab increments this counter before testing the render interval.
+    sim.render_interval = native._sim_step_counter + 2
+    try:
+        env.step(action)
+    finally:
+        sim.render_interval = previous
+
+
 def camera_is_requested(name: str, camera_names: set[str] | None) -> bool:
     return camera_names is None or name in camera_names
 
