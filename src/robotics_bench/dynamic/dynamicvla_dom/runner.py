@@ -94,6 +94,11 @@ def parser():
         help="Build the scene while the policy loads",
     )
     p.add_argument(
+        "--rendering-mode",
+        choices=("balanced", "performance"),
+        help="Isaac Lab rendering preset (default: balanced)",
+    )
+    p.add_argument(
         "--rgb-only",
         action="store_true",
         help="Use RGB sensors and transmit only policy cameras",
@@ -230,6 +235,8 @@ def _condition_plan(args, steps, speed):
         "--enable_cameras",
     ]
     server.extend(["--object-speed-scale", str(speed)])
+    if args.rendering_mode:
+        server.extend(["--rendering_mode", args.rendering_mode])
     if args.streaming:
         server.append("--streaming")
     if delay_mode == "virtual":
@@ -309,6 +316,7 @@ def _condition_plan(args, steps, speed):
         action_horizon=config["chunk_size"],
         n_obs_steps=config["n_obs_steps"],
         record_video=args.record_video,
+        rendering_mode=args.rendering_mode or "balanced",
         parallel_start=args.parallel_start,
         rgb_only=args.rgb_only,
         fast_cache=args.fast_cache,
