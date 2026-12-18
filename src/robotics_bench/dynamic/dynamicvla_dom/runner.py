@@ -84,6 +84,11 @@ def parser():
     p.add_argument(
         "--streaming", action="store_true", help="Enable native DynamicVLA streaming"
     )
+    p.add_argument(
+        "--parallel-start",
+        action="store_true",
+        help="Build the scene while the policy loads",
+    )
     p.add_argument("--model-gpu", default="0")
     p.add_argument("--sim-gpu", default="1")
     p.add_argument("--img-port", type=int, default=3186)
@@ -195,6 +200,8 @@ def build_plan(args):
         server.extend(
             ["--virtual-latency-ms", str(delay_ms), "--step-timeout", str(args.timeout)]
         )
+    if args.parallel_start:
+        server.append("--parallel-start")
     if args.record_video:
         server.append("--record-video")
     client = [
@@ -253,6 +260,7 @@ def build_plan(args):
         action_horizon=config["chunk_size"],
         n_obs_steps=config["n_obs_steps"],
         record_video=args.record_video,
+        parallel_start=args.parallel_start,
         model_gpu=args.model_gpu,
         sim_gpu=args.sim_gpu,
     )

@@ -407,18 +407,18 @@ def run(args, app):
             output / "ready.json",
             {"pid": os.getpid(), "img_port": args.img_port, "act_port": args.act_port},
         )
-        deadline = time.monotonic() + args.connection_timeout
-        hello = None
-        while app.is_running() and time.monotonic() < deadline:
-            hello = next(
-                (m for m in _drain(act_socket) if isinstance(m, dict) and "vla" in m),
-                None,
-            )
-            if hello:
-                break
-            time.sleep(0.05)
-        if not hello:
-            raise TimeoutError("No model client handshake before connection timeout")
+
+        def wait_for_model():
+            if not act_socket.poll(int(args.connection_timeout * 1000)):
+                raise TimeoutError(
+                    "No model client handshake before connection timeout"
+                )
+            if "vla" not in act_socket.recv_pyobj():
+                raise RuntimeError("Expected model client handshake")
+
+        if not args.parallel_start:
+            wait_for_model()
+        scene_started = time.perf_counter()
         env = get_test_env(
             config,
             1,
@@ -430,9 +430,13 @@ def run(args, app):
             args.disable_fabric,
             args.path_tracing,
         )
+        scene_ready = time.perf_counter()
+        if args.parallel_start:
+            wait_for_model()
         write_json(
             output / "effective-config.json",
             {
+                "scene_setup_s": scene_ready - scene_started,
                 "physics_dt_s": float(env.unwrapped.physics_dt),
                 "control_dt_s": float(env.unwrapped.step_dt),
                 "decimation": env.unwrapped.cfg.decimation,
@@ -570,6 +574,7 @@ def parser():
     for name in ("scene-dir", "object-dir", "env-cfg", "output-dir", "franka-usd"):
         result.add_argument(f"--{name}", required=True)
     result.add_argument("--streaming", action="store_true")
+    result.add_argument("--parallel-start", action="store_true")
     result.add_argument("--object-speed-scale", type=float, default=1.0)
     result.add_argument("--virtual-latency-ms", type=float)
     result.add_argument("--step-timeout", type=float, default=600)
