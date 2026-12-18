@@ -10,6 +10,17 @@ from pathlib import Path
 from robotics_bench.models.dynamicvla.streaming import merge_chunk, pop_due_action
 
 
+def observation_offsets(config):
+    offsets = (config.get("delta_timestamps") or {}).get("observation", [0])
+    if len(offsets) != config.get("n_obs_steps", 1) or any(
+        type(x) is not int or x > 0 for x in offsets
+    ):
+        raise ValueError(
+            "Observation timestamps must be nonpositive integer indices matching n_obs_steps"
+        )
+    return offsets
+
+
 def conditions(args):
     """Both processes follow the same ordered grid, with local episode numbers."""
     if not getattr(args, "sweep", False):
@@ -78,7 +89,9 @@ def profile_latency(path, hardware, sampling_steps):
 class ChunkQueue:
     """One episode's absolute action timeline, consumed only at env.step."""
 
-    def __init__(self, episode_id, step_dt, *, streaming, virtual_ms=None):
+    def __init__(
+        self, episode_id, step_dt, *, streaming, virtual_ms=None, render_offsets=None
+    ):
         self.episode_id = episode_id
         self.step_dt = step_dt
         self.streaming = streaming
@@ -87,6 +100,15 @@ class ChunkQueue:
         self.inflight = None
         self.arrivals = []
         self.last_source = -1
+        self.render_offsets = render_offsets
+        self._camera_period = None
+
+    def camera_due(self, step):
+        """Keep the initial history intact until the first real chunk is known."""
+        return (
+            self._camera_period is None
+            or step % self._camera_period in self._camera_phases
+        )
 
     def virtual_request(self, step):
         # One in-flight call. Replan on a fresh observation once it is available.
@@ -103,6 +125,13 @@ class ChunkQueue:
         packet["release_step"] = step + math.ceil(
             self.virtual_ms / (1000 * self.step_dt)
         )
+        if self.render_offsets is not None:
+            # Sequential replay consumes the entire chunk starting at release.
+            # Modulo also covers history spanning multiple fixed-length chunks.
+            self._camera_period = packet["release_step"] - step + len(packet["chunk"])
+            self._camera_phases = {
+                (step + offset) % self._camera_period for offset in self.render_offsets
+            }
         if packet["release_step"] == step:
             self.receive(packet, step)
         else:

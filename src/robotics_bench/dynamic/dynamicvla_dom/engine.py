@@ -8,6 +8,8 @@ from queue import Empty
 import time
 from pathlib import Path
 
+from .protocol import observation_offsets
+
 
 class DynamicVLAEngine:
     def __init__(
@@ -95,13 +97,7 @@ class DynamicVLAEngine:
         config.disable_dt_scale_sleep = (
             self.virtual or self.target_latency_ms is not None
         )
-        self._offsets = (raw.get("delta_timestamps") or {}).get("observation", [0])
-        if len(self._offsets) != config.n_obs_steps or any(
-            type(x) is not int or x > 0 for x in self._offsets
-        ):
-            raise ValueError(
-                "Observation timestamps must be nonpositive integer indices matching n_obs_steps"
-            )
+        self._offsets = observation_offsets(raw)
         action_dim = config.action_feature.shape[0]
         expected_action_dim = 8 if self.rotation == "quat" else 7
         if action_dim != expected_action_dim:
