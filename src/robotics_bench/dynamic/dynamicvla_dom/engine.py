@@ -225,9 +225,10 @@ class DynamicVLAEngine:
         if self.first_window is None:
             self.first_window = selected
         self._action_calls += 1
+        batch = self._transform(selected)
         if self.virtual:
-            self._window_indices = [frame["index"] for frame in selected]
-        return self._transform(selected)
+            batch["_window_indices"] = [frame["index"] for frame in selected]
+        return batch
 
     def _transform(self, frames):
         from robotics_bench.models.dynamicvla.preprocessing import (
@@ -314,10 +315,11 @@ class DynamicVLAEngine:
             return None
 
         # Virtual replay waits for the host here without advancing simulation time.
+        indices = batch.pop("_window_indices", None)
         started = time.perf_counter()
         chunk = self._predict_poses(batch)[: self.policy.config.n_action_steps]
         event = self.policy.generation_events[-1]
-        event["observation_indices"] = self._window_indices
+        event["observation_indices"] = indices
         release_generation(event, self.policy.config, started)
         return dict(
             episode_id=self.episode_id,
