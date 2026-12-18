@@ -1,11 +1,38 @@
 """DOM-CR scene setup, hardware latency replay and indexed control."""
 
 from collections import deque
-from copy import deepcopy
+from copy import copy, deepcopy
 import csv
+import json
 import math
+from pathlib import Path
 
 from robotics_bench.models.dynamicvla.streaming import merge_chunk, pop_due_action
+
+
+def conditions(args):
+    """Both processes follow the same ordered grid, with local episode numbers."""
+    if not getattr(args, "sweep", False):
+        yield args
+        return
+    root = Path(args.output_dir)
+    plan = json.loads((root / "sweep-manifest.json").read_text())
+    for cell in plan["conditions"]:
+        opts = cell["options"]
+        case = copy(args)
+        case.output_dir = root / cell["name"]
+        case.num_steps = opts["sampling_steps"]
+        case.object_speed_scale = opts["object_speed_scale"]
+        if opts["delay_mode"] == "virtual":
+            case.virtual_latency_ms = opts["latency_ms"]
+        case.manifest = dict(
+            case_id=plan["case_id"],
+            options=opts,
+            resources=plan["resources"],
+            object_motion=cell["object_motion"],
+            output_dir=str(case.output_dir),
+        )
+        yield case
 
 
 def scale_object_speed(config, scale):

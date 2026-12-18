@@ -580,6 +580,13 @@ class DynamicVLAPolicy(PreTrainedPolicy):
                 actions.transpose(0, 1)[: self.config.n_action_steps]
             )
 
+        return self.pop_cached_action()
+
+    def has_cached_action(self):
+        return bool(self._queues[ACTION])
+
+    def pop_cached_action(self):
+        """Consume one absolute action from the sequential policy queue."""
         self.last_action_metadata = {
             "chunk_id": self._generated_chunks - 1,
             "chunk_observation_index": self._chunk_source,

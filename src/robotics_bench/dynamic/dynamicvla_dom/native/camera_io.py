@@ -23,3 +23,19 @@ def select_native_camera_outputs(
         "semantic_segmentation" if view == "seg" else view for view in views
     }
     return {name: value for name, value in outputs.items() if name in native_views}
+
+
+def configure_rgb(scene, policy_cameras, record):
+    """Retain video views only for recording. Disable unused annotators at creation."""
+    missing = set(policy_cameras) - scene.keys()
+    if missing:
+        raise ValueError(f"Missing DOM cameras: {sorted(missing)}")
+    for name, settings in list(scene.items()):
+        if not isinstance(settings, dict) or not str(
+            settings.get("class_type")
+        ).startswith("isaaclab.sensors.camera"):
+            continue
+        if record or name in policy_cameras:
+            settings["data_types"] = ["rgb"]
+        else:
+            del scene[name]
