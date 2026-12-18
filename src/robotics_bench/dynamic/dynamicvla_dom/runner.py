@@ -3,6 +3,7 @@
 import argparse
 from collections import defaultdict
 from datetime import datetime, timezone
+from itertools import product
 import json
 import math
 import os
@@ -40,13 +41,15 @@ def parser():
     p.add_argument(
         "--sampling-steps",
         "--num-steps",
+        nargs="+",
         type=int,
         help="Action-expert sampling steps (s)",
     )
     p.add_argument(
         "--object-speed-scale",
+        nargs="+",
         type=float,
-        default=1.0,
+        default=[1.0],
         help="Target initial velocity multiplier",
     )
     timing = p.add_mutually_exclusive_group()
@@ -121,6 +124,31 @@ def parser():
 
 
 def build_plan(args):
+    steps = args.sampling_steps or [None]
+    speeds = args.object_speed_scale
+    if len(steps) == len(speeds) == 1:
+        return _condition_plan(args, steps[0], speeds[0])
+
+    args = argparse.Namespace(**{**vars(args), "episode_seed_mode": True})
+    conditions = []
+    for n, speed in product(steps, speeds):
+        plan = _condition_plan(args, n, speed)
+        options = plan["options"]
+        name = f"s{options['sampling_steps']}-v{speed * 100:g}"
+        if not conditions:
+            launch = plan
+        conditions.append(
+            dict(name=name, options=options, object_motion=plan["object_motion"])
+        )
+    if len({c["name"] for c in conditions}) != len(conditions):
+        raise ValueError("Duplicate sweep conditions")
+    for command in launch["commands"].values():
+        command.append("--sweep")
+    del launch["options"], launch["object_motion"]
+    return dict(**launch, conditions=conditions)
+
+
+def _condition_plan(args, steps, speed):
     paths = {
         key: str(Path(getattr(args, key)).expanduser().absolute())
         for key in (
@@ -138,14 +166,10 @@ def build_plan(args):
     config = read(Path(paths["checkpoint"]) / "config.json")
     if args.streaming and config.get("chunk_size") != config.get("n_action_steps"):
         raise ValueError("Native streaming requires chunk_size == n_action_steps")
-    sampling_steps = (
-        args.sampling_steps
-        if args.sampling_steps is not None
-        else config.get("num_steps", 10)
-    )
+    sampling_steps = steps if steps is not None else config.get("num_steps", 10)
     if sampling_steps < 1 or args.episodes < 1:
         raise ValueError("Require positive sampling steps and episodes")
-    _, motion = scale_object_speed(read(paths["env_cfg"]), args.object_speed_scale)
+    _, motion = scale_object_speed(read(paths["env_cfg"]), speed)
     hardware = args.hardware
     virtual_ms = args.virtual_latency_ms
     if args.latency_profile:
@@ -203,7 +227,7 @@ def build_plan(args):
         "--headless",
         "--enable_cameras",
     ]
-    server.extend(["--object-speed-scale", str(args.object_speed_scale)])
+    server.extend(["--object-speed-scale", str(speed)])
     if args.streaming:
         server.append("--streaming")
     if delay_mode == "virtual":
@@ -273,7 +297,7 @@ def build_plan(args):
         seed=args.seed,
         rotation=args.rotation,
         sampling_steps=sampling_steps,
-        object_speed_scale=args.object_speed_scale,
+        object_speed_scale=speed,
         delay_mode=delay_mode,
         latency_ms=delay_ms,
         hardware=hardware,
@@ -456,7 +480,12 @@ def execute(plan):
         "status": "running",
         "started_at": datetime.now(timezone.utc).isoformat(),
     }
-    write_json(output / "case-manifest.json", manifest)
+    sweep = "conditions" in plan
+    manifest_path = output / ("sweep-manifest.json" if sweep else "case-manifest.json")
+    if sweep:
+        for cell in plan["conditions"]:
+            (output / cell["name"]).mkdir()
+    write_json(manifest_path, manifest)
     processes = {}
     streams = []
     previous_sigterm = signal.getsignal(signal.SIGTERM)
@@ -501,7 +530,8 @@ def execute(plan):
                 del pending[role]
             if pending:
                 time.sleep(0.5)
-        summarize(output, plan["options"]["episodes"])
+        if not sweep:
+            summarize(output, plan["options"]["episodes"])
         manifest["status"] = "completed"
     except BaseException as error:
         manifest.update(status="failed", error=str(error))
@@ -512,7 +542,7 @@ def execute(plan):
         for stream in streams:
             stream.close()
         manifest["finished_at"] = datetime.now(timezone.utc).isoformat()
-        write_json(output / "case-manifest.json", manifest)
+        write_json(manifest_path, manifest)
         signal.signal(signal.SIGTERM, previous_sigterm)
 
 

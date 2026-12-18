@@ -8,6 +8,7 @@ import traceback
 
 from robotics_bench.case_run import write_json
 from .observations import save_observations
+from .protocol import conditions
 
 
 def save_episode(output, episode, initial, window, ledgers):
@@ -56,12 +57,19 @@ def run(args):
     try:
         engine.load()
         actions.send_pyobj({"vla": "dynamicvla-native", "epoch": 0})
-        run_condition(args, engine, obs, actions)
+        loaded = time.monotonic()
+        completed = 0
+        for case in conditions(args):
+            if case.num_steps is not None:
+                engine.policy.config.num_steps = case.num_steps
+            run_condition(case, engine, obs, actions)
+            completed += case.episodes
         write_json(
             output / "client-status.json",
             dict(
                 status="completed",
-                episodes=args.episodes,
+                episodes=completed,
+                load_s=loaded - started,
                 elapsed_s=time.monotonic() - started,
             ),
         )
@@ -113,6 +121,9 @@ def run_condition(args, engine, obs, actions):
                     actions.send_pyobj(engine.warmup(message, args.timeout))
                     warmed = True
                 last_received = time.monotonic()
+                continue
+            # PUB may repeat a terminal while the previous condition flushes.
+            if not warmed and "success" in message:
                 continue
             if (
                 initial is not None
@@ -217,6 +228,7 @@ def main():
         "--rotation", choices=("euler", "rotvec", "quat"), default="euler"
     )
     parser.add_argument("--streaming", action="store_true")
+    parser.add_argument("--sweep", action="store_true")
     parser.add_argument("--fast-cache", action="store_true")
     parser.add_argument("--virtual", action="store_true")
     parser.add_argument("--extra-delay-ms", type=float, default=0.0)

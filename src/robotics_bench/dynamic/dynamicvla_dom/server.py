@@ -15,8 +15,8 @@ import sys
 import time
 
 from robotics_bench.dynamic import dynamicvla_dom
-from robotics_bench.case_run import write_json
-from .protocol import ChunkQueue, scale_object_speed
+from robotics_bench.case_run import utc_now, write_json
+from .protocol import ChunkQueue, conditions, scale_object_speed
 
 
 NATIVE_DT = 0.04
@@ -394,19 +394,18 @@ def run(args, app):
     from robotics_bench.dynamic.dynamicvla_dom.native.environment import get_test_env
 
     output = Path(args.output_dir)
-    config, object_motion = scale_object_speed(
-        json.loads(Path(args.env_cfg).read_text()), args.object_speed_scale
-    )
+    source = json.loads(Path(args.env_cfg).read_text())
+    if args.policy_cameras:
+        from .native.camera_io import configure_rgb
+
+        configure_rgb(source["scene"], args.policy_cameras, args.record_video)
+    source["seed"] = args.seed
+    config, _ = scale_object_speed(source, args.object_speed_scale)
     virtual = args.virtual_latency_ms is not None
     if not config["scene"]["robot"]["spawn"]["usd_path"].endswith(
         "panda_instanceable.usd"
     ):
         raise ValueError("Initial DOM adapter supports only Franka scenes")
-    if args.policy_cameras:
-        from .native.camera_io import configure_rgb
-
-        configure_rgb(config["scene"], args.policy_cameras, args.record_video)
-    config["seed"] = args.seed
     env = None
     context = zmq.Context()
     obs_socket = context.socket(zmq.PUSH if virtual else zmq.PUB)
@@ -432,6 +431,7 @@ def run(args, app):
             if "vla" not in act_socket.recv_pyobj():
                 raise RuntimeError("Expected model client handshake")
 
+        setup_started = time.perf_counter()
         if not args.parallel_start:
             wait_for_model()
         scene_started = time.perf_counter()
@@ -449,36 +449,63 @@ def run(args, app):
         scene_ready = time.perf_counter()
         if args.parallel_start:
             wait_for_model()
-        write_json(
-            output / "effective-config.json",
-            {
-                "policy_cameras": args.policy_cameras,
-                "scene_setup_s": scene_ready - scene_started,
-                "physics_dt_s": float(env.unwrapped.physics_dt),
-                "control_dt_s": float(env.unwrapped.step_dt),
-                "decimation": env.unwrapped.cfg.decimation,
-                "episode_length_s": config["episode_length_s"],
-                "camera_update_periods_s": {
-                    k: float(s.cfg.update_period)
-                    for k, s in env.unwrapped.scene.sensors.items()
-                    if type(s).__name__ == "Camera"
-                },
-                "franka_usd": args.franka_usd,
-                "control_protocol": "indexed_streaming"
-                if args.streaming
-                else "sequential",
-                "clock_domain": "virtual" if virtual else "realtime",
-                "virtual_latency_ms": args.virtual_latency_ms,
-                "object_speed_scale": args.object_speed_scale,
-                "object_motion": object_motion,
-                "video_fps": 24,
-                "input_config": config,
-                "dependency_versions": dependency_versions(),
+        setup = {
+            "policy_cameras": args.policy_cameras,
+            "scene_setup_s": scene_ready - scene_started,
+            "model_wait_s": (scene_started - setup_started)
+            + (time.perf_counter() - scene_ready),
+            "ground_usd": env.unwrapped.cfg.scene.ground.spawn.usd_path,
+            "physics_dt_s": float(env.unwrapped.physics_dt),
+            "control_dt_s": float(env.unwrapped.step_dt),
+            "decimation": env.unwrapped.cfg.decimation,
+            "episode_length_s": config["episode_length_s"],
+            "camera_update_periods_s": {
+                k: float(s.cfg.update_period)
+                for k, s in env.unwrapped.scene.sensors.items()
+                if type(s).__name__ == "Camera"
             },
-        )
+            "franka_usd": args.franka_usd,
+            "control_protocol": "indexed_streaming" if args.streaming else "sequential",
+            "clock_domain": "virtual" if virtual else "realtime",
+            "video_fps": 24,
+            "dependency_versions": dependency_versions(),
+        }
+        for case in conditions(args):
+            started = utc_now()
+            config, motion = scale_object_speed(source, case.object_speed_scale)
+            if args.sweep and motion:
+                set_reset_velocity(env.unwrapped, motion["configured_lin_vel_mps"])
+            folder = Path(case.output_dir)
+            if args.sweep:
+                path = folder / "case-manifest.json"
+                write_json(
+                    path, dict(**case.manifest, started_at=started, status="running")
+                )
+            write_json(
+                folder / "effective-config.json",
+                dict(
+                    **setup,
+                    input_config=config,
+                    object_motion=motion,
+                    object_speed_scale=case.object_speed_scale,
+                    virtual_latency_ms=case.virtual_latency_ms,
+                ),
+            )
+            run_condition(case, app, env, obs_socket, act_socket, config, motion)
+            completed += case.episodes
+            if args.sweep:
+                from .runner import summarize
 
-        run_condition(args, app, env, obs_socket, act_socket, config, object_motion)
-        completed += args.episodes
+                summarize(folder, case.episodes)
+                write_json(
+                    path,
+                    dict(
+                        **case.manifest,
+                        started_at=started,
+                        finished_at=utc_now(),
+                        status="completed",
+                    ),
+                )
         write_json(
             output / "server-status.json",
             {"status": "completed", "completed_episodes": completed},
@@ -501,6 +528,12 @@ def run(args, app):
         context.term()
 
 
+def set_reset_velocity(native, velocity):
+    """Isaac Lab's reset event reads the rigid object's default root state."""
+    state = native.scene["object"].data.default_root_state
+    state[:, 7:10] = state.new_tensor(velocity)
+
+
 def run_condition(args, app, env, obs_socket, act_socket, config, object_motion):
     from robotics_bench.models.dynamicvla.streaming import seed_rng
     from robotics_bench.dynamic.dynamicvla_dom.native.instruction_generator import (
@@ -517,6 +550,7 @@ def run_condition(args, app, env, obs_socket, act_socket, config, object_motion)
         env.reset(seed=seed)
         return instruction
 
+    warmup_started = time.perf_counter()
     warmup_pipeline(
         env,
         obs_socket,
@@ -527,6 +561,7 @@ def run_condition(args, app, env, obs_socket, act_socket, config, object_motion)
         timeout=args.connection_timeout,
         policy_cameras=args.policy_cameras,
     )
+    warmup_s = time.perf_counter() - warmup_started
     for episode_id in range(args.episodes):
         # Preserve upstream manager reinitialization before the next explicit reset.
         manager = env.unwrapped.termination_manager
@@ -551,6 +586,7 @@ def run_condition(args, app, env, obs_socket, act_socket, config, object_motion)
             policy_cameras=args.policy_cameras,
         )
         result.update(
+            warmup_s=warmup_s if episode_id == 0 else 0.0,
             object_speed_scale=args.object_speed_scale,
             object_motion={
                 **(object_motion or {}),
@@ -599,6 +635,7 @@ def parser():
         result.add_argument(f"--{name}", required=True)
     result.add_argument("--streaming", action="store_true")
     result.add_argument("--policy-cameras", nargs="+")
+    result.add_argument("--sweep", action="store_true")
     result.add_argument("--parallel-start", action="store_true")
     result.add_argument("--object-speed-scale", type=float, default=1.0)
     result.add_argument("--virtual-latency-ms", type=float)
