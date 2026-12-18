@@ -471,6 +471,18 @@ def run(args, app):
             "video_fps": 24,
             "dependency_versions": dependency_versions(),
         }
+        # Record the live RTX settings after Isaac Lab applies its preset.
+        if getattr(args, "rendering_mode", None):
+            settings = env.unwrapped.sim.carb_settings
+            setup["rendering_mode"] = settings.get("/isaaclab/rendering/rendering_mode")
+            setup["rtx_settings"] = {
+                key: settings.get("/rtx/" + key)
+                for key in (
+                    "post/dlss/execMode",
+                    "directLighting/sampledLighting/enabled",
+                    "reflections/denoiser/enabled",
+                )
+            }
         for case in conditions(args):
             started = utc_now()
             config, motion = scale_object_speed(source, case.object_speed_scale)
