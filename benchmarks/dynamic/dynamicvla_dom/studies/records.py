@@ -3,7 +3,7 @@
 from itertools import islice
 import json
 
-from robotics_bench.dynamic.dynamicvla_dom.runner import attach_chunk_counts, read
+from robotics_bench.dynamic.dynamicvla_dom.results import attach_chunk_counts, read
 from .design import condition, settings
 
 CONDITION_FIELDS = (
