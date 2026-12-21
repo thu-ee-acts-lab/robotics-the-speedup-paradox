@@ -5,6 +5,7 @@
 | Path | Role |
 | --- | --- |
 | [run.py](run.py) | Real-checkpoint end-to-end policy timing & action validation from captured `.npz` observations |
+| [DOM latency](../dynamic/dynamicvla_dom/README.md#profile-latency) | Time native DOM chunks from captured CPU windows using the model definition or an explicit checkpoint |
 | [bench_synthetic.py](bench_synthetic.py) | Zero-checkpoint, zero-simulator cross-device 3-protocol (`original` / `lossless` / `lossy`) benchmark |
 | [capture/capture_libero.py](capture/capture_libero.py), [capture/capture_robocasa.py](capture/capture_robocasa.py) | Capture real simulator observations (`.npz` + manifest) for offline policy replay |
 | [microbench/bench_integer.py](microbench/bench_integer.py), [microbench/bench_convolution.py](microbench/bench_convolution.py) | Operator-level microbenchmarks for CUTLASS INT8/INT4 Linear and Conv tactics |
@@ -199,9 +200,24 @@ To measure end-to-end model latency and speedup across arbitrary CUDA GPUs (e.g.
 # Example (set TORCH_CUDA_ARCH_LIST for the target GPU; on AGX lock clocks first via nvpmodel/jetson_clocks)
 TORCH_CUDA_ARCH_LIST=8.7 MAX_JOBS=4 \
 PYTHONPATH=src python benchmarks/inference/bench_synthetic.py \
-  --model cosmos_robocasa --gpu 0 --tactics 0 1 --tiers 3 6 8 \
+  --model cosmos_dit_robocasa --gpu 0 --tactics 0 1 --tiers 3 6 8 \
   --protocols original lossless lossy \
-  --warmup 3 --repeats 10 --output-dir runs/hw-bench/agx-orin-cosmos
+  --warmup 3 --repeats 10 --output-dir runs/hw-bench/agx-orin-cosmos-dit
 ```
 
-Supported `--model` values: `cosmos_robocasa` / `cosmos_libero` (full action-only Cosmos policy: standalone Wan2.1 3D VAE Encoder + 28L 2B DiT, covering `vae_exact_prefix` / `vae_channels_last` / `vae_spatial_padding` / single-pass `vae_norm_fusion`+`vae_silu_fusion` / `vae_cuda_graph` without needing external `cosmos_policy`), `cosmos_dit_robocasa` / `cosmos_dit_libero` (DiT-only ablation excluding 3D VAE), `pi05`, and `psi0` / `psi0_sonic` (standalone Qwen3-VL-2B + 6-block dual-stream Flow-Matching Action DiT in 36-D Decoupled-WBC and 78-D SONIC presets, reporting per-stage `Vision`/`Lang`/`DiT` CUDA event timings). Passing `--profile` additionally emits per-tier Chrome traces (`<variant>-trace.json`), top-40 kernel tables (`<variant>-profile.txt`), and aggregated operator-category breakdowns (`profile_breakdown.json` and `profile_breakdown.md`). Outputs (`summary.json` and `summary.csv`) record both synchronized wall time and `torch.cuda.Event` GPU time, and explicitly tag `weights: "random_init_timing_only"` so timing measurements are never conflated with trained-model accuracy or closed-loop task success. Recorded cross-device results are tracked in [docs/cross-device-inference-benchmarks.md](../../docs/cross-device-inference-benchmarks.md).
+### Choosing a workload for a new device
+
+| Model | Timing without trained weights | Scope and requirements |
+| --- | --- | --- |
+| DynamicVLA + DOM | [profile_latency.py](../dynamic/dynamicvla_dom/README.md#profile-latency) | Captured CPU window to absolute CPU actions. Two cameras, two frames, SmolLM2, 20 actions. Bring the window, sidecar, tokenizer and language model config. |
+| DynamicVLA architecture preset | `--model dynamicvla` | Single 512×512 image, Qwen2 text config and 50 actions. This preset measures the model forward and cannot calibrate DOM replay. |
+| Cosmos | `--model cosmos_dit_robocasa` or `cosmos_dit_libero` | DiT only. Full policy timing including the VAE uses `run.py` and the case checkpoints. The historical full synthetic entry was removed. |
+| π0.5 | `--model pi05` | Model forward with prepared image tensors, token IDs, masks and noise. |
+| Ψ₀ | `--model psi0` or `psi0_sonic` | Vision, language and action forward for the 36-D or 78-D preset. |
+| πR² | `--model pir2` or `pir2_dit_hit` | Full model forward or a DiT call with cached VLM features. |
+| KINETIX | [Archived profiles](../../docs/kinetix-hardware-latencies.md) | The archived PyTorch FP16 timings use random weights. The current JAX rollout requires its level policy. |
+| LingBot-VA + RoboTwin | No standalone random-weight benchmark | The [case launcher](../static/lingbot_robotwin/README.md) loads a trained checkpoint. |
+
+Use model-forward measurements for architecture comparisons. For task quality, always run the trained policy with the case-specific input and control protocol.
+
+Passing `--profile` additionally emits per-tier Chrome traces (`<variant>-trace.json`), top-40 kernel tables (`<variant>-profile.txt`), and aggregated operator-category breakdowns (`profile_breakdown.json` and `profile_breakdown.md`). Outputs (`summary.json` and `summary.csv`) record both synchronized wall time and `torch.cuda.Event` GPU time, and explicitly tag `weights: "random_init_timing_only"` so timing measurements are never conflated with trained-model accuracy or closed-loop task success. Recorded cross-device results are tracked in [docs/cross-device-inference-benchmarks.md](../../docs/cross-device-inference-benchmarks.md).
