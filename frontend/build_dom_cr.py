@@ -1,4 +1,4 @@
-"""Build a paired DynamicVLA DOM-CR replay from sequential A-last runs."""
+"""Build a DOM study dashboard or a paired sequential DOM-CR replay."""
 
 import argparse
 from collections import defaultdict
@@ -122,20 +122,44 @@ def main():
         action="store_true",
         help="Encode VP9 with FFmpeg for browsers without H.264",
     )
+    parser.add_argument(
+        "--watch",
+        action="store_true",
+        help="Refresh a study every 10 seconds until all trials are confirmed",
+    )
     args = parser.parse_args()
     videos = args.data_dir / "videos"
     videos.mkdir(parents=True, exist_ok=True)
     path = args.data_dir / "cases.json"
+    if (args.runs / "study.json").is_file():
+        from dom_study import snapshots
+
+        def video(source, stem):
+            ext = "webm" if args.webm else "mp4"
+            filename = f"{stem}.{ext}"
+            export_video(source, videos / filename)
+            return f"./data/videos/{filename}"
+
+        for case in snapshots(args.runs, video, watch=args.watch):
+            write_case(path, case)
+    elif args.watch:
+        parser.error("--watch requires a DOM study directory")
+    else:
+        write_case(path, read_trials(args.runs, videos, webm=args.webm))
+
+
+def write_case(path, case):
     cases = (
         json.loads(path.read_text()) if path.exists() else {"static": [], "dynamic": []}
     )
-    case = read_trials(args.runs, videos, webm=args.webm)
-    cases["dynamic"] = [case] + [c for c in cases["dynamic"] if c["id"] != case["id"]]
+    others = [c for c in cases["dynamic"] if c["id"] != case["id"]]
+    cases["dynamic"] = [case, *others] if case["id"] == "dom-cr" else [*others, case]
     tmp = path.with_suffix(".tmp")
     tmp.write_text(json.dumps(cases, ensure_ascii=False, allow_nan=False) + "\n")
     tmp.replace(path)
     print(
-        f"Wrote {sum(len(t['runs']) for t in case['trials'])} DOM-CR episodes to {path}"
+        f"Wrote {sum(len(t['runs']) for t in case['trials'])} {case['id']} episodes to {path}",
+        flush=True,
     )
 
 
