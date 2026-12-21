@@ -122,10 +122,9 @@ def build_static_side(
     dest_video_name: str,
     title_zh: str,
     title_en: str,
-    t_inf_ms: float,
+    t_inf_ms: float | None,
     init_state_id: int | None = None,
     t_act_ms_override: float | None = None,
-    use_logged_rpc_wall: bool = False,
 ) -> dict[str, Any]:
     """Reconstruct a static timeline directly from requests.jsonl + episodes.jsonl."""
     eps = read_jsonl(run_dir / "episodes.jsonl")
@@ -155,7 +154,7 @@ def build_static_side(
     elif pa.get("timing", {}).get("action_time_ms"):
         t_act_ms = float(pa["timing"]["action_time_ms"])
     else:
-        t_act_ms = 50.0
+        raise ValueError(f"Missing control period in {run_dir}")
 
     max_offset = max(
         (int(r.get("history_offset_steps", 0)) for r in inf_rows),
@@ -178,11 +177,14 @@ def build_static_side(
             if idx + 1 < len(inf_rows)
             else total_steps
         )
-        call_inf_ms = (
-            float(row["rpc_wall_seconds"]) * 1000.0
-            if use_logged_rpc_wall and row.get("rpc_wall_seconds") is not None
-            else float(t_inf_ms)
-        )
+        if t_inf_ms is None:
+            if row.get("rpc_wall_seconds") is None:
+                raise ValueError(
+                    f"Missing RPC time in {run_dir}, control step {ctrl_step}"
+                )
+            call_inf_ms = float(row["rpc_wall_seconds"]) * 1000.0
+        else:
+            call_inf_ms = t_inf_ms
 
         if idx == 0 or offset == 0:
             obs_wall = wall_cursor
@@ -251,8 +253,8 @@ def build_static_side(
 
     video_url = copy_video(run_dir / video_rel, dest_video_name)
     ok = bool(ep.get("success"))
-    inf_tag = "" if use_logged_rpc_wall else f"{t_inf_ms:.0f} ms/次 · "
-    inf_tag_en = "" if use_logged_rpc_wall else f"{t_inf_ms:.0f} ms/call · "
+    inf_tag = "" if t_inf_ms is None else f"{t_inf_ms:.0f} ms/次 · "
+    inf_tag_en = "" if t_inf_ms is None else f"{t_inf_ms:.0f} ms/call · "
     total_s = wall_cursor / 1000.0
     return {
         "title": {"zh": title_zh, "en": title_en},
@@ -437,17 +439,16 @@ def build_kinetix_side(
         if row["kind"] == "inference":
             start_ms = float(row["observation_sim_seconds"]) * 1000.0
             end_ms = float(row["release_sim_seconds"]) * 1000.0
-            vis_end = max(end_ms, start_ms + 4.0)
             infer_blocks.append(
                 {
                     "id": int(row["inference_index"]),
                     "start": round(start_ms, 2),
-                    "end": round(vis_end, 2),
+                    "end": round(end_ms, 2),
                     "obsTime": round(start_ms, 2),
                     "releaseTime": round(end_ms, 2),
                 }
             )
-            max_ms = max(max_ms, vis_end)
+            max_ms = max(max_ms, end_ms)
         elif row["kind"] == "control":
             start_ms = float(row["start_sim_seconds"]) * 1000.0
             end_ms = float(row["end_sim_seconds"]) * 1000.0
@@ -517,14 +518,14 @@ def build_kinetix_paper_side(
         start_ms = step * t_act_ms
         end_ms = start_ms + t_act_ms
         if in_chunk == 0:
-            vis_end = max(start_ms + latency_ms, start_ms + 3.0)
+            release_ms = min(total_ms, start_ms + latency_ms)
             infer_blocks.append(
                 {
                     "id": chunk_idx + 1,
                     "start": round(start_ms, 2),
-                    "end": round(min(total_ms, vis_end), 2),
+                    "end": round(release_ms, 2),
                     "obsTime": round(start_ms, 2),
-                    "releaseTime": round(min(total_ms, start_ms + latency_ms), 2),
+                    "releaseTime": round(release_ms, 2),
                 }
             )
         if in_chunk < full_old:
@@ -800,9 +801,8 @@ def main() -> None:
                     dest_video_name="lingbot_robotwin_sync.mp4",
                     title_zh="同步 Sync",
                     title_en="Sync",
-                    t_inf_ms=7000.0,
+                    t_inf_ms=None,
                     t_act_ms_override=50.0,
-                    use_logged_rpc_wall=True,
                 ),
                 "right": build_static_side(
                     run_dir=REPO_ROOT
@@ -811,9 +811,8 @@ def main() -> None:
                     dest_video_name="lingbot_robotwin_async.mp4",
                     title_zh="异步 paper_async",
                     title_en="paper_async",
-                    t_inf_ms=7000.0,
+                    t_inf_ms=None,
                     t_act_ms_override=50.0,
-                    use_logged_rpc_wall=True,
                 ),
             }
         ],
@@ -934,10 +933,10 @@ def main() -> None:
             ),
         },
         {
-            "id": "walker_s1_0_vs_agx30",
+            "id": "walker_s1_fixed_delay",
             "label": {
-                "zh": "1 步 · 0 ms vs AGX 30W (21.9 ms)",
-                "en": "N=1 · 0 ms vs AGX 30W (21.9 ms)",
+                "zh": "1 步 · 固定虚拟时延 0 ms 与 21.938 ms",
+                "en": "N=1 · 0 ms vs 21.938 ms fixed delay",
             },
             "left": build_kinetix_side(
                 run_dir=kinetix_smoke,
@@ -950,8 +949,8 @@ def main() -> None:
                 run_dir=kinetix_smoke,
                 cell_index=5,
                 dest_video_name="kinetix_walker_22ms.mp4",
-                title_zh="AGX 30W（21.9 ms）",
-                title_en="AGX 30W (21.9 ms)",
+                title_zh="固定虚拟时延（21.938 ms）",
+                title_en="Fixed delay (21.938 ms)",
             ),
         },
     ]
@@ -1013,10 +1012,10 @@ def main() -> None:
             ),
         },
         {
-            "id": "car_s5_0_vs_agx30",
+            "id": "car_s5_fixed_delay",
             "label": {
-                "zh": "小车弹射 · 0 ms vs AGX 30W (21.9 ms)",
-                "en": "Car Launch · 0 ms vs AGX 30W (21.9 ms)",
+                "zh": "小车弹射 · 固定虚拟时延 0 ms 与 21.938 ms",
+                "en": "Car Launch · 0 ms vs 21.938 ms fixed delay",
             },
             "left": build_kinetix_side(
                 run_dir=kinetix_smoke,
@@ -1029,8 +1028,8 @@ def main() -> None:
                 run_dir=kinetix_smoke,
                 cell_index=3,
                 dest_video_name="kinetix_car_22ms.mp4",
-                title_zh="AGX 30W（21.9 ms）",
-                title_en="AGX 30W (21.9 ms)",
+                title_zh="固定虚拟时延（21.938 ms）",
+                title_en="Fixed delay (21.938 ms)",
             ),
         },
     ]
