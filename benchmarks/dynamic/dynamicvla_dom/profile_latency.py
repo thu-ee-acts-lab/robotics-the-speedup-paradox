@@ -13,7 +13,11 @@ import sys
 ROOT = Path(__file__).resolve().parents[3]
 sys.path[:0] = [str(ROOT / "src"), str(ROOT / "benchmarks/dynamic")]
 
-from dynamicvla_dom.studies.latency import load_windows, measure_steps  # noqa: E402
+from dynamicvla_dom.studies.latency import (  # noqa: E402
+    init_timing_policy,
+    load_windows,
+    measure_steps,
+)
 from robotics_bench.case_run import utc_now, write_json  # noqa: E402
 from robotics_bench.dynamic.dynamicvla_dom.engine import DynamicVLAEngine  # noqa: E402
 
@@ -24,7 +28,11 @@ def parser():
     measure = commands.add_parser(
         "measure", help="Time one GPU and power setting", allow_abbrev=False
     )
-    measure.add_argument("--checkpoint", type=Path, required=True)
+    measure.add_argument(
+        "--checkpoint",
+        type=Path,
+        help="Opt into trained weights instead of the built-in random-initialized DOM network",
+    )
     measure.add_argument(
         "--input",
         type=Path,
@@ -87,14 +95,17 @@ def capture(args, windows):
         cpu_threads=torch.get_num_threads(),
     )
     engine = DynamicVLAEngine(
-        args.checkpoint,
+        args.model_dir,
         rotation=args.rotation,
         seed=args.seed,
         num_steps=args.sampling_steps[0],
         virtual=True,
     )
     try:
-        engine.load()
+        if args.checkpoint:
+            engine.load()
+        else:
+            init_timing_policy(engine)
         model = engine.policy.model
         precision = {
             k: str(next(getattr(model, k).parameters()).dtype)
@@ -135,11 +146,20 @@ def measure(args):
         raise ValueError("Use warmup >= 1, repeats >= 3 and a uint32 seed")
     if not args.profile_id.strip():
         raise ValueError("Provide a nonempty --profile-id")
-    args.checkpoint = args.checkpoint.expanduser()
+    args.model_dir = (
+        args.checkpoint.expanduser()
+        if args.checkpoint
+        else Path(__file__).parent / "architecture"
+    )
     paths = [p.expanduser() for p in args.input]
-    windows, inputs = load_windows(args.checkpoint, paths)
+    windows, inputs = load_windows(args.model_dir, paths)
     workload = dict(
         scope="raw_cpu_window_to_absolute_cpu_chunk",
+        weights="checkpoint" if args.checkpoint else "random_init_timing_only",
+        checkpoint=args.model_dir.name if args.checkpoint else None,
+        chunk_size=json.loads((args.model_dir / "config.json").read_text())[
+            "chunk_size"
+        ],
         sampling_steps=steps,
         rotation=args.rotation,
         seed=args.seed,
@@ -154,10 +174,6 @@ def measure(args):
     output.mkdir(parents=True, exist_ok=False)
     device, precision, rows = capture(args, windows)
     workload["native_dtypes"] = precision
-    workload["checkpoint"] = args.checkpoint.name
-    workload["chunk_size"] = json.loads((args.checkpoint / "config.json").read_text())[
-        "chunk_size"
-    ]
     copies = output / "inputs"
     copies.mkdir()
     for index, path in enumerate(paths):

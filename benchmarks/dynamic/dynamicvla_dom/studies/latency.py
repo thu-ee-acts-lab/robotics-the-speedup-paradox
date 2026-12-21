@@ -38,6 +38,26 @@ def load_windows(checkpoint, paths):
     return windows, descriptions
 
 
+def init_timing_policy(engine):
+    """Construct the DOM network without a checkpoint or a simulator worker."""
+    import torch
+    from robotics_bench.models.dynamicvla.modeling_dynamicvla import DynamicVLAPolicy
+
+    config = engine.policy_config()
+    # Keep the real state/action normalization operations in the timed path.
+    stats = {
+        key: {"mean": torch.zeros(feature.shape), "std": torch.ones(feature.shape)}
+        for key, feature in {
+            "observation.state": config.input_features["observation.state"],
+            "action": config.action_feature,
+        }.items()
+    }
+    engine.policy = (
+        DynamicVLAPolicy(config, dataset_stats=stats).eval().to(engine.device)
+    )
+    engine.reset(episode_id=0)
+
+
 def measure_steps(engine, windows, steps, *, warmup, repeats, seed):
     """Keep RNG setup, resets, input loading and validation outside both fences."""
     import torch
