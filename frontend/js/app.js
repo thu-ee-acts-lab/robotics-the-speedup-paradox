@@ -429,6 +429,42 @@ function bindEvents() {
   });
 }
 
+function pollStudy() {
+  const index = state.data.dynamic.findIndex(c => c.id === "dom-study");
+  const current = state.data.dynamic[index];
+  if (!current?.watching) return;
+  setTimeout(async () => {
+    try {
+      if (document.hidden || current !== activeCase()) return;
+      const response = await fetch("./data/cases.json", {cache: "no-cache"});
+      if (!response.ok) throw new Error(response.statusText);
+      const latest = (await response.json()).dynamic.find(c => c.id === "dom-study");
+      if (!latest) throw new Error("Study unavailable");
+      if (latest.updated === current.updated && !study.stale) return;
+      study.stale = false;
+      if (latest.created !== current.created) {
+        state.data.dynamic[index] = latest;
+        if (latest === activeCase()) mountVariant();
+      } else {
+        // Confirmed trials never change. Keep playing while other trials arrive.
+        const changed = study.keys.some(k =>
+          !current.trials[study.trial].runs[k] && latest.trials[study.trial].runs[k]);
+        Object.assign(current, latest);
+        if (current === activeCase()) {
+          if (changed) mountVariant();
+          else study.draw();
+        }
+      }
+    } catch (error) {
+      console.warn("DOM study refresh", error);
+      study.stale = true;
+      if (current === activeCase()) study.draw();
+    } finally {
+      pollStudy();
+    }
+  }, 10000);
+}
+
 async function init() {
   bindEvents();
   const resp = await fetch("./data/cases.json", { cache: "no-store" });
@@ -440,6 +476,11 @@ async function init() {
   els.tabStatic.disabled = !state.data.static.length;
   els.tabDynamic.disabled = !state.data.dynamic.length;
   setDomain(openDynamic || !state.data.static.length ? "dynamic" : "static", id);
+  window.addEventListener("hashchange", () => {
+    const tab = location.hash.slice(1);
+    if (state.data.dynamic.some(c => c.id === tab)) setDomain("dynamic", tab);
+  });
+  pollStudy();
   requestAnimationFrame(tick);
 }
 

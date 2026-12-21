@@ -94,6 +94,7 @@ def snapshots(root, video, *, watch=False):
                 completed=len(done),
                 expected=status["expected_episodes"],
                 failedAttempts=len(status["failed_attempts"]),
+                created=study.get("created_at"),
                 updated=utc_now(),
                 watching=watch and bool(status["pending_episodes"]),
                 summary=summary,
