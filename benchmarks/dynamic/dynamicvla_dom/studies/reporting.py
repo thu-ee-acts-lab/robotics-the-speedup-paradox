@@ -6,6 +6,7 @@ from statistics import fmean
 from robotics_bench.case_run import write_json
 from robotics_bench.statistics import summarize_episodes, wilson
 from .design import condition
+from .plotting import write_plot
 from .records import collect, CONDITION_FIELDS, EPISODE_FIELDS
 
 
@@ -114,4 +115,5 @@ def report(root, study):
     write_csv(root / "per_scene.csv", per_scene)
     write_csv(root / "summary.csv", summary)
     write_json(root / "summary.json", dict(**status, conditions=summary))
+    write_plot(root / "report.html", summary, status)
     return status
