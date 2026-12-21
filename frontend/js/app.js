@@ -293,6 +293,15 @@ function applyLanguage() {
   }
 }
 
+function showActiveTab() {
+  const tabs = els.caseTabs;
+  if (!state.paired || tabs.scrollWidth <= tabs.clientWidth) return;
+  const bar = tabs.getBoundingClientRect();
+  const active = tabs.children[state.caseIdx].getBoundingClientRect();
+  if (active.left < bar.left) tabs.scrollLeft += active.left - bar.left;
+  if (active.right > bar.right) tabs.scrollLeft += active.right - bar.right;
+}
+
 function renderComparison() {
   const paired = domCr.render(activeCase(), state.lang);
   const review = study.render(activeCase(), state.lang);
@@ -300,6 +309,7 @@ function renderComparison() {
   const t = UI_TEXT[state.lang];
   const service = review && activeCase().summary[0].delay_mode === "virtual" ? t.virtual : t.service;
   document.querySelector('[data-i18n="lgInfer"]').textContent = review ? service : paired ? t.refill : t.lgInfer;
+  showActiveTab();
   document.querySelector('[data-i18n="lgCost"]').textContent = state.paired ? t.hold : t.lgCost;
 }
 
@@ -395,6 +405,7 @@ function tick(now) {
 }
 
 function bindEvents() {
+  window.addEventListener("resize", showActiveTab);
   els.tabStatic.addEventListener("click", () => setDomain("static"));
   els.tabDynamic.addEventListener("click", () => setDomain("dynamic"));
   els.langToggle.addEventListener("click", () => {

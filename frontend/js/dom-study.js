@@ -1,7 +1,7 @@
 // Rows share a stable condition index across the pooled and per-scene tables.
 const text = {
   zh: {
-    title: "DOM-CR 正式实验", complete: "已完成", confirmed: "已确认", pending: "待确认",
+    title: "DOM-CR 正式实验", total: "总进度", complete: "已完成", confirmed: "已确认", pending: "待确认",
     failed: "异常批次", snapshot: "更新于", watch: "自动刷新", stale: "刷新失败，保留上次数据",
     profile: "硬件档位", source: "时延设置", scene: "统计场景", all: "全部场景", trial: "配对回合", seed: "种子",
     fixed: "固定时延", measured: "本机实测", additive: "附加延迟", target_total: "目标时延", virtual: "虚拟时钟",
@@ -16,7 +16,7 @@ const text = {
     clock: "按仿真时间同步", camera: "视角",
   },
   en: {
-    title: "DOM-CR study", complete: "Complete", confirmed: "Confirmed", pending: "Pending",
+    title: "DOM-CR study", total: "Overall", complete: "Complete", confirmed: "Confirmed", pending: "Pending",
     failed: "Failed batches", snapshot: "Updated", watch: "Auto-refresh", stale: "Refresh failed. Showing last snapshot.",
     profile: "Hardware profile", source: "Latency", scene: "Scope", all: "All scenes", trial: "Paired trial", seed: "Seed",
     fixed: "Fixed latency", measured: "Measured", additive: "Added delay", target_total: "Target latency", virtual: "Virtual clock",
@@ -174,7 +174,7 @@ export class DomStudyView {
       <div class="study-heading">
         <div><h2>${t.title}</h2><span>${mode} · ${t[row.delay_mode]} · ${row.rendering_mode}${row.on_demand_render ? " · "+t.demand : ""}</span></div>
         <div class="study-progress" role="status">
-          <strong>${completed} / ${expected} ${completed === expected ? t.complete : t.confirmed}</strong>
+          <strong>${t.total} ${completed} / ${expected} ${completed === expected ? t.complete : t.confirmed}</strong>
           <progress value="${completed}" max="${expected}" aria-label="${t.confirmed}"></progress>
           <span>${t.pending} ${expected-completed} · ${t.failed} ${failedAttempts}</span>
           <span id="study-stamp">${this.stale ? t.stale : `${watching ? t.watch+" · " : ""}${t.snapshot} ${stamp}`}</span>
@@ -201,13 +201,20 @@ export class DomStudyView {
     this.profiles.forEach((v, i) => profiles.add(new Option(v ?? (row.delay_mode === "virtual" ? t.fixed : t[row.delay_mode]), i, false, this.profile === i)));
     profiles.disabled = profiles.length === 1;
     const scope = this.root.querySelector("#study-scope");
-    [t.all,...this.scenes.map(sceneName)].forEach((v, i) => scope.add(new Option(v,i,false,this.scope === i)));
+    scope.add(new Option(t.all, 0, false, this.scope === 0));
+    this.scenes.forEach((task, i) => {
+      const option = new Option(sceneName(task), i + 1, false, this.scope === i + 1);
+      option.title = task;
+      scope.add(option);
+    });
     const trials = this.root.querySelector("#study-trial");
     for (const i of this.candidates) {
       const trial = this.data.trials[i];
       const count = keys.filter(k => trial.runs[k]).length;
       const label = `${sceneName(trial.task)} · ${t.seed} ${trial.seed} (${count}/${this.picks.length})`;
-      trials.add(new Option(label,i,false,this.trial === i));
+      const option = new Option(label, i, false, this.trial === i);
+      option.title = trial.task;
+      trials.add(option);
     }
     trials.disabled = trials.length === 1;
     const pending = !keys.some(k => this.data.trials[this.trial].runs[k]);
