@@ -1,64 +1,15 @@
 """Build a paired DynamicVLA DOM-CR replay from sequential A-last runs."""
 
 import argparse
-from bisect import bisect_right
 from collections import defaultdict
 import json
 from pathlib import Path
 import re
 import shutil
 import subprocess
-from statistics import fmean
 
 from build_real_cases import DATA_DIR, read_jsonl
-
-
-def timeline(controls, selections, dt):
-    """Locate host events on the video clock between consecutive camera samples."""
-    samples = [row["sample_wall_s"] for row in controls]
-    starts = {}
-    execution = []
-    for i, row in enumerate(controls):
-        kind = "hold" if row["held"] else "exec"
-        if kind == "exec":
-            starts.setdefault(row["chunk_id"], i * dt)
-        if not execution or execution[-1]["kind"] != kind:
-            execution.append(dict(kind=kind, start=i * dt))
-        execution[-1]["end"] = (i + 1) * dt
-
-    def sim_ms(t):
-        i = bisect_right(samples, t) - 1
-        if i < 0:
-            return 0
-        if i == len(samples) - 1:
-            return len(samples) * dt
-        fraction = (t - samples[i]) / (samples[i + 1] - samples[i])
-        return round((i + fraction) * dt, 2)
-
-    inference = []
-    times = defaultdict(list)
-    for event in selections:
-        phase = event["phase"]
-        start, end = event["started_wall_s"], event["finished_wall_s"]
-        times[phase].append(1000 * (end - start))
-        if phase == "refill":
-            chunk = event["selected_action"]["chunk_id"]
-            inference.append(
-                dict(
-                    id=chunk,
-                    start=sim_ms(start),
-                    end=sim_ms(end),
-                    obsTime=event["observation_index"] * dt,
-                    releaseTime=starts.get(chunk),
-                )
-            )
-    return dict(
-        totalMs=len(samples) * dt,
-        totalSteps=len(samples),
-        inferBlocks=inference,
-        execBlocks=execution,
-        phases={k: dict(count=len(v), meanMs=fmean(v)) for k, v in times.items()},
-    )
+from dom_timeline import timeline
 
 
 def export_video(source, dest):
