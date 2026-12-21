@@ -1,4 +1,5 @@
 import { DomCrView } from "./dom-cr.js";
+import { DomStudyView } from "./dom-study.js";
 import { ExecutionTimeline } from "./timeline.js";
 
 const UI_TEXT = {
@@ -11,6 +12,8 @@ const UI_TEXT = {
     pause: "暂停",
     reset: "重置",
     refill: "整块生成",
+    virtual: "虚拟时延",
+    service: "生成至释放",
     hold: "保持上一条指令",
     mediaError: "浏览器无法播放此录像",
     lgInfer: "模型推理",
@@ -30,6 +33,8 @@ const UI_TEXT = {
     pause: "Pause",
     reset: "Reset",
     refill: "Chunk refill",
+    virtual: "Virtual latency",
+    service: "Generation to release",
     hold: "Hold last command",
     mediaError: "Recording unavailable",
     lgInfer: "Model Inference",
@@ -73,6 +78,8 @@ const els = {
 };
 
 const domCr = new DomCrView(document.getElementById("dom-cr"), mountVariant);
+
+const study = new DomStudyView(document.getElementById("dom-study"), mountVariant);
 
 function pickText(field) {
   if (field && typeof field === "object") {
@@ -287,9 +294,12 @@ function applyLanguage() {
 }
 
 function renderComparison() {
-  state.paired = domCr.render(activeCase(), state.lang);
+  const paired = domCr.render(activeCase(), state.lang);
+  const review = study.render(activeCase(), state.lang);
+  state.paired = review ?? paired;
   const t = UI_TEXT[state.lang];
-  document.querySelector('[data-i18n="lgInfer"]').textContent = state.paired ? t.refill : t.lgInfer;
+  const service = review && activeCase().summary[0].delay_mode === "virtual" ? t.virtual : t.service;
+  document.querySelector('[data-i18n="lgInfer"]').textContent = review ? service : paired ? t.refill : t.lgInfer;
   document.querySelector('[data-i18n="lgCost"]').textContent = state.paired ? t.hold : t.lgCost;
 }
 
@@ -355,10 +365,10 @@ function renderCaseTabs() {
   });
 }
 
-function setDomain(domain) {
+function setDomain(domain, id) {
   state.domain = domain;
-  state.caseIdx = 0;
-  const first = state.data?.[domain]?.[0];
+  state.caseIdx = Math.max(0, state.data[domain].findIndex(c => c.id === id));
+  const first = activeCase();
   state.variantIdx = first?.defaultVariant ?? 0;
   els.tabStatic.setAttribute("aria-selected", String(domain === "static"));
   els.tabDynamic.setAttribute("aria-selected", String(domain === "dynamic"));
@@ -425,10 +435,11 @@ async function init() {
   if (!resp.ok) return;
   state.data = await resp.json();
   applyLanguage();
-  const openDom = location.hash === "#dom-cr" && state.data.dynamic.some(c => c.id === "dom-cr");
+  const id = location.hash.slice(1);
+  const openDynamic = state.data.dynamic.some(c => c.id === id);
   els.tabStatic.disabled = !state.data.static.length;
   els.tabDynamic.disabled = !state.data.dynamic.length;
-  setDomain(openDom || !state.data.static.length ? "dynamic" : "static");
+  setDomain(openDynamic || !state.data.static.length ? "dynamic" : "static", id);
   requestAnimationFrame(tick);
 }
 
