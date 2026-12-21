@@ -48,6 +48,25 @@ def attach_chunk_counts(episodes, requests, expected_episodes):
                 raise ValueError("Applied chunk has no matching model generation event")
 
 
+def cell_metrics(episodes):
+    """Use the same success, budget and chunk accounting across study attempts."""
+    budgets = {row["task"]: row["max_primitive_steps"] for row in episodes}
+    if any(row["max_primitive_steps"] != budgets[row["task"]] for row in episodes):
+        raise ValueError("Per-task episode budgets differ")
+    stats = summarize_episodes(episodes, task_max_steps=budgets)["overall"]
+    successful = [row for row in episodes if row["success"]]
+    return {
+        **stats,
+        "mean_chunks_success": stats["successful_episodes"]["mean_chunk_count"],
+        "generated_chunks": sum(row["chunk_count"] for row in episodes),
+        "mean_applied_chunks_success": fmean(
+            row["applied_chunks"] for row in successful
+        )
+        if successful and all("applied_chunks" in row for row in successful)
+        else None,
+    }
+
+
 def summarize(output, expected_episodes):
     output = Path(output)
     episodes = lines(output / "episodes.jsonl")
@@ -84,11 +103,7 @@ def summarize(output, expected_episodes):
                             samples[f"action_delay_{domain}_ms"].append(age)
                 if not control["held"]:
                     applied.add(chunk)
-    budgets = {row["task"]: row["max_primitive_steps"] for row in episodes}
-    if any(row["max_primitive_steps"] != budgets[row["task"]] for row in episodes):
-        raise ValueError("Per-task episode budgets differ")
-    stats = summarize_episodes(episodes, task_max_steps=budgets)["overall"]
-    successful = [row for row in episodes if row["success"]]
+    stats = cell_metrics(episodes)
     manifest = output / "case-manifest.json"
     options = read(manifest)["options"] if manifest.is_file() else {}
     result = {
@@ -107,15 +122,6 @@ def summarize(output, expected_episodes):
             field: {"count": len(values), "mean": fmean(values)}
             for field, values in samples.items()
         },
-        "mean_chunks_success": sum(row["chunk_count"] for row in successful)
-        / len(successful)
-        if successful
-        else None,
-        "generated_chunks": sum(row["chunk_count"] for row in episodes),
-        "mean_applied_chunks_success": sum(row["applied_chunks"] for row in successful)
-        / len(successful)
-        if successful and all("applied_chunks" in row for row in successful)
-        else None,
     }
     write_json(output / "summary.json", result)
     write_json(

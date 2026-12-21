@@ -4,7 +4,8 @@ import csv
 from statistics import fmean
 
 from robotics_bench.case_run import write_json
-from robotics_bench.statistics import summarize_episodes, wilson
+from robotics_bench.dynamic.dynamicvla_dom.results import cell_metrics
+from robotics_bench.statistics import wilson
 from .design import condition
 from .plotting import write_plot
 from .records import collect, CONDITION_FIELDS, EPISODE_FIELDS
@@ -16,23 +17,21 @@ def mean(rows, field):
 
 def metrics(rows, expected):
     good = [r for r in rows if r["success"]]
-    budgets = {r["task"]: r["max_primitive_steps"] for r in rows}
-    if rows:
-        stats = summarize_episodes(rows, task_max_steps=budgets)["overall"]
-        low, high = wilson(stats["successes"], stats["episodes"])
+    stats = cell_metrics(rows) if rows else {}
+    low, high = wilson(len(good), len(rows)) if rows else (None, None)
     return dict(
         expected_episodes=expected,
         episodes=len(rows),
         successes=len(good),
         timeouts=sum(r["termination_reason"] == "timeout" for r in rows),
         native_failures=sum(r["termination_reason"] == "native_failure" for r in rows),
-        success_rate=stats["success_rate"] if rows else None,
-        ci95_low=low if rows else None,
-        ci95_high=high if rows else None,
+        success_rate=stats.get("success_rate"),
+        ci95_low=low,
+        ci95_high=high,
         mean_chunks=mean(rows, "chunk_count"),
         mean_applied_chunks=mean(rows, "applied_chunks"),
-        mean_chunks_success=mean(good, "chunk_count"),
-        mean_applied_chunks_success=mean(good, "applied_chunks"),
+        mean_chunks_success=stats.get("mean_chunks_success"),
+        mean_applied_chunks_success=stats.get("mean_applied_chunks_success"),
         mean_sim_s=mean(rows, "sim_duration_s"),
         mean_wall_s=mean(rows, "wall_duration_s"),
         mean_sim_s_success=mean(good, "sim_duration_s"),
