@@ -3,9 +3,11 @@
 import argparse
 import csv
 import json
+import math
 import os
 from pathlib import Path
 import shutil
+from statistics import median
 import sys
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -59,6 +61,11 @@ def parser():
         action="store_true",
         help="Validate the input windows without loading weights, using CUDA or writing results",
     )
+    combine = commands.add_parser(
+        "merge", help="Build one replay CSV from measured runs", allow_abbrev=False
+    )
+    combine.add_argument("--runs", type=Path, nargs="+", required=True)
+    combine.add_argument("--output-dir", type=Path, required=True)
     return cli
 
 
@@ -175,10 +182,50 @@ def measure(args):
         )
 
 
+def merge(args):
+    """Recompute every replay value from the original samples, never from a CSV."""
+    runs = [p.expanduser() for p in args.runs]
+    profiles, sources = {}, []
+    for run in runs:
+        meta = json.loads((run / "manifest.json").read_text())
+        name = meta["profile_id"]
+        if name in profiles:
+            raise ValueError(f"Duplicate profile ID: {name}")
+        work = meta["workload"]
+        if sources and work != sources[0]["workload"]:
+            raise ValueError(f"Different workloads in {run} and {runs[0]}")
+        if run != runs[0]:
+            for i in range(len(work["inputs"])):
+                relative = Path("inputs") / f"{i}.npz"
+                if (run / relative).read_bytes() != (runs[0] / relative).read_bytes():
+                    raise ValueError(f"Different observation window {i} in {run}")
+        rows = json.loads((run / "measurements.json").read_text())
+        if [r["sampling_steps"] for r in rows] != work["sampling_steps"]:
+            raise ValueError(f"Incomplete sampling grid in {run}")
+        for row in rows:
+            samples = row["samples_ms"]
+            if len(samples) != work["repeats"] * len(work["inputs"]) or not all(
+                math.isfinite(x) and x > 0 for x in samples
+            ):
+                raise ValueError(f"Missing or invalid samples in {run}")
+            row["median_ms"] = median(samples)
+        profiles[name] = rows
+        sources.append(meta)
+    output = args.output_dir.expanduser()
+    output.mkdir(parents=True, exist_ok=False)
+    write_json(output / "sources.json", sources)
+    write_json(output / "measurements.json", profiles)
+    write_table(output, profiles)
+    print(f"Combined {len(profiles)} measured profiles in {output}")
+
+
 def main(argv=None):
     args = parser().parse_args(argv)
     try:
-        measure(args)
+        if args.command == "measure":
+            measure(args)
+        else:
+            merge(args)
     except (ValueError, RuntimeError, OSError, KeyError) as error:
         print(f"ERROR: {error}", file=sys.stderr)
         return 1
