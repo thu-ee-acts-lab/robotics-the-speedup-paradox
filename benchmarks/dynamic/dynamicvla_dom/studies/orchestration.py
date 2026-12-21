@@ -6,6 +6,7 @@ import json
 from robotics_bench.dynamic.dynamicvla_dom import runner
 from .design import condition, session_plan, settings, source_velocity
 from .records import collect
+from .reporting import report
 
 
 def batches(scene, grid, done):
@@ -46,7 +47,7 @@ def pending_sessions(root, study, done):
             yield dict(task=scene["task"], seeds=seeds, conditions=missing), session
 
 
-def run(root, *, dry_run):
+def run(root, *, dry_run=False, report_only=False):
     with (root / "study.json").open() as stream:
         if not dry_run:
             try:
@@ -54,17 +55,21 @@ def run(root, *, dry_run):
             except BlockingIOError:
                 raise RuntimeError(f"Study already running in {root}") from None
         study = json.load(stream)
+        if report_only:
+            return report(root, study)
         done, status = collect(root, study)
         sessions = list(pending_sessions(root, study, done))
         if dry_run:
             return dict(**status, sessions=[info for info, _ in sessions])
-        for index, (info, plan) in enumerate(sessions, start=1):
-            print(
-                f"[{index}/{len(sessions)}] {info['task']} · {len(info['seeds'])} seeds × {len(info['conditions'])} conditions",
-                flush=True,
-            )
-            runner.execute(plan)
-        _, status = collect(root, study)
+        try:
+            for index, (info, plan) in enumerate(sessions, start=1):
+                print(
+                    f"[{index}/{len(sessions)}] {info['task']} · {len(info['seeds'])} seeds × {len(info['conditions'])} conditions",
+                    flush=True,
+                )
+                runner.execute(plan)
+        finally:
+            status = report(root, study)
         if status["pending_episodes"]:
             raise RuntimeError(f"Incomplete study in {root}")
         return status

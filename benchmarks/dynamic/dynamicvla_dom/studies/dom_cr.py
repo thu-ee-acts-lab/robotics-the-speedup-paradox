@@ -51,9 +51,11 @@ def parser():
     for name, description in [
         ("status", "Inspect acknowledged trials"),
         ("run", "Run or resume pending trials"),
+        ("report", "Rebuild the study report"),
     ]:
         command = commands.add_parser(name, help=description, allow_abbrev=False)
         command.add_argument("--study-dir", type=Path, required=True)
+        command.set_defaults(dry_run=False)
         if name == "run":
             command.add_argument(
                 "--dry-run",
@@ -77,10 +79,12 @@ def main(argv=None):
                 print(f"Planned {plan['expected_episodes']} episodes in {root}")
             return 0
         root = args.study_dir.expanduser()
-        if args.command == "run":
-            status = run(root, dry_run=args.dry_run)
-        else:
+        if args.command == "status":
             _, status = collect(root, runner.read(root / "study.json"))
+        else:
+            status = run(
+                root, report_only=args.command == "report", dry_run=args.dry_run
+            )
         print(json.dumps(status, indent=2))
         return 0
     except KeyboardInterrupt:
