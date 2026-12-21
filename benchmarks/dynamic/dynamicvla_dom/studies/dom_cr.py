@@ -11,6 +11,7 @@ sys.path[:0] = [str(ROOT / "src"), str(ROOT / "benchmarks/dynamic")]
 from robotics_bench.case_run import write_json  # noqa: E402
 from robotics_bench.dynamic.dynamicvla_dom import runner  # noqa: E402
 from dynamicvla_dom.studies.design import create_plan  # noqa: E402
+from dynamicvla_dom.studies.orchestration import run  # noqa: E402
 from dynamicvla_dom.studies.records import collect  # noqa: E402
 
 
@@ -47,28 +48,44 @@ def parser():
         object_speed_scale=[1.0, 1.25],
         episode_seed_mode=True,
     )
-    status = commands.add_parser("status", help="Inspect acknowledged trials")
-    status.add_argument("--study-dir", type=Path, required=True)
+    for name, description in [
+        ("status", "Inspect acknowledged trials"),
+        ("run", "Run or resume pending trials"),
+    ]:
+        command = commands.add_parser(name, help=description, allow_abbrev=False)
+        command.add_argument("--study-dir", type=Path, required=True)
+        if name == "run":
+            command.add_argument(
+                "--dry-run",
+                action="store_true",
+                help="List pending sessions without launching workers",
+            )
     return cli
 
 
 def main(argv=None):
     args = parser().parse_args(argv)
     try:
-        if args.command == "status":
-            root = args.study_dir.expanduser()
-            _, status = collect(root, runner.read(root / "study.json"))
-            print(json.dumps(status, indent=2))
+        if args.command == "plan":
+            plan = create_plan(args)
+            if args.dry_run:
+                print(json.dumps(plan, indent=2))
+            else:
+                root = args.output_dir.expanduser()
+                root.mkdir(parents=True, exist_ok=False)
+                write_json(root / "study.json", plan)
+                print(f"Planned {plan['expected_episodes']} episodes in {root}")
             return 0
-        plan = create_plan(args)
-        if args.dry_run:
-            print(json.dumps(plan, indent=2))
+        root = args.study_dir.expanduser()
+        if args.command == "run":
+            status = run(root, dry_run=args.dry_run)
         else:
-            root = args.output_dir.expanduser()
-            root.mkdir(parents=True, exist_ok=False)
-            write_json(root / "study.json", plan)
-            print(f"Planned {plan['expected_episodes']} episodes in {root}")
+            _, status = collect(root, runner.read(root / "study.json"))
+        print(json.dumps(status, indent=2))
         return 0
+    except KeyboardInterrupt:
+        print("Interrupted. Repeat the run command to resume.", file=sys.stderr)
+        return 130
     except (ValueError, RuntimeError, OSError, KeyError) as error:
         print(f"ERROR: {error}", file=sys.stderr)
         return 1
