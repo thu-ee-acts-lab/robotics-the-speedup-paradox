@@ -49,9 +49,8 @@ class DynamicVLAEngine:
         self._action_calls = 0
         self.first_window = None
 
-    def load(self):
-        if self.policy is not None:
-            return self
+    def policy_config(self):
+        """Build the DOM architecture and runtime settings without reading weights."""
         raw = json.loads((self.checkpoint / "config.json").read_text())
         import torch
 
@@ -60,9 +59,6 @@ class DynamicVLAEngine:
         from lerobot.configs.types import FeatureType, NormalizationMode, PolicyFeature
         from robotics_bench.models.dynamicvla.configuration_dynamicvla import (
             DynamicVLAConfig,
-        )
-        from robotics_bench.models.dynamicvla.modeling_dynamicvla import (
-            DynamicVLAPolicy,
         )
 
         kwargs = {
@@ -109,6 +105,16 @@ class DynamicVLAEngine:
         self._history = deque(maxlen=1 - min(self._offsets))
         if self.streaming and config.n_action_steps != config.chunk_size:
             raise ValueError("Streaming requires n_action_steps == chunk_size")
+        return config
+
+    def load(self):
+        if self.policy is not None:
+            return self
+        config = self.policy_config()
+        from robotics_bench.models.dynamicvla.modeling_dynamicvla import (
+            DynamicVLAPolicy,
+        )
+
         if self.use_worker:
             self.policy = DynamicVLAPolicy.get_streaming_model(
                 str(self.checkpoint), config
