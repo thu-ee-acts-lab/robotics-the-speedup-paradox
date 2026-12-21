@@ -26,19 +26,28 @@ def read(path):
 
 def parser():
     p = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    add_run_arguments(p)
+    p.add_argument("--env-cfg", required=True)
+    p.add_argument("--episodes", type=int, default=1)
+    p.add_argument("--seed", type=int, default=42)
+    p.add_argument(
+        "--hardware", "--profile-id", help="Select profile_id from a multi-platform CSV"
+    )
+    return p
+
+
+def add_run_arguments(p):
+    """Arguments shared by single-scene runs and multi-scene study plans."""
     for name in (
         "model-python",
         "sim-python",
         "checkpoint",
         "scene-dir",
         "object-dir",
-        "env-cfg",
         "franka-usd",
     ):
         p.add_argument("--" + name, required=True)
     p.add_argument("--output-dir", type=Path, required=True)
-    p.add_argument("--episodes", type=int, default=1)
-    p.add_argument("--seed", type=int, default=42)
     p.add_argument(
         "--sampling-steps",
         "--num-steps",
@@ -70,9 +79,6 @@ def parser():
         "--latency-profile",
         type=Path,
         help="Virtual replay CSV: profile_id,sampling_steps,latency_ms",
-    )
-    p.add_argument(
-        "--hardware", "--profile-id", help="Select profile_id from a multi-platform CSV"
     )
     p.add_argument(
         "--episode-seed-mode",
@@ -131,7 +137,6 @@ def parser():
         action="store_true",
         help="Validate local paths and print commands; no GPU or output writes",
     )
-    return p
 
 
 def build_plan(args):
@@ -139,14 +144,23 @@ def build_plan(args):
     speeds = args.object_speed_scale
     if len(steps) == len(speeds) == 1:
         return _condition_plan(args, steps[0], speeds[0])
+    return build_sweep(args, product([args.hardware], steps, speeds))
 
+
+def build_sweep(args, grid):
+    """Share one worker pair across a scene's selected conditions."""
     args = copy(args)
     args.episode_seed_mode = True
     conditions = []
-    for n, speed in product(steps, speeds):
+    profiles = {}
+    for hardware, n, speed in grid:
+        args.hardware = hardware
         plan = _condition_plan(args, n, speed)
         options = plan["options"]
         name = f"s{options['sampling_steps']}-v{speed * 100:g}"
+        profile = profiles.setdefault(hardware, len(profiles))
+        if profile:
+            name = f"h{profile}-{name}"
         if not conditions:
             launch = plan
         conditions.append(
