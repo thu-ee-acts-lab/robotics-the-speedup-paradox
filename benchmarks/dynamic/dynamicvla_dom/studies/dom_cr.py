@@ -11,6 +11,7 @@ sys.path[:0] = [str(ROOT / "src"), str(ROOT / "benchmarks/dynamic")]
 from robotics_bench.case_run import write_json  # noqa: E402
 from robotics_bench.dynamic.dynamicvla_dom import runner  # noqa: E402
 from dynamicvla_dom.studies.design import create_plan  # noqa: E402
+from dynamicvla_dom.studies.records import collect  # noqa: E402
 
 
 def parser():
@@ -46,12 +47,19 @@ def parser():
         object_speed_scale=[1.0, 1.25],
         episode_seed_mode=True,
     )
+    status = commands.add_parser("status", help="Inspect acknowledged trials")
+    status.add_argument("--study-dir", type=Path, required=True)
     return cli
 
 
 def main(argv=None):
     args = parser().parse_args(argv)
     try:
+        if args.command == "status":
+            root = args.study_dir.expanduser()
+            _, status = collect(root, runner.read(root / "study.json"))
+            print(json.dumps(status, indent=2))
+            return 0
         plan = create_plan(args)
         if args.dry_run:
             print(json.dumps(plan, indent=2))
