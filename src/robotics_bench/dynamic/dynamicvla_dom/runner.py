@@ -370,17 +370,15 @@ def lines(path):
     ]
 
 
-def summarize(output, expected_episodes):
-    output = Path(output)
-    episodes = lines(output / "episodes.jsonl")
+def attach_chunk_counts(episodes, requests, expected_episodes):
+    """Join one complete batch or an acknowledged prefix of the two ledgers."""
     if len(episodes) != expected_episodes or {
         row["episode_id"] for row in episodes
     } != set(range(expected_episodes)):
         raise ValueError("Incomplete episode coverage")
     generated = defaultdict(int)
     seen = set()
-    samples = defaultdict(list)
-    for event in lines(output / "requests.jsonl"):
+    for event in requests:
         if event.get("kind") != "chunk_generated":
             continue
         key = event["episode_id"], event["chunk_id"]
@@ -388,6 +386,28 @@ def summarize(output, expected_episodes):
             raise ValueError("Duplicate or unknown chunk event identity")
         seen.add(key)
         generated[event["episode_id"]] += 1
+    for row in episodes:
+        episode_id = row["episode_id"]
+        if row.get("policy_starved") and not generated[episode_id]:
+            raise ValueError("No model generation for starved episode")
+        row["chunk_count"] = generated[episode_id]
+        if "applied_chunk_ids" in row:
+            ids = row["applied_chunk_ids"]
+            if len(set(ids)) != len(ids) or row["applied_chunks"] != len(ids):
+                raise ValueError("Applied chunk ledger is inconsistent")
+            if any((row["episode_id"], chunk_id) not in seen for chunk_id in ids):
+                raise ValueError("Applied chunk has no matching model generation event")
+
+
+def summarize(output, expected_episodes):
+    output = Path(output)
+    episodes = lines(output / "episodes.jsonl")
+    requests = lines(output / "requests.jsonl")
+    attach_chunk_counts(episodes, requests, expected_episodes)
+    samples = defaultdict(list)
+    for event in requests:
+        if event.get("kind") != "chunk_generated":
+            continue
         for field in (
             "worker_compute_ms",
             "model_compute_ms",
@@ -400,9 +420,6 @@ def summarize(output, expected_episodes):
                 samples[field].append(event[field])
     for row in episodes:
         episode_id = row["episode_id"]
-        if row.get("policy_starved") and not generated[episode_id]:
-            raise ValueError("No model generation for starved episode")
-        row["chunk_count"] = generated[episode_id]
         controls = output / f"episode-{episode_id:06d}-controls.jsonl"
         if controls.exists():
             applied = set()
@@ -418,12 +435,6 @@ def summarize(output, expected_episodes):
                             samples[f"action_delay_{domain}_ms"].append(age)
                 if not control["held"]:
                     applied.add(chunk)
-        if "applied_chunk_ids" in row:
-            ids = row["applied_chunk_ids"]
-            if len(set(ids)) != len(ids) or row["applied_chunks"] != len(ids):
-                raise ValueError("Applied chunk ledger is inconsistent")
-            if any((row["episode_id"], chunk_id) not in seen for chunk_id in ids):
-                raise ValueError("Applied chunk has no matching model generation event")
     budgets = {row["task"]: row["max_primitive_steps"] for row in episodes}
     if any(row["max_primitive_steps"] != budgets[row["task"]] for row in episodes):
         raise ValueError("Per-task episode budgets differ")
@@ -447,11 +458,11 @@ def summarize(output, expected_episodes):
             field: {"count": len(values), "mean": fmean(values)}
             for field, values in samples.items()
         },
-        "mean_chunks_success": sum(generated[row["episode_id"]] for row in successful)
+        "mean_chunks_success": sum(row["chunk_count"] for row in successful)
         / len(successful)
         if successful
         else None,
-        "generated_chunks": sum(generated.values()),
+        "generated_chunks": sum(row["chunk_count"] for row in episodes),
         "mean_applied_chunks_success": sum(row["applied_chunks"] for row in successful)
         / len(successful)
         if successful and all("applied_chunks" in row for row in successful)
