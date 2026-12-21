@@ -1,0 +1,70 @@
+"""Plan and run paired DOM-CR studies using the native launcher."""
+
+import argparse
+import json
+from pathlib import Path
+import sys
+
+ROOT = Path(__file__).resolve().parents[4]
+sys.path[:0] = [str(ROOT / "src"), str(ROOT / "benchmarks/dynamic")]
+
+from robotics_bench.case_run import write_json  # noqa: E402
+from robotics_bench.dynamic.dynamicvla_dom import runner  # noqa: E402
+from dynamicvla_dom.studies.design import create_plan  # noqa: E402
+
+
+def parser():
+    cli = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    commands = cli.add_subparsers(dest="command", required=True)
+    plan = commands.add_parser(
+        "plan", help="Resolve the study without launching workers", allow_abbrev=False
+    )
+    runner.add_run_arguments(plan)
+    scenes = plan.add_mutually_exclusive_group(required=True)
+    scenes.add_argument(
+        "--tests-dir", type=Path, help="Use the 1-1_*.json scenes in this directory"
+    )
+    scenes.add_argument(
+        "--env-cfg", type=Path, nargs="+", help="Explicit scene JSON files"
+    )
+    plan.add_argument(
+        "--seed", type=int, help="First seed (default: each scene's own seed)"
+    )
+    plan.add_argument(
+        "--episodes",
+        type=int,
+        help="Consecutive seeds per scene and condition (default: 5)",
+    )
+    plan.add_argument(
+        "--seeds", type=int, nargs="+", help="Use these exact seeds in each scene"
+    )
+    plan.add_argument(
+        "--hardware", nargs="+", help="Profile IDs (default: all IDs in the CSV)"
+    )
+    plan.set_defaults(
+        sampling_steps=[1, 2, 5, 10],
+        object_speed_scale=[1.0, 1.25],
+        episode_seed_mode=True,
+    )
+    return cli
+
+
+def main(argv=None):
+    args = parser().parse_args(argv)
+    try:
+        plan = create_plan(args)
+        if args.dry_run:
+            print(json.dumps(plan, indent=2))
+        else:
+            root = args.output_dir.expanduser()
+            root.mkdir(parents=True, exist_ok=False)
+            write_json(root / "study.json", plan)
+            print(f"Planned {plan['expected_episodes']} episodes in {root}")
+        return 0
+    except (ValueError, RuntimeError, OSError, KeyError) as error:
+        print(f"ERROR: {error}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
