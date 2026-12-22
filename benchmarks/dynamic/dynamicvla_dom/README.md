@@ -99,3 +99,27 @@ done
 顺序虚拟回放在每步收发观测和回复，等待主机计算时暂停推进仿真。以 20 条动作的 checkpoint 为例，任务未终止时，第 3 步请求，连续释放时刻为 215 ms。第 6 步（240 ms）开始执行第一个动作，第 25 步执行最后一个动作，第 26 步再次请求。此例的 `action_delay_sim_ms` 是 120 ms。用 `requests.jsonl` 中的 `release_sim_seconds` 与 `receive_observation_index` 对照连续时间和实际控制边界。
 
 比较渲染性能时，分别在同一时钟内按总控制步数加权计算墙钟均值。两种时钟的请求节奏不同，报告时分开列出任务结果、终止原因和实际动作延迟。
+
+## 虚拟顺序控制下按需渲染
+
+`--on-demand-render` 默认关闭。启用时需要 `--no-record-video` 和虚拟延迟（固定值或时延表），仅用于顺序控制。实时控制、流式控制和完整录像仍使用逐帧路径。
+
+以下两次运行使用同一场景、种子和预设。每个采样步数与物速组合各跑两个回合。
+
+```bash
+paired=("${dom[@]}" --rendering-mode balanced --parallel-start --rgb-only
+        --virtual-latency-ms 95 --no-record-video --episodes 2
+        --sampling-steps 2 10 --object-speed-scale 1 1.25)
+bash benchmarks/dynamic/dynamicvla_dom/run.sh "${paired[@]}" \
+  --output-dir runs/dynamic/dynamicvla_dom/full
+bash benchmarks/dynamic/dynamicvla_dom/run.sh "${paired[@]}" --on-demand-render \
+  --output-dir runs/dynamic/dynamicvla_dom/demand
+```
+
+首次请求及之前的相机观测全部保留。后续请求间隔等于等待释放的控制步数加上完整动作块的执行步数。上例中每块执行 20 步，请求间隔为 23 步。若 checkpoint 要求 `[-2, 0]`，第 26 步的请求使用第 24、26 步的图像。其余步跳过相机渲染和读回，仍推进物理、更新状态、收发控制消息和检查终止。
+
+- `case-manifest.json` 中的 `options.on_demand_render` 标识开关，`effective-config.json` 的 `render_offsets` 给出所需历史偏移。
+- `episode-*-controls.jsonl` 中的 `camera_sampled` 标识该步是否取图。`episodes.jsonl` 与 `summary.json` 的 `camera_samples` 按采样时间点计数，多视角只计一次。
+- `requests.jsonl` 中虚拟模式的 `chunk_generated.observation_indices` 记录策略实际使用的帧号。对照实验应按场景、种子、采样步数和物速配对，核对帧号、释放时刻、首次应用步与任务结果。
+
+渲染频率会影响时域降噪历史。即使帧号一致，图像、动作及任务结果也可能有差异。省略 `--on-demand-render` 可恢复逐帧渲染。
