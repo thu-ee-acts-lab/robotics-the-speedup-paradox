@@ -50,6 +50,8 @@ function chooseWindowMs(side) {
 const LANE_TEXT = {
   zh: {
     infer: "模型推理",
+    virtual: "虚拟时延",
+    waiting: "等待释放",
     exec: "机器执行",
     full: "全程",
     inferOn: "推理中",
@@ -59,13 +61,15 @@ const LANE_TEXT = {
       overlap: "重叠执行",
       idle: "等待",
       wait: "边界等待",
-      hold: "Hold",
+      hold: "保持",
       stale: "旧队列",
       blend: "边界混合",
     },
   },
   en: {
     infer: "Inference",
+    virtual: "Virtual",
+    waiting: "Pending",
     exec: "Execution",
     full: "Full",
     inferOn: "Running",
@@ -103,6 +107,11 @@ export class ExecutionTimeline {
   }
 
   setSide(side) {
+    if (!side.totalMs) {
+      this.side = null;
+      this.container.replaceChildren();
+      return;
+    }
     this.side = side;
     this.windowMs = chooseWindowMs(side);
     this._buildShell();
@@ -112,7 +121,7 @@ export class ExecutionTimeline {
   setLang(lang, currentMs) {
     this.lang = lang;
     const t = LANE_TEXT[lang] ?? LANE_TEXT.zh;
-    if (this.inferTitleEl) this.inferTitleEl.textContent = t.infer;
+    if (this.inferTitleEl) this.inferTitleEl.textContent = this.side?.virtual ? t.virtual : t.infer;
     if (this.execTitleEl) this.execTitleEl.textContent = t.exec;
     if (this.miniTitleEl) this.miniTitleEl.textContent = t.full;
     if (this.side) this.update(currentMs ?? 0);
@@ -160,7 +169,7 @@ export class ExecutionTimeline {
     // Left gutter titles + live state sublabels
     const lt = LANE_TEXT[this.lang] ?? LANE_TEXT.zh;
     this.inferTitleEl = el("text", { x: padL - 10, y: inferY + 16, "text-anchor": "end", class: "svg-lane" }, svg);
-    this.inferTitleEl.textContent = lt.infer;
+    this.inferTitleEl.textContent = this.side.virtual ? lt.virtual : lt.infer;
     this.inferStateEl = el("text", { x: padL - 10, y: inferY + 30, "text-anchor": "end", class: "svg-state" }, svg);
 
     this.execTitleEl = el("text", { x: padL - 10, y: execY + 16, "text-anchor": "end", class: "svg-lane" }, svg);
@@ -372,7 +381,8 @@ export class ExecutionTimeline {
 
     // Update live state text in left gutter (calm, zero HUD pills on video)
     const lt = LANE_TEXT[this.lang] ?? LANE_TEXT.zh;
-    this.inferStateEl.textContent = activeInfer ? lt.inferOn : lt.inferOff;
+    const busy = this.side.virtual ? lt.waiting : lt.inferOn;
+    this.inferStateEl.textContent = activeInfer ? busy : lt.inferOff;
     this.inferStateEl.setAttribute("fill", activeInfer ? C.inferStroke : C.muted);
 
     this.execStateEl.textContent = lt.states[activeExecKind] ?? lt.states.exec;

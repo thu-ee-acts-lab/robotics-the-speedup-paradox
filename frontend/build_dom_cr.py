@@ -1,64 +1,15 @@
-"""Build a paired DynamicVLA DOM-CR replay from sequential A-last runs."""
+"""Build a DOM study dashboard or a paired sequential DOM-CR replay."""
 
 import argparse
-from bisect import bisect_right
 from collections import defaultdict
 import json
 from pathlib import Path
 import re
 import shutil
 import subprocess
-from statistics import fmean
 
 from build_real_cases import DATA_DIR, read_jsonl
-
-
-def timeline(controls, selections, dt):
-    """Locate host events on the video clock between consecutive camera samples."""
-    samples = [row["sample_wall_s"] for row in controls]
-    starts = {}
-    execution = []
-    for i, row in enumerate(controls):
-        kind = "hold" if row["held"] else "exec"
-        if kind == "exec":
-            starts.setdefault(row["chunk_id"], i * dt)
-        if not execution or execution[-1]["kind"] != kind:
-            execution.append(dict(kind=kind, start=i * dt))
-        execution[-1]["end"] = (i + 1) * dt
-
-    def sim_ms(t):
-        i = bisect_right(samples, t) - 1
-        if i < 0:
-            return 0
-        if i == len(samples) - 1:
-            return len(samples) * dt
-        fraction = (t - samples[i]) / (samples[i + 1] - samples[i])
-        return round((i + fraction) * dt, 2)
-
-    inference = []
-    times = defaultdict(list)
-    for event in selections:
-        phase = event["phase"]
-        start, end = event["started_wall_s"], event["finished_wall_s"]
-        times[phase].append(1000 * (end - start))
-        if phase == "refill":
-            chunk = event["selected_action"]["chunk_id"]
-            inference.append(
-                dict(
-                    id=chunk,
-                    start=sim_ms(start),
-                    end=sim_ms(end),
-                    obsTime=event["observation_index"] * dt,
-                    releaseTime=starts.get(chunk),
-                )
-            )
-    return dict(
-        totalMs=len(samples) * dt,
-        totalSteps=len(samples),
-        inferBlocks=inference,
-        execBlocks=execution,
-        phases={k: dict(count=len(v), meanMs=fmean(v)) for k, v in times.items()},
-    )
+from dom_timeline import timeline
 
 
 def export_video(source, dest):
@@ -171,20 +122,44 @@ def main():
         action="store_true",
         help="Encode VP9 with FFmpeg for browsers without H.264",
     )
+    parser.add_argument(
+        "--watch",
+        action="store_true",
+        help="Refresh a study every 10 seconds until all trials are confirmed",
+    )
     args = parser.parse_args()
     videos = args.data_dir / "videos"
     videos.mkdir(parents=True, exist_ok=True)
     path = args.data_dir / "cases.json"
+    if (args.runs / "study.json").is_file():
+        from dom_study import snapshots
+
+        def video(source, stem):
+            ext = "webm" if args.webm else "mp4"
+            filename = f"{stem}.{ext}"
+            export_video(source, videos / filename)
+            return f"./data/videos/{filename}"
+
+        for case in snapshots(args.runs, video, watch=args.watch):
+            write_case(path, case)
+    elif args.watch:
+        parser.error("--watch requires a DOM study directory")
+    else:
+        write_case(path, read_trials(args.runs, videos, webm=args.webm))
+
+
+def write_case(path, case):
     cases = (
         json.loads(path.read_text()) if path.exists() else {"static": [], "dynamic": []}
     )
-    case = read_trials(args.runs, videos, webm=args.webm)
-    cases["dynamic"] = [case] + [c for c in cases["dynamic"] if c["id"] != case["id"]]
+    others = [c for c in cases["dynamic"] if c["id"] != case["id"]]
+    cases["dynamic"] = [case, *others] if case["id"] == "dom-cr" else [*others, case]
     tmp = path.with_suffix(".tmp")
     tmp.write_text(json.dumps(cases, ensure_ascii=False, allow_nan=False) + "\n")
     tmp.replace(path)
     print(
-        f"Wrote {sum(len(t['runs']) for t in case['trials'])} DOM-CR episodes to {path}"
+        f"Wrote {sum(len(t['runs']) for t in case['trials'])} {case['id']} episodes to {path}",
+        flush=True,
     )
 
 
