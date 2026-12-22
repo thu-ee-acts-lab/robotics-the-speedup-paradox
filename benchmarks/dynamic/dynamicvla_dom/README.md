@@ -29,6 +29,12 @@ bash benchmarks/dynamic/dynamicvla_dom/run.sh "${dom[@]}" \
 - `--sampling-steps`（兼容 `--num-steps`）对应 s，默认沿用 checkpoint。`--episode-seed-mode` 使模型与仿真在每回合使用 `seed + episode_id`，默认模型沿用连续随机流。
 - `--streaming` 启用[按动作时间索引执行](https://arxiv.org/pdf/2601.22153#page=4)。服务端在每次控制时按 `control_index - chunk_observation_index` 选择完整预测块的有效后缀。新预测覆盖同一时刻的旧动作，没有有效动作就保持上一目标。默认顺序模式从每块的第一个动作开始执行。
 
+## 预热与回合边界
+
+每组条件在首个正式回合前预热一次。服务端重置场景，采集相机与末端状态，经 ZMQ 发送给策略。客户端用首帧补齐历史，沿所选推理路径生成动作。服务端执行一次 `env.step`，预热期间跳过注入延迟。正式回合开始前，客户端清空历史、动作队列和事件，模型与仿真重新设置随机种子，服务端再次重置环境。预热不计入回合、视频或动作统计。
+
+服务端与客户端需使用同一版本。观测和事件暂存在内存，回合结束后写盘。异常中断时当前回合可能没有完整记录。
+
 <a id="delay-options"></a>
 ## 时延选项
 
@@ -47,6 +53,8 @@ bash benchmarks/dynamic/dynamicvla_dom/run.sh "${dom[@]}" \
 
 ## 读结果
 
+- `observations/000000.npz` 保存首帧，`000000-window.npz` 保存首次提交推理的观测窗口。同名 JSON 给出任务指令和帧索引。回合从 0 编号。
+- `client-actions.jsonl` 的实时顺序模式用 `phase` 区分整块生成（`refill`）和取缓存动作（`cache_pop`）。这两类操作的加权均值用于分析每条动作的开销。跨设备比较请使用[模型前向计时](#profile-latency)，核对从 CPU 观测到动作可用的耗时请使用[完整策略计时](../../inference/README.md#dynamicvla-dom)。
 - `case-manifest.json`、`effective-config.json` 和 `episodes.jsonl` 记录配置、实际 reset 速度与回合结果。`client.log`、`server.log` 分别记录两个进程。
 - `requests.jsonl` 区分生成、接收和过期，按 `episode_id,chunk_id` 关联。`--measure-inference` 额外同步设备，记录 `model_compute_ms`。`effective_service_ms` 包含生成、原生节奏与注入等待，不含客户端图像预处理和 ZMQ 传输。流式 worker 包括输入传输，顺序客户端从准备好输入后开始计时。
 - `episode-*-controls.jsonl` 记录实际应用的目标。`summary.json` 和 `summary.md` 中 `action_delay_sim_ms` 统计每个应用块的首次执行延迟，`observation_age_sim_ms` 还包含之后的动作和保持步。两者另有墙钟指标。没有模型来源的初始保持步不计入年龄。

@@ -16,7 +16,7 @@ Use [run.py](run.py) to time a complete policy call, from a prepared CPU observa
 
 Start with the [hands-on timing example](../../docs/hands-on.en.md#hardware) or [Cosmos recipe](../../docs/cosmos-quantization.md). This page defines input, switch and measurement interfaces.
 
-The model forward implementations live in `src/robotics_bench/models/`: PaliGemma/Gemma/SigLIP for PI0.5, and policy/sampler/DiT for Cosmos. Install their loader, framework and VAE/attention dependencies in the model environment. The source directories list upstream files, adaptations and licenses.
+The model forward implementations live in `src/robotics_bench/models/`: PaliGemma/Gemma/SigLIP for PI0.5, policy/sampler/DiT for Cosmos and FastVLM/action expert for DynamicVLA. Install their loader, framework and VAE/attention dependencies in the model environment. The source directories list upstream files, adaptations and licenses.
 
 Activate the matching model environment and prepare missing weights with `tools/prepare_resources.py`; pass local resource paths via CLI flags.
 
@@ -33,7 +33,7 @@ python benchmarks/inference/run.py \
 
 For PI0.5, supply an NPZ with prepared LeRobot CPU observation keys. For Cosmos, use the raw image/proprio keys of the selected case. Add `--validation-input` and `--validation-seed` to compare more observations and random seeds. Use the task instruction saved with the input.
 
-Each run first measures original BF16. Integer runs also measure BF16 with the same shared optimizations, so you can separate the benefit of quantization from the other switches:
+Each optimization run first measures original BF16. Integer runs also measure BF16 with the same shared optimizations, so you can separate the benefit of quantization from the other switches:
 
 ```bash
 export CUDA_HOME=/path/to/compatible-cuda
@@ -42,6 +42,29 @@ export CUDA_HOME=/path/to/compatible-cuda
 ```
 
 Integer formats use signed INT8/packed INT4, dynamic per-row activation scale, per-output-channel weight scale, S32 accumulation and BF16 output. Preparation, packing and conversion are timed. Tactics 0–7 select CUTLASS tiles through `--integer-tactic`; headers come from `src/robotics_kernels/ampere_ada/third_party/cutlass/`. FP4/FP8 have separate encodings and sources under `blackwell/`, with `tools/build_blackwell.py` for target-device validation. Record action differences for every precision.
+
+<a id="dynamicvla-dom"></a>
+## DynamicVLA + DOM
+
+Complete a [DOM episode](../dynamic/dynamicvla_dom/README.md) and use the same checkpoint and model environment. This command measures the loaded policy at its native precision.
+
+```bash
+OMP_NUM_THREADS=1 python benchmarks/inference/run.py \
+  --case dynamicvla_dom --checkpoint /path/to/dynamicvla_checkpoint \
+  --input runs/dynamic/dynamicvla_dom/demo/observations/000000-window.npz \
+  --gpu 0 --dom-native --sampling-steps 10 --profile-id gpu_native \
+  --warmup 5 --repeats 21 --output-dir runs/inference/dom-native
+```
+
+The loader reads the instruction and frame indices from the JSON file next to each NPZ. `--metadata` selects a different JSON for the primary input. `--task` overrides the instruction for every input. For an older single frame, the loader repeats it to fill the checkpoint window and records `repeat_initial_frame` in `manifest.json`. Use `--rotation` to match the DOM run if it used a representation other than Euler angles.
+
+Timing starts with raw CPU images and end-effector state in memory. It includes preprocessing, transfers, tokenization, generation, delta conversion and CPU quaternion poses for the whole chunk. Each call generates a fresh chunk. File I/O, simulator steps, transport, pacing and injected delays stay outside the interval. `measurements.json` reports synchronized samples, median and P95. A per-action mean that includes cached selections cannot serve as whole-chunk latency.
+
+For cross-device latency comparisons, use the [DOM model-forward profiler](../dynamic/dynamicvla_dom/README.md#profile-latency). The `latency.csv` from `run.py` covers the full CPU-to-CPU policy interval. Its original row uses `--profile-id` (default GPU name). Other rows append `-<configuration-id>`. Keep the two timing scopes in separate directories.
+
+Omit `--dom-native` for the BF16 optimization benchmark. The VLM, expert and prefix projections use BF16. Action input and output projections stay FP32. The default quantization scopes are `text` and `expert`. Use `--validation-input` and `--validation-seed` for action comparisons, and `--profile` for a separate trace.
+
+## Cosmos options
 
 Cosmos uses `--case cosmos_libero` or `cosmos_robocasa`, matching resource variables and `--quant-scope dit`. Shared switches include `modulation`, `gated_residual`, `cuda_graph`; integer preparation adds `shared_quant`/`activation_quant_fusion`.
 
