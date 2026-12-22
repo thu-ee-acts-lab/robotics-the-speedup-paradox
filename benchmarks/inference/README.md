@@ -1,13 +1,13 @@
 # Inference optimization experiments
 
-For independent case scripts with matching `measure` and `merge` commands, see [per-case latency profiling](latency.md).
+The independent `profile_latency.py` scripts use [model-forward timing](latency.md) for cross-device comparisons. The separate `run.py` validation tool keeps its CPU-to-CPU policy interval. Keep those records out of forward tables.
 
 ## Directory layout
 
 | Path | Role |
 | --- | --- |
 | [run.py](run.py) | Real-checkpoint end-to-end policy timing & action validation from captured `.npz` observations |
-| [DOM latency](../dynamic/dynamicvla_dom/README.md#profile-latency) | Time native DOM chunks from captured CPU windows using the model definition or an explicit checkpoint |
+| [DOM latency](../dynamic/dynamicvla_dom/README.md#profile-latency) | Time native model sampling on prepared device inputs from a captured DOM window |
 | [bench_synthetic.py](bench_synthetic.py) | Zero-checkpoint, zero-simulator cross-device 3-protocol (`original` / `lossless` / `lossy`) benchmark |
 | [capture/capture_libero.py](capture/capture_libero.py), [capture/capture_robocasa.py](capture/capture_robocasa.py) | Capture real simulator observations (`.npz` + manifest) for offline policy replay |
 | [microbench/bench_integer.py](microbench/bench_integer.py), [microbench/bench_convolution.py](microbench/bench_convolution.py) | Operator-level microbenchmarks for CUTLASS INT8/INT4 Linear and Conv tactics |
@@ -211,14 +211,14 @@ PYTHONPATH=src python benchmarks/inference/bench_synthetic.py \
 
 | Model | Timing without trained weights | Scope and requirements |
 | --- | --- | --- |
-| DynamicVLA + DOM | [profile_latency.py](../dynamic/dynamicvla_dom/README.md#profile-latency) | Captured CPU window to absolute CPU actions. Two cameras, two frames, SmolLM2, 20 actions. Bring the window, sidecar, tokenizer and language model config. |
+| DynamicVLA + DOM | [profile_latency.py](../dynamic/dynamicvla_dom/README.md#profile-latency) | Device-ready inputs through the last denoising step. Two cameras, two frames, SmolLM2, 20 actions. Bring the window, sidecar, tokenizer and language model config. |
 | DynamicVLA architecture preset | `--model dynamicvla` | Single 512×512 image, Qwen2 text config and 50 actions. This preset measures the model forward and cannot calibrate DOM replay. |
 | Cosmos | [LIBERO](../static/cosmos_libero/profile_latency.py) and [RoboCasa](../static/cosmos_robocasa/profile_latency.py) | Full action paths include the VAE and the conditioned DiT. The separate `cosmos_dit_*` presets only time the DiT. |
-| π0.5 | `--model pi05` | Model forward with prepared image tensors, token IDs, masks and noise. |
-| Ψ₀ | `--model psi0` or `psi0_sonic` | Vision, language and action forward for the 36-D or 78-D preset. |
-| πR² | `--model pir2` or `pir2_dit_hit` | Full model forward or a DiT call with cached VLM features. |
+| π0.5 | [profile_latency.py](../static/pi05_libero/profile_latency.py) | Model forward with prepared image tensors, token IDs, masks and noise. |
+| Ψ₀ | [profile_latency.py](psi0/profile_latency.py) | Vision, language and action forward for the 36-D or 78-D preset. |
+| πR² | [profile_latency.py](pir2/profile_latency.py) | Full forward with one streaming update. The three-protocol tool also supports cached VLM features. |
 | KINETIX | [profile_latency.py](../dynamic/kinetix/profile_latency.py) | Native JAX FP32. The [historical PyTorch FP16 archive](../../docs/kinetix-hardware-latencies.md) is separate. |
-| LingBot-VA + RoboTwin | [profile_latency.py](../static/lingbot_robotwin/profile_latency.py) | Uses local LingBot-VA source with cached prompt embeddings. Times the eight-frame cache update and next action generation. |
+| LingBot-VA + RoboTwin | [profile_latency.py](../static/lingbot_robotwin/profile_latency.py) | Uses local LingBot-VA source with cached prompt embeddings. Times third-chunk video and action sampling after the cache update. |
 
 Use model-forward measurements for architecture comparisons. For task quality, always run the trained policy with the case-specific input and control protocol.
 
