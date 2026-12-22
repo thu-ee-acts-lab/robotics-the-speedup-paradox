@@ -19,8 +19,12 @@ def optimize_vae_pointwise(model, *, fuse_silu=True, single_pass=False):
         name: module
         for name, module in model.named_modules()
         if type(module).__name__ == "RMS_norm"
-        and type(module).__module__.startswith(
-            "cosmos_policy._src.predict2.tokenizers.wan2pt"
+        and (
+            type(module).__module__.startswith(
+                "cosmos_policy._src.predict2.tokenizers.wan2pt"
+            )
+            or type(module).__module__
+            == "robotics_bench.models.cosmos.synthetic_wan_vae"
         )
     }
     if not sites:

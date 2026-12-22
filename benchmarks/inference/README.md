@@ -1,10 +1,13 @@
 # Inference optimization experiments
 
+The independent `profile_latency.py` scripts use [model-forward timing](latency.md) for cross-device comparisons. The separate `run.py` validation tool keeps its CPU-to-CPU policy interval. Keep those records out of forward tables.
+
 ## Directory layout
 
 | Path | Role |
 | --- | --- |
 | [run.py](run.py) | Real-checkpoint end-to-end policy timing & action validation from captured `.npz` observations |
+| [DOM latency](../dynamic/dynamicvla_dom/README.md#profile-latency) | Time native model sampling on prepared device inputs from a captured DOM window |
 | [bench_synthetic.py](bench_synthetic.py) | Zero-checkpoint, zero-simulator cross-device 3-protocol (`original` / `lossless` / `lossy`) benchmark |
 | [capture/capture_libero.py](capture/capture_libero.py), [capture/capture_robocasa.py](capture/capture_robocasa.py) | Capture real simulator observations (`.npz` + manifest) for offline policy replay |
 | [microbench/bench_integer.py](microbench/bench_integer.py), [microbench/bench_convolution.py](microbench/bench_convolution.py) | Operator-level microbenchmarks for CUTLASS INT8/INT4 Linear and Conv tactics |
@@ -57,7 +60,7 @@ The loader reads the instruction and frame indices from the JSON file next to ea
 
 Timing starts with raw CPU images and end-effector state in memory. It includes preprocessing, transfers, tokenization, generation, delta conversion and CPU quaternion poses for the whole chunk. Each call generates a fresh chunk. File I/O, simulator steps, transport, pacing and injected delays stay outside the interval. `measurements.json` reports synchronized samples, median and P95. A per-action mean that includes cached selections cannot serve as whole-chunk latency.
 
-For a virtual run, pass `--sampling-steps 10 --latency-profile runs/inference/dom-native/latency.csv --hardware gpu_native` to DOM. The CSV stores the median for each configuration. The original row uses `--profile-id` (default GPU name). Other rows append `-<configuration-id>`. A profile sets only the release time in simulation. It leaves the policy weights and precision unchanged.
+For cross-device latency comparisons, use the [DOM model-forward profiler](../dynamic/dynamicvla_dom/README.md#profile-latency). The `latency.csv` from `run.py` covers the full CPU-to-CPU policy interval. Its original row uses `--profile-id` (default GPU name). Other rows append `-<configuration-id>`. Keep the two timing scopes in separate directories.
 
 Omit `--dom-native` for the BF16 optimization benchmark. The VLM, expert and prefix projections use BF16. Action input and output projections stay FP32. The default quantization scopes are `text` and `expert`. Use `--validation-input` and `--validation-seed` for action comparisons, and `--profile` for a separate trace.
 
@@ -222,9 +225,24 @@ To measure end-to-end model latency and speedup across arbitrary CUDA GPUs (e.g.
 # Example (set TORCH_CUDA_ARCH_LIST for the target GPU; on AGX lock clocks first via nvpmodel/jetson_clocks)
 TORCH_CUDA_ARCH_LIST=8.7 MAX_JOBS=4 \
 PYTHONPATH=src python benchmarks/inference/bench_synthetic.py \
-  --model cosmos_robocasa --gpu 0 --tactics 0 1 --tiers 3 6 8 \
+  --model cosmos_dit_robocasa --gpu 0 --tactics 0 1 --tiers 3 6 8 \
   --protocols original lossless lossy \
-  --warmup 3 --repeats 10 --output-dir runs/hw-bench/agx-orin-cosmos
+  --warmup 3 --repeats 10 --output-dir runs/hw-bench/agx-orin-cosmos-dit
 ```
 
-Supported `--model` values: `cosmos_robocasa` / `cosmos_libero` (full action-only Cosmos policy: standalone Wan2.1 3D VAE Encoder + 28L 2B DiT, covering `vae_exact_prefix` / `vae_channels_last` / `vae_spatial_padding` / single-pass `vae_norm_fusion`+`vae_silu_fusion` / `vae_cuda_graph` without needing external `cosmos_policy`), `cosmos_dit_robocasa` / `cosmos_dit_libero` (DiT-only ablation excluding 3D VAE), `pi05`, and `psi0` / `psi0_sonic` (standalone Qwen3-VL-2B + 6-block dual-stream Flow-Matching Action DiT in 36-D Decoupled-WBC and 78-D SONIC presets, reporting per-stage `Vision`/`Lang`/`DiT` CUDA event timings). Passing `--profile` additionally emits per-tier Chrome traces (`<variant>-trace.json`), top-40 kernel tables (`<variant>-profile.txt`), and aggregated operator-category breakdowns (`profile_breakdown.json` and `profile_breakdown.md`). Outputs (`summary.json` and `summary.csv`) record both synchronized wall time and `torch.cuda.Event` GPU time, and explicitly tag `weights: "random_init_timing_only"` so timing measurements are never conflated with trained-model accuracy or closed-loop task success. Recorded cross-device results are tracked in [docs/cross-device-inference-benchmarks.md](../../docs/cross-device-inference-benchmarks.md).
+### Choosing a workload for a new device
+
+| Model | Timing without trained weights | Scope and requirements |
+| --- | --- | --- |
+| DynamicVLA + DOM | [profile_latency.py](../dynamic/dynamicvla_dom/README.md#profile-latency) | Device-ready inputs through the last denoising step. Two cameras, two frames, SmolLM2, 20 actions. Bring the window, sidecar, tokenizer and language model config. |
+| DynamicVLA architecture preset | `--model dynamicvla` | Single 512×512 image, Qwen2 text config and 50 actions. This preset measures the model forward and cannot calibrate DOM replay. |
+| Cosmos | [LIBERO](../static/cosmos_libero/profile_latency.py) and [RoboCasa](../static/cosmos_robocasa/profile_latency.py) | Full action paths include the VAE and the conditioned DiT. The separate `cosmos_dit_*` presets only time the DiT. |
+| π0.5 | [profile_latency.py](../static/pi05_libero/profile_latency.py) | Model forward with prepared image tensors, token IDs, masks and noise. |
+| Ψ₀ | [profile_latency.py](psi0/profile_latency.py) | Vision, language and action forward for the 36-D or 78-D preset. |
+| πR² | [profile_latency.py](pir2/profile_latency.py) | Full forward with one streaming update. The three-protocol tool also supports cached VLM features. |
+| KINETIX | [profile_latency.py](../dynamic/kinetix/profile_latency.py) | Native JAX FP32. The [historical PyTorch FP16 archive](../../docs/kinetix-hardware-latencies.md) is separate. |
+| LingBot-VA + RoboTwin | [profile_latency.py](../static/lingbot_robotwin/profile_latency.py) | Uses local LingBot-VA source with cached prompt embeddings. Times third-chunk video and action sampling after the cache update. |
+
+Use model-forward measurements for architecture comparisons. For task quality, always run the trained policy with the case-specific input and control protocol.
+
+For the three-protocol `bench_synthetic.py`, `cosmos_libero` and `cosmos_robocasa` select the full action models. Passing `--profile` additionally emits per-tier Chrome traces (`<variant>-trace.json`), top-40 kernel tables (`<variant>-profile.txt`), and aggregated operator-category breakdowns (`profile_breakdown.json` and `profile_breakdown.md`). Outputs (`summary.json` and `summary.csv`) record both synchronized wall time and `torch.cuda.Event` GPU time, and explicitly tag `weights: "random_init_timing_only"` so timing measurements are never conflated with trained-model accuracy or closed-loop task success. Recorded cross-device results are tracked in [docs/cross-device-inference-benchmarks.md](../../docs/cross-device-inference-benchmarks.md).
