@@ -8,7 +8,8 @@
   - `Cosmos 跨硬件`（`TurnOffMicrowave`：`RTX 6000 Ada` / `AGX Thor` / `AGX Orin` × `BF16 / INT4 / NVFP4`）
   - `LingBot-VA 异步`（`adjust_bottle`：`Sync` vs `paper_async`）
 - **动态（Dynamic）**：
-  - `DynamicVLA＋DOM`（`place_avocado`：2 步 vs 10 步扩散，以及多档实测延迟扫描）
+  - [DynamicVLA＋DOM-CR 顺序控制](#dom-cr)（A-last，1、2、5、10 步，1× 和 1.25× 初速度）
+  - DynamicVLA＋DOM 流式控制（牛油果任务的 2 步与 10 步扩散、额外时延扫描）
   - `KINETIX`（`Walker` / `Trampoline` / `Grasp` / `Car Launch`：多步数与 `Ada` / `AGX 15W` / `AGX 30W` 对照）
 
 ## 生成本地数据并预览
@@ -21,3 +22,20 @@ python3 frontend/serve.py --port 8080
 ```
 
 浏览器打开 `http://127.0.0.1:8080/`（右上角支持 **EN / 中文** 切换）。
+
+<a id="dom-cr"></a>
+## DOM-CR 顺序控制
+
+把同一批 [DOM 运行目录](../benchmarks/dynamic/dynamicvla_dom/README.md)放在一个目录下。在仓库根目录运行以下命令。只看 DOM-CR 时可以单独生成。也可以在 `build_real_cases.py` 之后执行，保留已有案例。
+
+```bash
+python3 frontend/build_dom_cr.py runs/dynamic/dynamicvla_dom/my-dom-cr
+python3 frontend/serve.py --port 8080
+```
+
+打开 [DOM-CR 对照页](http://127.0.0.1:8080/#dom-cr)。若浏览器缺少 H.264 解码器，给生成命令加 `--webm`，由本地 FFmpeg 转为 VP9。
+
+- 每组取原生顺序控制的已完成回合，采用 `1-1` 场景、每块 20 条动作和 40 ms 控制步。请在同一批中固定 checkpoint、设备和计时选项。流式、注入延迟与未完成回合不参与统计。
+- “对比物速”按行对照两档初速度。“对照 10 步”以同一物速的 10 步为 A，点选 1、2、5 步作为 B。两段录像使用同一场景和种子，按仿真时间同步。没有配对录像时显示缺失状态。
+- 矩阵统计该批全部回合。每格分数是成功数 / 完成数，缺失数据用横线表示。完整矩阵要求 10 个场景、每场景 5 个配对种子、每个种子覆盖 8 组，其余标为试跑。
+- 整块生成和缓存取动作分别使用客户端 `refill` 和 `cache_pop` 的墙钟均值。单动作摊销按两类调用次数加权。名义块周期为整块生成均值加 20 × 40 ms。时间轴按相邻观测的墙钟采样点将生成区间映射到仿真时间，斜线表示保持上一条指令，场景仍在运动。
