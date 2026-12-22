@@ -21,7 +21,11 @@ def optimize_vae_spatial_padding(encoder):
         for name, module in encoder.named_modules()
         if isinstance(module, torch.nn.Conv3d)
         and type(module).__name__ == "CausalConv3d"
-        and type(module).__module__.startswith("cosmos_policy.")
+        and (
+            type(module).__module__.startswith("cosmos_policy.")
+            or type(module).__module__
+            == "robotics_bench.models.cosmos.synthetic_wan_vae"
+        )
     ]
     if not sites:
         raise ValueError("No supported Cosmos causal convolution modules found")
