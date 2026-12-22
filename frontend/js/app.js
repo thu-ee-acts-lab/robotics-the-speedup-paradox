@@ -1,3 +1,4 @@
+import { DomCrView } from "./dom-cr.js";
 import { ExecutionTimeline } from "./timeline.js";
 
 const UI_TEXT = {
@@ -9,6 +10,9 @@ const UI_TEXT = {
     play: "播放",
     pause: "暂停",
     reset: "重置",
+    refill: "整块生成",
+    hold: "保持上一条指令",
+    mediaError: "浏览器无法播放此录像",
     lgInfer: "模型推理",
     lgExec: "机器执行",
     lgOverlap: "异步重叠执行",
@@ -25,6 +29,9 @@ const UI_TEXT = {
     play: "Play",
     pause: "Pause",
     reset: "Reset",
+    refill: "Chunk refill",
+    hold: "Hold last command",
+    mediaError: "Recording unavailable",
     lgInfer: "Model Inference",
     lgExec: "Robot Execution",
     lgOverlap: "Async Overlap",
@@ -41,6 +48,7 @@ const state = {
   domain: "static",
   caseIdx: 0,
   variantIdx: 0,
+  paired: null,
   playing: true,
   speed: 1,
   timeMs: 0,
@@ -64,6 +72,8 @@ const els = {
   },
 };
 
+const domCr = new DomCrView(document.getElementById("dom-cr"), mountVariant);
+
 function pickText(field) {
   if (field && typeof field === "object") {
     return field[state.lang] ?? field.zh ?? field.en ?? "";
@@ -79,10 +89,16 @@ function colRefs(id) {
     meta: root.querySelector("[data-meta]"),
     timelineEl: root.querySelector("[data-timeline]"),
     video,
+    placeholder: root.querySelector("[data-placeholder]"),
     currentVideoSrc: "",
     pendingSeek: null,
     execTotalMs: 1,
   };
+  video.addEventListener("error", () => {
+    if (!col.currentVideoSrc) return;
+    col.placeholder.textContent = UI_TEXT[state.lang].mediaError;
+    col.placeholder.hidden = false;
+  });
   video.addEventListener("seeked", () => {
     if (col.pendingSeek != null) {
       const next = col.pendingSeek;
@@ -101,6 +117,7 @@ function activeCase() {
 }
 
 function activeVariant() {
+  if (state.paired) return state.paired;
   const c = activeCase();
   if (!c) return null;
   const list = c.variants ?? [];
@@ -176,6 +193,7 @@ function safeSeek(col, targetSec) {
 }
 
 function syncVideo(col, side, tMs, forceSeek) {
+  if (!side.video) return;
   const vid = col.video;
   const dur = vid.duration;
   if (!Number.isFinite(dur) || dur <= 0 || vid.readyState < 1) return;
@@ -253,6 +271,7 @@ function applyLanguage() {
 
   renderCaseTabs();
   renderVariantSelect();
+  renderComparison();
   const cur = activeVariant();
   if (cur) {
     for (const sideKey of ["left", "right"]) {
@@ -260,12 +279,22 @@ function applyLanguage() {
       const col = els.cols[sideKey];
       col.title.textContent = pickText(side.title);
       col.meta.textContent = pickText(side.meta);
+      if (!side.video) col.placeholder.textContent = side.placeholder;
+      else if (col.video.error) col.placeholder.textContent = t.mediaError;
       timelines[sideKey].setLang(state.lang, state.timeMs);
     }
   }
 }
 
+function renderComparison() {
+  state.paired = domCr.render(activeCase(), state.lang);
+  const t = UI_TEXT[state.lang];
+  document.querySelector('[data-i18n="lgInfer"]').textContent = state.paired ? t.refill : t.lgInfer;
+  document.querySelector('[data-i18n="lgCost"]').textContent = state.paired ? t.hold : t.lgCost;
+}
+
 function mountVariant() {
+  renderComparison();
   const cur = activeVariant();
   if (!cur) return;
   state.timeMs = 0;
@@ -282,12 +311,17 @@ function mountVariant() {
     timelines[sideKey].setSide(side);
 
     const vid = col.video;
+    col.timelineEl.hidden = !side.totalSteps && !!state.paired;
+    col.placeholder.textContent = side.placeholder ?? "";
+    col.placeholder.hidden = !!side.video;
+    vid.hidden = !side.video;
     vid.muted = true;
     vid.playsInline = true;
     if (col.currentVideoSrc !== side.video) {
       vid.pause();
       col.currentVideoSrc = side.video;
-      vid.src = side.video;
+      if (side.video) vid.src = side.video;
+      else vid.removeAttribute("src");
       vid.load();
       vid.onloadeddata = () => syncFrame(true);
     }
@@ -308,7 +342,9 @@ function renderCaseTabs() {
     btn.type = "button";
     btn.className = "case-btn";
     btn.dataset.idx = String(idx);
-    btn.textContent = pickText(c.label);
+    btn.textContent = c.id === "dom_avocado"
+      ? pickText({ zh: "DynamicVLA · 流式控制", en: "DynamicVLA · Streaming" })
+      : pickText(c.label);
     btn.classList.toggle("is-active", idx === state.caseIdx);
     btn.addEventListener("click", () => {
       state.caseIdx = idx;
@@ -389,7 +425,10 @@ async function init() {
   if (!resp.ok) return;
   state.data = await resp.json();
   applyLanguage();
-  setDomain("static");
+  const openDom = location.hash === "#dom-cr" && state.data.dynamic.some(c => c.id === "dom-cr");
+  els.tabStatic.disabled = !state.data.static.length;
+  els.tabDynamic.disabled = !state.data.dynamic.length;
+  setDomain(openDom || !state.data.static.length ? "dynamic" : "static");
   requestAnimationFrame(tick);
 }
 
