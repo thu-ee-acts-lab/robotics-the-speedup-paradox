@@ -1,0 +1,108 @@
+/* Keep the same A and B colors in the condition table and the replay. */
+.is-study .page {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(340px, 40%);
+  font-variant-numeric: tabular-nums;
+}
+.is-study .topbar, .is-study .workspace, .is-study .selectors, .is-study .legend,
+#dom-study > :not(.study-controls) { grid-column: 1 / -1; min-width: 0; }
+.is-study .toolbar, .is-study #dom-study { display: contents; }
+.is-study .selectors { padding: 12px 0; border-bottom: 1px solid var(--rule); }
+.is-study .player.pending { visibility: hidden; }
+.is-study .player { grid-column: 2; grid-row: 7; justify-self: stretch; }
+.is-study #dom-cr[hidden], .is-study .only-left #col-right { display: none; }
+.is-study .workspace { display: block; }
+.is-study .split { padding: 12px 0; gap: 24px; }
+.is-study .split.only-left { grid-template-columns: minmax(0, 1fr); max-width: 760px; margin-inline: auto; }
+.is-study .no-video .video-box { aspect-ratio: auto; min-height: 36px; background: var(--surface-soft); }
+.is-study .no-video [data-placeholder] { font-size: 13px; text-align: center; }
+.study-heading, .study-heading > div, .study-filters, .study-controls, #dom-study label {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 14px;
+}
+.study-heading { justify-content: space-between; margin: 16px 0 12px; }
+.study-heading h2 { margin: 0; font-size: 21px; font-weight: 600; }
+.study-heading span, .study-note, .study-filters span, .study-controls span {
+  color: var(--muted);
+  font-size: 12px;
+}
+.study-progress progress {
+  display: block;
+  width: clamp(80px, 9vw, 144px);
+  height: 8px;
+  accent-color: var(--right);
+}
+.study-progress strong { font-weight: 600; color: var(--right); }
+.study-filters { margin-bottom: 12px; }
+.study-filters span { margin-left: auto; }
+#dom-study label { gap: 7px; font-size: 13px; color: var(--muted); }
+#dom-study select {
+  min-width: 110px;
+  max-width: min(100%, 290px);
+  border: 1px solid var(--rule);
+  border-radius: 3px;
+  background: white;
+  color: var(--ink);
+  padding: 5px 8px;
+  font-size: 14px;
+  opacity: 1;
+}
+.study-table { overflow-x: auto; }
+.study-table table { width: 100%; white-space: nowrap; border-spacing: 0; text-align: right; }
+.study-table th, .study-table td { padding: 6px 10px; border-bottom: 1px solid var(--rule); }
+.study-table th { color: var(--muted); font-size: 12px; font-weight: 500; background: var(--surface-soft); }
+.study-table td { font-size: 13px; }
+.study-table :is(td, th):first-child { text-align: left; width: 1%; }
+.study-table [data-chosen="0"] { background: #e8f1fa; color: var(--left); }
+.study-table [data-chosen="1"] { background: #e3f4ee; color: var(--right); }
+.study-table button {
+  background: var(--paper);
+  border: 1px solid var(--rule);
+  border-radius: 3px;
+  color: var(--ink);
+  font-weight: 600;
+  padding: 3px 8px;
+  --channel: var(--left);
+}
+.study-table button + button { margin-left: 5px; --channel: var(--right); }
+.study-table button:hover { border-color: var(--channel); }
+.study-table button[aria-pressed=true] { background: var(--channel); color: white; }
+.study-ci > span { display: inline-block; font-size: 12px; }
+.study-ci > span:last-child { min-width: 100px; }
+.study-range {
+  width: clamp(70px, 9vw, 132px);
+  vertical-align: middle;
+  position: relative;
+  height: 2px;
+  background: #c9d4d9;
+  margin-right: 10px;
+}
+.study-range i, .study-range b { position: absolute; top: 50%; background: currentColor; }
+.study-range i { height: 4px; transform: translateY(-50%); opacity: .6; }
+.study-range b { width: 8px; height: 8px; transform: translate(-50%,-50%); border-radius: 50%; }
+.study-note { margin: 8px 0 16px; }
+.study-controls { grid-column: 1; min-width: 0; padding-right: 8px; }
+.study-controls .cr-toggle { min-width: 210px; }
+.study-controls .cr-toggle button { padding-inline: 8px; }
+@media (max-width: 1100px) {
+  .study-table td, .study-table th { padding-inline: 6px; }
+  .study-ci .study-range { display: none; }
+  .study-filters span { margin-left: 0; }
+}
+@media (max-width: 940px) {
+  .is-study .page { grid-template-columns: minmax(0, 1fr); }
+  .is-study .player { grid-row: 8; grid-column: 1; margin-top: 12px; }
+  .study-controls { grid-row: 7; }
+  .is-study .split { gap: 12px; }
+}
+@media (max-width: 620px) {
+  .study-heading { margin-top: 10px; }
+  .study-heading h2 { font-size: 17px; }
+  .study-table :is(td, th):first-child { position: sticky; left: 0; background: var(--paper); }
+  .study-table button { padding: 6px 9px; }
+  .is-study .no-video [data-placeholder] { font-size: 11px; }
+  .is-study .no-video .video-box { padding-block: 4px; }
+  .is-study .only-left .col-head, .is-study .only-left .video-box { grid-column: 1 / -1; }
+}

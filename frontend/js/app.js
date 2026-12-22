@@ -1,4 +1,5 @@
 import { DomCrView } from "./dom-cr.js";
+import { DomStudyView } from "./dom-study.js";
 import { ExecutionTimeline } from "./timeline.js";
 
 const UI_TEXT = {
@@ -11,6 +12,8 @@ const UI_TEXT = {
     pause: "暂停",
     reset: "重置",
     refill: "整块生成",
+    virtual: "虚拟时延",
+    service: "生成至释放",
     hold: "保持上一条指令",
     mediaError: "浏览器无法播放此录像",
     lgInfer: "模型推理",
@@ -30,6 +33,8 @@ const UI_TEXT = {
     pause: "Pause",
     reset: "Reset",
     refill: "Chunk refill",
+    virtual: "Virtual latency",
+    service: "Generation to release",
     hold: "Hold last command",
     mediaError: "Recording unavailable",
     lgInfer: "Model Inference",
@@ -73,6 +78,8 @@ const els = {
 };
 
 const domCr = new DomCrView(document.getElementById("dom-cr"), mountVariant);
+
+const study = new DomStudyView(document.getElementById("dom-study"), mountVariant);
 
 function pickText(field) {
   if (field && typeof field === "object") {
@@ -286,10 +293,23 @@ function applyLanguage() {
   }
 }
 
+function showActiveTab() {
+  const tabs = els.caseTabs;
+  if (!state.paired || tabs.scrollWidth <= tabs.clientWidth) return;
+  const bar = tabs.getBoundingClientRect();
+  const active = tabs.children[state.caseIdx].getBoundingClientRect();
+  if (active.left < bar.left) tabs.scrollLeft += active.left - bar.left;
+  if (active.right > bar.right) tabs.scrollLeft += active.right - bar.right;
+}
+
 function renderComparison() {
-  state.paired = domCr.render(activeCase(), state.lang);
+  const paired = domCr.render(activeCase(), state.lang);
+  const review = study.render(activeCase(), state.lang);
+  state.paired = review ?? paired;
   const t = UI_TEXT[state.lang];
-  document.querySelector('[data-i18n="lgInfer"]').textContent = state.paired ? t.refill : t.lgInfer;
+  const service = review && activeCase().summary[0].delay_mode === "virtual" ? t.virtual : t.service;
+  document.querySelector('[data-i18n="lgInfer"]').textContent = review ? service : paired ? t.refill : t.lgInfer;
+  showActiveTab();
   document.querySelector('[data-i18n="lgCost"]').textContent = state.paired ? t.hold : t.lgCost;
 }
 
@@ -355,10 +375,10 @@ function renderCaseTabs() {
   });
 }
 
-function setDomain(domain) {
+function setDomain(domain, id) {
   state.domain = domain;
-  state.caseIdx = 0;
-  const first = state.data?.[domain]?.[0];
+  state.caseIdx = Math.max(0, state.data[domain].findIndex(c => c.id === id));
+  const first = activeCase();
   state.variantIdx = first?.defaultVariant ?? 0;
   els.tabStatic.setAttribute("aria-selected", String(domain === "static"));
   els.tabDynamic.setAttribute("aria-selected", String(domain === "dynamic"));
@@ -385,6 +405,7 @@ function tick(now) {
 }
 
 function bindEvents() {
+  window.addEventListener("resize", showActiveTab);
   els.tabStatic.addEventListener("click", () => setDomain("static"));
   els.tabDynamic.addEventListener("click", () => setDomain("dynamic"));
   els.langToggle.addEventListener("click", () => {
@@ -419,16 +440,58 @@ function bindEvents() {
   });
 }
 
+function pollStudy() {
+  const index = state.data.dynamic.findIndex(c => c.id === "dom-study");
+  const current = state.data.dynamic[index];
+  if (!current?.watching) return;
+  setTimeout(async () => {
+    try {
+      if (document.hidden || current !== activeCase()) return;
+      const response = await fetch("./data/cases.json", {cache: "no-cache"});
+      if (!response.ok) throw new Error(response.statusText);
+      const latest = (await response.json()).dynamic.find(c => c.id === "dom-study");
+      if (!latest) throw new Error("Study unavailable");
+      if (latest.updated === current.updated && !study.stale) return;
+      study.stale = false;
+      if (latest.created !== current.created) {
+        state.data.dynamic[index] = latest;
+        if (latest === activeCase()) mountVariant();
+      } else {
+        // Confirmed trials never change. Keep playing while other trials arrive.
+        const changed = study.keys.some(k =>
+          !current.trials[study.trial].runs[k] && latest.trials[study.trial].runs[k]);
+        Object.assign(current, latest);
+        if (current === activeCase()) {
+          if (changed) mountVariant();
+          else study.draw();
+        }
+      }
+    } catch (error) {
+      console.warn("DOM study refresh", error);
+      study.stale = true;
+      if (current === activeCase()) study.draw();
+    } finally {
+      pollStudy();
+    }
+  }, 10000);
+}
+
 async function init() {
   bindEvents();
   const resp = await fetch("./data/cases.json", { cache: "no-store" });
   if (!resp.ok) return;
   state.data = await resp.json();
   applyLanguage();
-  const openDom = location.hash === "#dom-cr" && state.data.dynamic.some(c => c.id === "dom-cr");
+  const id = location.hash.slice(1);
+  const openDynamic = state.data.dynamic.some(c => c.id === id);
   els.tabStatic.disabled = !state.data.static.length;
   els.tabDynamic.disabled = !state.data.dynamic.length;
-  setDomain(openDom || !state.data.static.length ? "dynamic" : "static");
+  setDomain(openDynamic || !state.data.static.length ? "dynamic" : "static", id);
+  window.addEventListener("hashchange", () => {
+    const tab = location.hash.slice(1);
+    if (state.data.dynamic.some(c => c.id === tab)) setDomain("dynamic", tab);
+  });
+  pollStudy();
   requestAnimationFrame(tick);
 }
 

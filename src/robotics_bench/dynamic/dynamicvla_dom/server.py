@@ -548,15 +548,24 @@ def run(args, app):
                     virtual_latency_ms=case.virtual_latency_ms,
                 ),
             )
-            for _ in run_episodes(
+            trials = run_episodes(
                 case, app, env, obs_socket, act_socket, config, motion
-            ):
+            )
+            for count, _ in enumerate(trials, start=1):
                 completed += 1
+                # run_episodes yields only after both ledgers are flushed and ACKed.
+                if args.sweep and count < case.episodes:
+                    case.manifest["completed_episodes"] = count
+                    write_json(active_manifest, case.manifest)
             if args.sweep:
                 from .runner import summarize
 
                 summarize(folder, case.episodes)
-                case.manifest.update(finished_at=utc_now(), status="completed")
+                case.manifest.update(
+                    finished_at=utc_now(),
+                    status="completed",
+                    completed_episodes=case.episodes,
+                )
                 write_json(active_manifest, case.manifest)
                 active_manifest = None
         write_json(

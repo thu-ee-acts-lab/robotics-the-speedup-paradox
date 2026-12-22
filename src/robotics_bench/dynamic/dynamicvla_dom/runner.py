@@ -1,7 +1,6 @@
 """Offline, two-process launcher for the native single-environment DOM case."""
 
 import argparse
-from collections import defaultdict
 from copy import copy
 from datetime import datetime, timezone
 from itertools import product
@@ -10,35 +9,39 @@ import math
 import os
 from pathlib import Path
 import signal
-from statistics import fmean
 import subprocess
 import sys
 import time
 
 from robotics_bench.case_run import write_json
-from robotics_bench.statistics import summarize_episodes
 from .protocol import observation_offsets, profile_latency, scale_object_speed
-
-
-def read(path):
-    return json.loads(Path(path).read_text())
+from .results import lines as lines, read, summarize
 
 
 def parser():
     p = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    add_run_arguments(p)
+    p.add_argument("--env-cfg", required=True)
+    p.add_argument("--episodes", type=int, default=1)
+    p.add_argument("--seed", type=int, default=42)
+    p.add_argument(
+        "--hardware", "--profile-id", help="Select profile_id from a multi-platform CSV"
+    )
+    return p
+
+
+def add_run_arguments(p):
+    """Arguments shared by single-scene runs and multi-scene study plans."""
     for name in (
         "model-python",
         "sim-python",
         "checkpoint",
         "scene-dir",
         "object-dir",
-        "env-cfg",
         "franka-usd",
     ):
         p.add_argument("--" + name, required=True)
     p.add_argument("--output-dir", type=Path, required=True)
-    p.add_argument("--episodes", type=int, default=1)
-    p.add_argument("--seed", type=int, default=42)
     p.add_argument(
         "--sampling-steps",
         "--num-steps",
@@ -70,9 +73,6 @@ def parser():
         "--latency-profile",
         type=Path,
         help="Virtual replay CSV: profile_id,sampling_steps,latency_ms",
-    )
-    p.add_argument(
-        "--hardware", "--profile-id", help="Select profile_id from a multi-platform CSV"
     )
     p.add_argument(
         "--episode-seed-mode",
@@ -131,7 +131,6 @@ def parser():
         action="store_true",
         help="Validate local paths and print commands; no GPU or output writes",
     )
-    return p
 
 
 def build_plan(args):
@@ -139,14 +138,23 @@ def build_plan(args):
     speeds = args.object_speed_scale
     if len(steps) == len(speeds) == 1:
         return _condition_plan(args, steps[0], speeds[0])
+    return build_sweep(args, product([args.hardware], steps, speeds))
 
+
+def build_sweep(args, grid):
+    """Share one worker pair across a scene's selected conditions."""
     args = copy(args)
     args.episode_seed_mode = True
     conditions = []
-    for n, speed in product(steps, speeds):
+    profiles = {}
+    for hardware, n, speed in grid:
+        args.hardware = hardware
         plan = _condition_plan(args, n, speed)
         options = plan["options"]
         name = f"s{options['sampling_steps']}-v{speed * 100:g}"
+        profile = profiles.setdefault(hardware, len(profiles))
+        if profile:
+            name = f"h{profile}-{name}"
         if not conditions:
             launch = plan
         conditions.append(
@@ -348,136 +356,6 @@ def _condition_plan(args, steps, speed):
             server={**env, "CUDA_VISIBLE_DEVICES": args.sim_gpu},
         ),
     )
-
-
-def lines(path):
-    return [
-        json.loads(line) for line in Path(path).read_text().splitlines() if line.strip()
-    ]
-
-
-def summarize(output, expected_episodes):
-    output = Path(output)
-    episodes = lines(output / "episodes.jsonl")
-    if len(episodes) != expected_episodes or {
-        row["episode_id"] for row in episodes
-    } != set(range(expected_episodes)):
-        raise ValueError("Incomplete episode coverage")
-    generated = defaultdict(int)
-    seen = set()
-    samples = defaultdict(list)
-    for event in lines(output / "requests.jsonl"):
-        if event.get("kind") != "chunk_generated":
-            continue
-        key = event["episode_id"], event["chunk_id"]
-        if key in seen or event["episode_id"] not in range(expected_episodes):
-            raise ValueError("Duplicate or unknown chunk event identity")
-        seen.add(key)
-        generated[event["episode_id"]] += 1
-        for field in (
-            "worker_compute_ms",
-            "model_compute_ms",
-            "native_pacing_ms",
-            "release_wait_ms",
-            "effective_service_ms",
-            "overshoot_ms",
-        ):
-            if event.get(field) is not None:
-                samples[field].append(event[field])
-    for row in episodes:
-        episode_id = row["episode_id"]
-        if row.get("policy_starved") and not generated[episode_id]:
-            raise ValueError("No model generation for starved episode")
-        row["chunk_count"] = generated[episode_id]
-        controls = output / f"episode-{episode_id:06d}-controls.jsonl"
-        if controls.exists():
-            applied = set()
-            for control in lines(controls):
-                chunk = control.get("chunk_id")
-                if chunk is None:
-                    continue
-                for domain in ("wall", "sim"):
-                    age = control.get(f"action_age_{domain}_ms")
-                    if age is not None:
-                        samples[f"observation_age_{domain}_ms"].append(age)
-                        if not control["held"] and chunk not in applied:
-                            samples[f"action_delay_{domain}_ms"].append(age)
-                if not control["held"]:
-                    applied.add(chunk)
-        if "applied_chunk_ids" in row:
-            ids = row["applied_chunk_ids"]
-            if len(set(ids)) != len(ids) or row["applied_chunks"] != len(ids):
-                raise ValueError("Applied chunk ledger is inconsistent")
-            if any((row["episode_id"], chunk_id) not in seen for chunk_id in ids):
-                raise ValueError("Applied chunk has no matching model generation event")
-    budgets = {row["task"]: row["max_primitive_steps"] for row in episodes}
-    if any(row["max_primitive_steps"] != budgets[row["task"]] for row in episodes):
-        raise ValueError("Per-task episode budgets differ")
-    stats = summarize_episodes(episodes, task_max_steps=budgets)["overall"]
-    successful = [row for row in episodes if row["success"]]
-    manifest = output / "case-manifest.json"
-    options = read(manifest)["options"] if manifest.is_file() else {}
-    result = {
-        **stats,
-        "options": options,
-        "policy_starved_episodes": sum(
-            bool(row.get("policy_starved")) for row in episodes
-        ),
-        "camera_samples": sum(row["camera_samples"] for row in episodes)
-        if all("camera_samples" in row for row in episodes)
-        else None,
-        "held_control_steps": sum(row.get("held_control_steps", 0) for row in episodes),
-        "expired_chunks": sum(row.get("expired_chunks", 0) for row in episodes),
-        "expired_actions": sum(row.get("expired_actions", 0) for row in episodes),
-        "timing": {
-            field: {"count": len(values), "mean": fmean(values)}
-            for field, values in samples.items()
-        },
-        "mean_chunks_success": sum(generated[row["episode_id"]] for row in successful)
-        / len(successful)
-        if successful
-        else None,
-        "generated_chunks": sum(generated.values()),
-        "mean_applied_chunks_success": sum(row["applied_chunks"] for row in successful)
-        / len(successful)
-        if successful and all("applied_chunks" in row for row in successful)
-        else None,
-    }
-    write_json(output / "summary.json", result)
-    write_json(
-        output / "coverage.json",
-        dict(
-            status="passed",
-            expected_episodes=expected_episodes,
-            completed_episodes=len(episodes),
-            successes=stats["successes"],
-        ),
-    )
-
-    def fmt(value):
-        return "N/A" if value is None else f"{value:.6f}"
-
-    rows = [
-        "# DynamicVLA + DOM",
-        f"Episodes = {len(episodes)}",
-        f"Schedule = {options.get('mode')}, sampling steps = {options.get('sampling_steps')}, "
-        f"speed scale = {options.get('object_speed_scale')}, "
-        f"delay = {options.get('delay_mode')} ({options.get('latency_ms')} ms)",
-        f"Success rate = {stats['success_rate']:.6f}",
-        f"Mean generated chunks (successful episodes) = {fmt(result['mean_chunks_success'])}",
-        f"Mean applied chunks (successful episodes) = {fmt(result['mean_applied_chunks_success'])}",
-        f"Mean control steps (failure budget) = {fmt(stats['failure_penalized']['mean_control_steps'])}",
-        f"Mean control steps (successful episodes) = {fmt(stats['successful_episodes']['mean_control_steps'])}",
-        f"Starved episodes = {result['policy_starved_episodes']}, expired chunks = {result['expired_chunks']}, held steps = {result['held_control_steps']}",
-        "Action delay counts the first application per chunk. Observation age also includes held controls.",
-        "| Timing (ms) | Samples | Mean |\n| --- | ---: | ---: |\n"
-        + "\n".join(
-            f"| {name} | {sample['count']} | {sample['mean']:.3f} |"
-            for name, sample in result["timing"].items()
-        ),
-    ]
-    (output / "summary.md").write_text("\n\n".join(rows) + "\n")
-    return result
 
 
 def stop(process):

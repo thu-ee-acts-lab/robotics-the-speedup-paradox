@@ -8,14 +8,15 @@
 按[环境指南](../../../docs/environment_setup.md)准备模型、仿真环境和 DOM 场景 JSON。在仓库根目录用 Bash 指定路径。
 
 ```bash
-dom=(
+dom_resources=(
   --model-python /path/to/dynamicvla-env/bin/python
   --sim-python /path/to/isaacsim/python.sh
   --checkpoint /path/to/dynamicvla_checkpoint
   --scene-dir /path/to/dom_scenes --object-dir /path/to/dom_objects
-  --env-cfg /path/to/scene.json --franka-usd /path/to/franka.usd
-  --model-gpu 0 --sim-gpu 1 --seed 42 --episode-seed-mode
+  --franka-usd /path/to/franka.usd
+  --model-gpu 0 --sim-gpu 1
 )
+dom=("${dom_resources[@]}" --env-cfg /path/to/scene.json --seed 42 --episode-seed-mode)
 bash benchmarks/dynamic/dynamicvla_dom/run.sh "${dom[@]}" \
   --streaming --sampling-steps 10 --object-speed-scale 1.25 --episodes 2 \
   --latency-profile benchmarks/dynamic/dynamicvla_dom/latency.synthetic.csv \
@@ -78,6 +79,34 @@ bash benchmarks/dynamic/dynamicvla_dom/run.sh "${dom[@]}" \
 ```bash
 python frontend/build_dom_cr.py runs/dynamic/dynamicvla_dom/dom-cr-batch
 ```
+
+<a id="dom-study"></a>
+## DOM-CR 跨场景实验 / Multi-scene studies
+
+[实验入口](studies/dom_cr.py)复用上面的 `dom_resources`。默认按顺序控制评估 `--tests-dir` 下的 `1-1_*.json`。每个场景从其 JSON 的 seed 起取 5 个连续种子，交叉 1、2、5、10 步与 1×、1.25× 初速度。完整 10 场景共 400 回合，默认使用本机实时时钟。
+
+Use the resource array above. With 10 scenes, the default sequential study runs 400 trials across five seeds per scene, four step counts and two speeds.
+
+```bash
+study=benchmarks/dynamic/dynamicvla_dom/studies/dom_cr.py
+out=runs/dynamic/dynamicvla_dom/dom-cr-study
+python "$study" plan "${dom_resources[@]}" --tests-dir /path/to/dom_tests \
+  --sampling-steps 1 2 5 10 --object-speed-scale 1 1.25 --episodes 5 \
+  --output-dir "$out"
+python "$study" run --study-dir "$out" --dry-run
+python "$study" run --study-dir "$out"
+python "$study" status --study-dir "$out"
+python "$study" report --study-dir "$out"
+```
+
+- `plan` 向新目录写入 `study.json`。可用 `--env-cfg a.json b.json` 代替目录，或用 `--seeds 42 47 53` 代替 `--episodes` 和 `--seed`。加 `--dry-run` 只打印计划。
+- 硬件时延回放在 `plan` 时加 `--latency-profile benchmarks/dynamic/dynamicvla_dom/latency.synthetic.csv`。默认遍历表中全部档位，可用 `--hardware synthetic_fast synthetic_slow` 选取。示例数值为合成时延，两个档位共 800 回合。
+- `run` 在相同场景、相同待跑条件的连续种子间共享进程。中断后重复同一命令，已确认回合按场景、种子、硬件档位、步数和物速跳过。每次启动独立写入 `runs/<场景>/attempt-*/`，保留失败记录。`status` 可在运行中查看进度。
+- `run` 结束时自动汇总。`report` 可离线重建 `report.html`、`episodes.csv`、`per_scene.csv`、`summary.csv` 和 `summary.json`。按回合等权汇总成功率与 Wilson 95% 区间。未完成回合不计入分母。生成和执行的动作块、仿真时间与墙钟时间分别列出。`_success` 只统计成功回合，零成功时留空。`mean_penalized_sim_s` 对失败使用场景完整预算。`paired_` 列只比较相同场景、种子、物速与档位下和 10 步共同成功的回合。
+
+[正式实验页](../../../frontend/README.md#dom-study)可跟踪进度，按硬件档位和场景筛选结果，回放相同种子的两个条件。虚拟时钟和中断前已确认的回合也可查看。
+
+Repeat `run` to resume. Use `status` or the [study dashboard](../../../frontend/README.md#dom-study) to inspect progress. Each hardware profile adds another set of trials in virtual time. `report` rebuilds the offline plot and CSV files from confirmed episodes. It separates simulation and wall time, with paired metrics for trials that also succeeded at 10 steps.
 
 ## 对比渲染预设与虚拟时钟
 
