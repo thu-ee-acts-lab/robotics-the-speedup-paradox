@@ -8,6 +8,8 @@ from queue import Empty
 import time
 from pathlib import Path
 
+from .protocol import observation_offsets
+
 
 class DynamicVLAEngine:
     def __init__(
@@ -23,6 +25,7 @@ class DynamicVLAEngine:
         target_latency_ms=None,
         measure_inference=False,
         episode_seed_mode=False,
+        fast_cache=False,
     ):
         self.checkpoint = Path(checkpoint).expanduser().resolve()
         if rotation not in ("quat", "rotvec", "euler"):
@@ -34,6 +37,7 @@ class DynamicVLAEngine:
         self.target_latency_ms = target_latency_ms
         self.measure_inference = measure_inference
         self.episode_seed_mode = episode_seed_mode
+        self.fast_cache = fast_cache
         self.rotation = rotation
         self.streaming = bool(streaming)
         self.device = str(device)
@@ -93,13 +97,7 @@ class DynamicVLAEngine:
         config.disable_dt_scale_sleep = (
             self.virtual or self.target_latency_ms is not None
         )
-        self._offsets = (raw.get("delta_timestamps") or {}).get("observation", [0])
-        if len(self._offsets) != config.n_obs_steps or any(
-            type(x) is not int or x > 0 for x in self._offsets
-        ):
-            raise ValueError(
-                "Observation timestamps must be nonpositive integer indices matching n_obs_steps"
-            )
+        self._offsets = observation_offsets(raw)
         action_dim = config.action_feature.shape[0]
         expected_action_dim = 8 if self.rotation == "quat" else 7
         if action_dim != expected_action_dim:
@@ -227,7 +225,10 @@ class DynamicVLAEngine:
         if self.first_window is None:
             self.first_window = selected
         self._action_calls += 1
-        return self._transform(selected)
+        batch = self._transform(selected)
+        if self.virtual:
+            batch["_window_indices"] = [frame["index"] for frame in selected]
+        return batch
 
     def _transform(self, frames):
         from robotics_bench.models.dynamicvla.preprocessing import (
@@ -264,6 +265,15 @@ class DynamicVLAEngine:
         """Native single-action API. Only a new generation pays the delay."""
         from robotics_bench.models.dynamicvla.streaming import release_generation
 
+        if (
+            self.fast_cache
+            and observation.get("predict", True)
+            and self.policy.has_cached_action()
+        ):
+            # Keep raw history for the next refill, including frames skipped by the transport.
+            self.remember(observation)
+            self._action_calls += 1
+            return self._absolute_poses(self.policy.pop_cached_action())
         batch = self._batch(observation)
         if batch is None:
             return None
@@ -300,13 +310,16 @@ class DynamicVLAEngine:
         if batch is None:
             return None
         if self.use_worker:
+            batch["_sampling_steps"] = self.policy.config.num_steps
             self.policy.q_in["obs"] = (batch, None)
             return None
 
         # Virtual replay waits for the host here without advancing simulation time.
+        indices = batch.pop("_window_indices", None)
         started = time.perf_counter()
         chunk = self._predict_poses(batch)[: self.policy.config.n_action_steps]
         event = self.policy.generation_events[-1]
+        event["observation_indices"] = indices
         release_generation(event, self.policy.config, started)
         return dict(
             episode_id=self.episode_id,

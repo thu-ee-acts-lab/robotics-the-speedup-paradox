@@ -49,3 +49,77 @@ bash benchmarks/dynamic/dynamicvla_dom/run.sh "${dom[@]}" \
 - `requests.jsonl` 区分生成、接收和过期，按 `episode_id,chunk_id` 关联。`--measure-inference` 额外同步设备，记录 `model_compute_ms`。`effective_service_ms` 包含生成、原生节奏与注入等待，不含客户端图像预处理和 ZMQ 传输。流式 worker 包括输入传输，顺序客户端从准备好输入后开始计时。
 - `episode-*-controls.jsonl` 记录实际应用的目标。`summary.json` 和 `summary.md` 中 `action_delay_sim_ms` 统计每个应用块的首次执行延迟，`observation_age_sim_ms` 还包含之后的动作和保持步。两者另有墙钟指标。没有模型来源的初始保持步不计入年龄。
 - 有生成记录但未应用任何动作的回合记作 `policy_starved`。缺失模型生成证据的空回合会使评估报错。
+
+## 在同一场景批量运行
+
+同一个场景可以复用 Isaac Sim、模型和通信连接。以下命令沿用上面的 `dom` 参数，在两档初速度下各跑 4 种采样步数。每组一个回合，默认顺序控制，等待期间保持上一条指令。保持 40 ms 物理步长，保留三视角录像。
+
+```bash
+bash benchmarks/dynamic/dynamicvla_dom/run.sh "${dom[@]}" \
+  --sampling-steps 1 2 5 10 --object-speed-scale 1 1.25 \
+  --parallel-start --rgb-only --fast-cache --episodes 1 \
+  --output-dir runs/dynamic/dynamicvla_dom/dom-cr-batch
+```
+
+任一参数有多个值时，按步数和物速的所有组合依次运行。`--episodes` 指每组回合数。切换条件时按原始场景速度重新设置物体默认线速度，执行一次独立预热，清空历史和动作队列。重置后在计时前刷新相机，不推进物理步。批量模式自动启用 `--episode-seed-mode`，每组从同一 seed 重新编号。渲染和实时调度仍可能改变观测与任务结果。单组沿用原有输出结构和种子选项。
+
+三个开关可单独使用，默认关闭。隐藏地面统一使用包内的碰撞平面，保持原高度和碰撞材质，建场无需访问远程地面资产。
+
+| 开关 | 生效范围 |
+| --- | --- |
+| `--parallel-start` | 模型加载期间创建场景，双方就绪后开始预热。 |
+| `--rgb-only` | 创建相机时关闭语义分割，只传输和保存 checkpoint 要求的 RGB 视角。录像保留全部场景相机，加 `--no-record-video` 时只创建策略相机。 |
+| `--fast-cache` | 仅实时顺序控制。保留原始观测历史，缓存命中时跳过图像预处理，生成新块时按原时间索引组装输入。流式及虚拟回放请省略。 |
+
+批量根目录的 `sweep-manifest.json` 记录整批起止时间。各组目录如 `s2-v125/` 独立保存配置、回合、观测、日志和汇总。子目录的时间不含共享启动和退出，`effective-config.json` 中的 `scene_setup_s` 和 `model_wait_s` 是整批共享的建场与等候模型时间。每组首回合在 `episodes.jsonl` 中单列 `warmup_s`。比较整批墙钟耗时请使用根目录记录，比较每步耗时请使用 `wall_duration_s / primitive_steps`。
+
+录像完成后可用[配对回放](../../../frontend/README.md#dom-cr)检查两档物速下的动作和时间轴。
+
+```bash
+python frontend/build_dom_cr.py runs/dynamic/dynamicvla_dom/dom-cr-batch
+```
+
+## 对比渲染预设与虚拟时钟
+
+`--rendering-mode` 选择 Isaac Lab 的 `balanced`（默认）或 `performance`。预设在建场时生效，每个预设单独启动。显式指定时，服务端在 `effective-config.json` 中记录运行时的 `rendering_mode` 和 `rtx_settings`，可核对 DLSS、采样光照及反射降噪。更换预设可能改变策略输入和动作。
+
+以下命令复用上面的 `dom` 参数。固定双相机 RGB、场景和种子，分别比较原生实时控制和 95 ms 虚拟回放。每条命令运行两种采样步数与两档物速的组合。
+
+```bash
+for mode in balanced performance; do
+  common=("${dom[@]}" --rendering-mode "$mode" --parallel-start --rgb-only
+          --no-record-video --sampling-steps 2 10 --object-speed-scale 1 1.25)
+  bash benchmarks/dynamic/dynamicvla_dom/run.sh "${common[@]}" \
+    --fast-cache --output-dir "runs/dynamic/dynamicvla_dom/real-$mode"
+  bash benchmarks/dynamic/dynamicvla_dom/run.sh "${common[@]}" \
+    --virtual-latency-ms 95 --output-dir "runs/dynamic/dynamicvla_dom/virtual-$mode"
+done
+```
+
+顺序虚拟回放在每步收发观测和回复，等待主机计算时暂停推进仿真。以 20 条动作的 checkpoint 为例，任务未终止时，第 3 步请求，连续释放时刻为 215 ms。第 6 步（240 ms）开始执行第一个动作，第 25 步执行最后一个动作，第 26 步再次请求。此例的 `action_delay_sim_ms` 是 120 ms。用 `requests.jsonl` 中的 `release_sim_seconds` 与 `receive_observation_index` 对照连续时间和实际控制边界。
+
+比较渲染性能时，分别在同一时钟内按总控制步数加权计算墙钟均值。两种时钟的请求节奏不同，报告时分开列出任务结果、终止原因和实际动作延迟。
+
+## 虚拟顺序控制下按需渲染
+
+`--on-demand-render` 默认关闭。启用时需要 `--no-record-video` 和虚拟延迟（固定值或时延表），仅用于顺序控制。实时控制、流式控制和完整录像仍使用逐帧路径。
+
+以下两次运行使用同一场景、种子和预设。每个采样步数与物速组合各跑两个回合。
+
+```bash
+paired=("${dom[@]}" --rendering-mode balanced --parallel-start --rgb-only
+        --virtual-latency-ms 95 --no-record-video --episodes 2
+        --sampling-steps 2 10 --object-speed-scale 1 1.25)
+bash benchmarks/dynamic/dynamicvla_dom/run.sh "${paired[@]}" \
+  --output-dir runs/dynamic/dynamicvla_dom/full
+bash benchmarks/dynamic/dynamicvla_dom/run.sh "${paired[@]}" --on-demand-render \
+  --output-dir runs/dynamic/dynamicvla_dom/demand
+```
+
+首次请求及之前的相机观测全部保留。后续请求间隔等于等待释放的控制步数加上完整动作块的执行步数。上例中每块执行 20 步，请求间隔为 23 步。若 checkpoint 要求 `[-2, 0]`，第 26 步的请求使用第 24、26 步的图像。其余步跳过相机渲染和读回，仍推进物理、更新状态、收发控制消息和检查终止。
+
+- `case-manifest.json` 中的 `options.on_demand_render` 标识开关，`effective-config.json` 的 `render_offsets` 给出所需历史偏移。
+- `episode-*-controls.jsonl` 中的 `camera_sampled` 标识该步是否取图。`episodes.jsonl` 与 `summary.json` 的 `camera_samples` 按采样时间点计数，多视角只计一次。
+- `requests.jsonl` 中虚拟模式的 `chunk_generated.observation_indices` 记录策略实际使用的帧号。对照实验应按场景、种子、采样步数和物速配对，核对帧号、释放时刻、首次应用步与任务结果。
+
+渲染频率会影响时域降噪历史。即使帧号一致，图像、动作及任务结果也可能有差异。省略 `--on-demand-render` 可恢复逐帧渲染。
