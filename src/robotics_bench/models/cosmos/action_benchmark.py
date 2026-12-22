@@ -129,3 +129,34 @@ class CosmosAction:
             return read_actions(
                 denoised, self.config.min_num_conditional_frames, self.horizon
             ).cpu()
+
+
+def measure_steps(policy, args):
+    """Reuse the encoder and DiT across the step sweep, with a fresh VAE cache per call."""
+    from robotics_bench.measurement import timed_call, summarize_ms
+
+    def call():
+        actions = policy()
+        torch.cuda.synchronize()
+        return actions
+
+    rows = []
+    for steps in args.sampling_steps:
+        policy.steps = steps
+        samples = []
+        for idx in range(args.warmup + args.repeats):
+            torch.cuda.synchronize()
+            actions, elapsed = timed_call(call)
+            if (
+                actions.shape != (1, policy.horizon, 7)
+                or not torch.isfinite(actions).all()
+            ):
+                raise ValueError("Invalid Cosmos action chunk")
+            if idx == 0:
+                first_ms = elapsed
+            if idx >= args.warmup:
+                samples.append(elapsed)
+        rows.append(
+            dict(sampling_steps=steps, first_call_ms=first_ms, **summarize_ms(samples))
+        )
+    return rows
