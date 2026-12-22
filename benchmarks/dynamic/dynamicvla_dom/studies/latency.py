@@ -1,8 +1,8 @@
 """Time a complete native DOM chunk on captured CPU observation windows."""
 
-from statistics import median, quantiles
 import time
 
+from robotics_bench.measurement import summarize_ms
 from robotics_bench.dynamic.dynamicvla_dom.observations import load_observations
 from robotics_bench.dynamic.dynamicvla_dom.protocol import observation_offsets
 from robotics_bench.dynamic.dynamicvla_dom.results import read
@@ -79,14 +79,11 @@ def measure_steps(engine, windows, steps, *, warmup, repeats, seed):
                     elapsed = (time.perf_counter_ns() - start) / 1e6
                     if actions.shape != (engine.policy.config.chunk_size, 8):
                         raise ValueError(f"Incomplete action chunk: {actions.shape}")
+                    if repeat == -warmup and index == 0:
+                        first_ms = elapsed
                     if repeat >= 0:
                         samples.append(elapsed)
             rows.append(
-                dict(
-                    sampling_steps=n,
-                    samples_ms=samples,
-                    median_ms=median(samples),
-                    p95_ms=quantiles(samples, n=100, method="inclusive")[94],
-                )
+                dict(sampling_steps=n, first_call_ms=first_ms, **summarize_ms(samples))
             )
     return rows
