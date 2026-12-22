@@ -51,6 +51,8 @@ from robotics_bench.optimizations.psi0 import optimize_psi0  # noqa: E402
 
 
 MODEL_CHOICES = (
+    "cosmos_robocasa",
+    "cosmos_libero",
     "cosmos_dit_robocasa",
     "cosmos_dit_libero",
     "pi05",
@@ -60,6 +62,7 @@ MODEL_CHOICES = (
     "pir2_dit_hit",
     "dynamicvla",
 )
+COSMOS_FULL_MODELS = ("cosmos_robocasa", "cosmos_libero")
 PSI0_MODELS = ("psi0", "psi0_sonic")
 PIR2_MODELS = ("pir2", "pir2_dit_hit")
 PROTOCOL_CHOICES = ("original", "lossless", "lossy")
@@ -447,6 +450,7 @@ def build_variant_plan(
     is_psi0 = model_name in PSI0_MODELS
     is_pir2 = model_name in PIR2_MODELS
     is_dynamicvla = model_name == "dynamicvla"
+    is_cosmos_full = model_name in COSMOS_FULL_MODELS
     if precisions is None:
         selected_precisions = tuple(
             p for b, p in ((8, "int8"), (4, "int4")) if b in bits
@@ -571,7 +575,20 @@ def build_variant_plan(
             ("dit",) if model_name == "pir2_dit_hit" else ("vision", "text", "dit")
         )
     else:
+        vae_lossless = (
+            (
+                "vae_exact_prefix",
+                "vae_channels_last",
+                "vae_spatial_padding",
+                "vae_norm_fusion",
+                "vae_silu_fusion",
+                "vae_cuda_graph",
+            )
+            if is_cosmos_full
+            else ()
+        )
         lossless_sw = (
+            *vae_lossless,
             "modulation",
             "gated_residual",
             "cuda_graph",
@@ -773,7 +790,7 @@ def build_variant_plan(
     return plan
 
 
-def _build_cosmos_net(*, attn_backend: str, device: str):
+def _build_cosmos_net(*, attn_backend: str, device: str, conditioned=False):
     _install_cosmos_stubs_if_missing()
     from robotics_bench.models.cosmos import minimal_v4_dit as dit
 
@@ -782,9 +799,14 @@ def _build_cosmos_net(*, attn_backend: str, device: str):
     else:
         backend = attn_backend
 
+    model_class = dit.MiniTrainDIT
+    if conditioned:
+        from robotics_bench.models.cosmos.minimal_v1_lvg_dit import MinimalV1LVGDiT
+
+        model_class = MinimalV1LVGDiT
     torch.manual_seed(0)
     net = (
-        dit.MiniTrainDIT(
+        model_class(
             max_img_h=240,
             max_img_w=240,
             max_frames=128,
@@ -861,6 +883,30 @@ def _build_cosmos_dit(model_name: str, *, steps: int, attn_backend: str, device:
         "scope": "dit_only_no_vae",
     }
     return call, lambda cfg: optimize_cosmos_fn(wrapper, cfg), meta
+
+
+def _build_cosmos_full(model_name: str, *, steps: int, attn_backend: str, device: str):
+    from robotics_bench.models.cosmos.action_benchmark import CosmosAction
+
+    _, apply, backend, net = _build_cosmos_net(
+        attn_backend=attn_backend, device=device, conditioned=True
+    )
+    torch.manual_seed(1)
+    suite = model_name.removeprefix("cosmos_")
+    policy = CosmosAction(net, suite=suite, device=device, steps=steps)
+    t = policy.config.state_t
+    meta = {
+        "architecture": "Cosmos-Policy-Predict2-2B",
+        "attn_backend": backend,
+        "steps": steps,
+        "raw_video_shape": [1, 3, 1 + 4 * (t - 1), 224, 224],
+        "latent_shape": list(policy.noise.shape),
+        "condition_frames": policy.config.min_num_conditional_frames,
+        "tokens_per_step": t * 14 * 14,
+        "action_shape": [1, policy.horizon, 7],
+        "scope": "full_action_policy_vae_encoder_plus_dit",
+    }
+    return policy, lambda cfg: apply(policy, cfg), meta
 
 
 def _build_pi05(*, steps: int, device: str):
@@ -1317,6 +1363,10 @@ def main(argv=None):
     elif args.model in PIR2_MODELS:
         call, apply_opt, model_meta = _build_pir2(
             args.model, steps=steps, device=device
+        )
+    elif args.model in COSMOS_FULL_MODELS:
+        call, apply_opt, model_meta = _build_cosmos_full(
+            args.model, steps=steps, attn_backend=args.attn_backend, device=device
         )
     else:
         call, apply_opt, model_meta = _build_cosmos_dit(
