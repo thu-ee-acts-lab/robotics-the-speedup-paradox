@@ -13,10 +13,24 @@ from time import perf_counter_ns
 from .case_run import utc_now, write_json
 
 
+SCOPE = "model_forward"
+
+
 def timed_call(fn, *args):
     """The caller must return a ready result, including any device synchronization."""
     start = perf_counter_ns()
     result = fn(*args)
+    return result, (perf_counter_ns() - start) / 1e6
+
+
+def cuda_forward(fn, *args):
+    """Fence prepared inputs before timing, and device results before stopping."""
+    import torch
+
+    torch.cuda.synchronize()
+    start = perf_counter_ns()
+    result = fn(*args)
+    torch.cuda.synchronize()
     return result, (perf_counter_ns() - start) / 1e6
 
 
@@ -26,6 +40,37 @@ def summarize_ms(samples):
         "median_ms": median(samples),
         "p95_ms": quantiles(samples, n=100, method="inclusive")[94],
     }
+
+
+def cuda_sweep(args, forward, output_shape):
+    """Measure one complete forward per call, keeping validation outside the interval."""
+    import torch
+
+    rows = []
+    with torch.inference_mode():
+        for steps in args.sampling_steps:
+            samples = []
+            for idx in range(args.warmup + args.repeats):
+                output, elapsed = cuda_forward(forward, steps)
+                if (
+                    list(output.shape) != output_shape
+                    or not torch.isfinite(output).all()
+                ):
+                    raise ValueError(
+                        f"Invalid forward output at {steps} steps: {output.shape}"
+                    )
+                if idx == 0:
+                    first_ms = elapsed
+                if idx >= args.warmup:
+                    samples.append(elapsed)
+            rows.append(
+                dict(
+                    sampling_steps=steps,
+                    first_call_ms=first_ms,
+                    **summarize_ms(samples),
+                )
+            )
+    return rows
 
 
 def profile_parser(description, *, steps, cpu=False):
@@ -64,9 +109,12 @@ def profile_parser(description, *, steps, cpu=False):
     return cli, measure
 
 
-def workload(args, *, scope, weights="random_init_timing_only", inputs=None, **options):
+def workload(
+    args, *, forward_path, weights="random_init_timing_only", inputs=None, **options
+):
     return dict(
-        scope=scope,
+        scope=SCOPE,
+        forward_path=forward_path,
         weights=weights,
         sampling_steps=args.sampling_steps,
         seed=args.seed,
@@ -149,6 +197,10 @@ def merge(args):
         if name in profiles:
             raise ValueError(f"Duplicate profile ID: {name}")
         work = meta["workload"]
+        if work.get("scope") != SCOPE:
+            raise ValueError(
+                f"{run} is not a model-forward profile. Measure it again before merging."
+            )
         if sources and work != sources[0]["workload"]:
             raise ValueError(f"Different workloads in {run} and {runs[0]}")
         if run != runs[0] and (runs[0] / "inputs").is_dir():

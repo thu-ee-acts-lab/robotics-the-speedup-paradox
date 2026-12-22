@@ -8,7 +8,7 @@ def measure(args, suite):
     t = 2 * cameras + 5
     work = timing.workload(
         args,
-        scope="full_action_policy_vae_encoder_plus_dit",
+        forward_path="Wan2.1.encode + conditioned DiT sampling",
         suite=suite,
         dtype="bfloat16",
         cameras=cameras,
@@ -16,7 +16,8 @@ def measure(args, suite):
         raw_video_shape=[1, 3, 1 + 4 * (t - 1), 224, 224],
         latent_shape=[1, 16, t, 28, 28],
         text_shape=[1, 512, 1024],
-        output_shape=[1, horizon, 7],
+        output_shape=[1, 16, t, 28, 28],
+        action_shape=[1, horizon, 7],
         attn_backend=args.attn_backend,
     )
     output = timing.prepare_output(args, work)

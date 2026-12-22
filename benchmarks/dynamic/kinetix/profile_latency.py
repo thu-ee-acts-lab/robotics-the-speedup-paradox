@@ -17,7 +17,7 @@ def parser():
 def measure(args):
     plan = timing.workload(
         args,
-        scope="host_observation_to_host_action_chunk",
+        forward_path="FlowPolicy.action",
         observation_dim=679,
         action_dim=6,
         output_shape=[8, 6],
@@ -30,7 +30,6 @@ def measure(args):
     import flax
     import flax.nnx as nnx
     import jax
-    import jax.numpy as jnp
     import numpy as np
     from robotics_bench.dynamic.kinetix.flow_model import FlowPolicy, ModelConfig
 
@@ -61,17 +60,18 @@ def measure(args):
         jax.random.fold_in(jax.random.key(args.seed), 2), len(observations)
     )
     keys = list(keys)
-    jax.block_until_ready((state, keys))
+    observations = [jax.device_put(obs, device) for obs in observations]
+    jax.block_until_ready((state, keys, observations))
 
     def call(key, obs, n):
-        result = infer(state, key, jnp.asarray(obs), n)
-        return np.asarray(jax.device_get(result))
+        return jax.block_until_ready(infer(state, key, obs, n))
 
     rows = []
     for n in args.sampling_steps:
         samples = []
         for i, (key, obs) in enumerate(zip(keys, observations, strict=True)):
-            actions, elapsed = timing.timed_call(call, key, obs, n)
+            result, elapsed = timing.timed_call(call, key, obs, n)
+            actions = np.asarray(jax.device_get(result))
             if (
                 actions.shape != (cfg.action_chunk_size, plan["action_dim"])
                 or actions.dtype != np.float32

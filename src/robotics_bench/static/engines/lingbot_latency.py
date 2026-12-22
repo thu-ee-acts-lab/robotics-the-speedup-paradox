@@ -11,6 +11,11 @@ from robotics_bench.measurement import summarize_ms
 from robotics_bench.optimizations.patching import Patches
 
 
+# Classifier-free guidance doubles the network batch. The robot uses 16 of 30 channels.
+PREDICTION_SHAPE = (2, 32, 30)
+ACTION_SHAPE = (16, 2, 16)
+
+
 def describe(args):
     args.lingbot_source = args.lingbot_source.expanduser().resolve()
     if not (args.lingbot_source / "wan_va/wan_va_server.py").is_file():
@@ -18,14 +23,15 @@ def describe(args):
     if args.video_steps < 1:
         raise ValueError("Expected positive --video-steps")
     return dict(
-        scope="eight_keyframe_cache_update_then_action_chunk",
+        forward_path="WanTransformer3DModel video and action sampling",
         sampling_axis="action_denoising_steps",
         video_steps=args.video_steps,
         dtype="bfloat16",
         attention="torch_sdpa",
         cpu_offload=args.cpu_offload,
         prompt="cached_synthetic_embeddings",
-        output_shape=[16, 2, 16],
+        output_shape=list(PREDICTION_SHAPE),
+        action_shape=list(ACTION_SHAPE),
         keyframes=[4, 8],
         executed_actions=[16, 32],
         attn_window=72,
@@ -119,39 +125,66 @@ def random_server(args, workload, output):
 
 
 def trial(server, images, prompt, negative):
-    """Time generation and the observed-history updates at the same cache depths."""
-    import torch
+    """Prime the native third chunk, then fence its first and last network calls."""
     import numpy as np
+    import torch
 
     server.infer({"reset": True})
     server.prompt_embeds, server.negative_prompt_embeds = prompt, negative
-    torch.cuda.synchronize()
-    phases = {}
-    actions = None
-    for index, (start, end) in enumerate(((0, 1), (1, 5), (5, 13))):
-        if index:
-            tick = perf_counter_ns()
-            server.infer(
-                {
-                    "compute_kv_cache": True,
-                    "obs": images[start:end],
-                    "state": actions,
-                    "imagine": False,
-                }
-            )
+    for start, end in ((0, 5), (4, 13)):
+        actions = server.infer({"obs": images[start]})["action"]
+        server.infer(
+            {
+                "compute_kv_cache": True,
+                "obs": images[start + 1 : end],
+                "state": actions,
+                "imagine": False,
+            }
+        )
+
+    # Native generation interleaves video and action diffusion with scheduler steps.
+    # Include both final prediction-cache passes, exclude postprocess_action and D2H.
+    started = elapsed = None
+    counts = [0, 0]
+
+    def begin(module, inputs):
+        nonlocal started
+        if started is None:
             torch.cuda.synchronize()
-            phases[f"cache_{end - start}"] = (perf_counter_ns() - tick) / 1e6
-        generation = perf_counter_ns()
-        actions = server.infer({"obs": images[end - 1]})["action"]
-        torch.cuda.synchronize()
-        ready = perf_counter_ns()
-        phases[("first_chunk", "second_chunk", "third_chunk")[index]] = (
-            ready - generation
-        ) / 1e6
-        if actions.shape != (16, 2, 16) or not np.isfinite(actions).all():
-            raise ValueError("Invalid LingBot RoboTwin action chunk")
-    # The last tick starts the eight-keyframe update, before third-chunk generation.
-    return (ready - tick) / 1e6, phases
+            started = perf_counter_ns()
+
+    def finish(module, inputs, kwargs, result):
+        nonlocal elapsed
+        action = kwargs["action_mode"]
+        counts[int(action)] += 1
+        if action and kwargs["update_cache"] == 1:
+            torch.cuda.synchronize()
+            elapsed = (perf_counter_ns() - started) / 1e6
+            if (
+                tuple(result.shape) != PREDICTION_SHAPE
+                or not torch.isfinite(result).all()
+            ):
+                raise ValueError(
+                    "Invalid LingBot action prediction before postprocessing"
+                )
+
+    first = server.transformer.register_forward_pre_hook(begin)
+    last = server.transformer.register_forward_hook(finish, with_kwargs=True)
+    try:
+        actions = server.infer({"obs": images[-1]})["action"]
+    finally:
+        first.remove()
+        last.remove()
+
+    cfg = server.job_config
+    expected = [cfg.num_inference_steps + 1, cfg.action_num_inference_steps + 1]
+    if elapsed is None or counts != expected:
+        raise ValueError(
+            f"Expected {expected} LingBot video/action passes, got {counts}"
+        )
+    if actions.shape != ACTION_SHAPE or not np.isfinite(actions).all():
+        raise ValueError("Invalid LingBot RoboTwin action chunk")
+    return elapsed
 
 
 def benchmark(args, workload, output):
@@ -174,24 +207,22 @@ def benchmark(args, workload, output):
         )
         for n in args.sampling_steps:
             cfg.action_num_inference_steps = n
-            samples, stages = [], []
+            samples = []
             for i in range(args.warmup + args.repeats):
                 torch.manual_seed(args.seed + i)
-                elapsed, phases = trial(server, images, prompt, negative)
+                elapsed = trial(server, images, prompt, negative)
                 if i == 0:
                     first_ms = elapsed
                 if i >= args.warmup:
                     samples.append(elapsed)
-                    stages.append(phases)
             rows.append(
                 dict(
                     sampling_steps=n,
                     first_call_ms=first_ms,
                     **summarize_ms(samples),
-                    phases={
-                        name: summarize_ms([part[name] for part in stages])
-                        for name in stages[0]
-                    },
+                    transformer_calls=dict(
+                        video=cfg.num_inference_steps + 1, action=n + 1
+                    ),
                 )
             )
     return rows

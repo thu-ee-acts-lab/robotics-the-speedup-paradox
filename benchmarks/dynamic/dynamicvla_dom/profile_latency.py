@@ -1,4 +1,4 @@
-"""Measure synchronized DynamicVLA policy latency for DOM virtual replay."""
+"""Measure DynamicVLA model forward latency on prepared DOM windows."""
 
 import json
 import shutil
@@ -45,12 +45,13 @@ def measure(args):
     )
     paths = [p.expanduser() for p in args.input]
     windows, inputs = load_windows(model_dir, paths)
+    config = json.loads((model_dir / "config.json").read_text())
     workload = timing.workload(
         args,
-        scope="raw_cpu_window_to_absolute_cpu_chunk",
+        forward_path="VLAFlowMatching.sample_actions",
         weights="checkpoint" if args.checkpoint else "random_init_timing_only",
         checkpoint=model_dir.name if args.checkpoint else None,
-        chunk_size=json.loads((model_dir / "config.json").read_text())["chunk_size"],
+        chunk_size=config["chunk_size"],
         rotation=args.rotation,
         inputs=inputs,
     )
@@ -71,6 +72,7 @@ def measure(args):
         else:
             init_timing_policy(engine)
         model = engine.policy.model
+        engine_dim = engine.policy.config.max_action_dim
         precision = {
             k: str(next(getattr(model, k).parameters()).dtype)
             for k in (
@@ -91,7 +93,7 @@ def measure(args):
     finally:
         engine.close()
     workload["native_dtypes"] = precision
-    workload["output_shape"] = [workload["chunk_size"], 8]
+    workload["output_shape"] = [1, workload["chunk_size"], engine_dim]
     copies = output / "inputs"
     copies.mkdir()
     for index, path in enumerate(paths):
