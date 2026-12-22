@@ -20,12 +20,10 @@ from __future__ import annotations
 
 import argparse
 import csv
-from dataclasses import dataclass
 from datetime import datetime, timezone
 from enum import Enum
 import importlib.util
 import json
-import logging
 import os
 from pathlib import Path
 from statistics import median
@@ -34,12 +32,12 @@ import time
 from types import ModuleType, SimpleNamespace
 
 import torch
-import torch.nn.functional as F
 
 ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT / "src") not in sys.path:
     sys.path.insert(0, str(ROOT / "src"))
 
+from robotics_bench.models.cosmos.standalone import build_cosmos_net  # noqa: E402
 from robotics_bench.models.pir2.modeling_pir2 import PiR2Config, PiR2Model  # noqa: E402
 from robotics_bench.models.psi0.modeling_psi0 import Psi0Config, Psi0Model  # noqa: E402
 from robotics_bench.optimizations.config import OptimizationConfig, TACTIC_IDS  # noqa: E402
@@ -224,88 +222,6 @@ def classify_cuda_kernel(name: str) -> str:
     ):
         return "elementwise"
     return "other"
-
-
-def _install_cosmos_stubs_if_missing():
-    """Allow importing owned minimal_v4_dit.py on bare devices without cosmos_policy."""
-    if importlib.util.find_spec("cosmos_policy") is not None:
-        return
-
-    def _register(name: str, attrs: dict | None = None):
-        mod = sys.modules.get(name)
-        if mod is None:
-            mod = ModuleType(name)
-            mod.__path__ = []
-            sys.modules[name] = mod
-        if attrs:
-            for k, v in attrs.items():
-                setattr(mod, k, v)
-        return mod
-
-    for pkg in (
-        "cosmos_policy",
-        "cosmos_policy._src",
-        "cosmos_policy._src.imaginaire",
-        "cosmos_policy._src.imaginaire.utils",
-        "cosmos_policy._src.predict2",
-        "cosmos_policy._src.predict2.modules",
-        "cosmos_policy._src.predict2.networks",
-        "cosmos_policy._src.predict2.utils",
-    ):
-        _register(pkg)
-
-    def _sdpa_attention(q, k, v, backend="torch", **_kwargs):
-        out = F.scaled_dot_product_attention(
-            q.transpose(1, 2), k.transpose(1, 2), v.transpose(1, 2)
-        )
-        return out.transpose(1, 2).reshape(q.shape[0], q.shape[1], -1)
-
-    class _DataType(Enum):
-        IMAGE = "image"
-        VIDEO = "video"
-
-    @dataclass
-    class _SACConfig:
-        mode: str = "none"
-
-        def get_context_fn(self):
-            return None
-
-    class _DummyOp:
-        pass
-
-    class _WeightTrainingStat(torch.nn.Module):
-        pass
-
-    _register(
-        "cosmos_policy._src.predict2.utils.kv_cache",
-        {"AttentionOpWithKVCache": _DummyOp, "KVCacheConfig": _DummyOp},
-    )
-    _register("cosmos_policy._src.imaginaire.attention", {"attention": _sdpa_attention})
-    _register(
-        "cosmos_policy._src.imaginaire.utils", {"log": logging.getLogger("cosmos_stub")}
-    )
-    _register(
-        "cosmos_policy._src.imaginaire.utils.context_parallel",
-        {"split_inputs_cp": lambda x, *a, **kw: x},
-    )
-    _register("cosmos_policy._src.predict2.conditioner", {"DataType": _DataType})
-    _register(
-        "cosmos_policy._src.predict2.modules.neighborhood_attn",
-        {"NeighborhoodAttention": _DummyOp},
-    )
-    _register(
-        "cosmos_policy._src.predict2.networks.a2a_cp",
-        {"MinimalA2AAttnOp": _DummyOp, "NattenA2AAttnOp": _DummyOp},
-    )
-    _register(
-        "cosmos_policy._src.predict2.networks.model_weights_stats",
-        {"WeightTrainingStat": _WeightTrainingStat},
-    )
-    _register(
-        "cosmos_policy._src.predict2.networks.selective_activation_checkpoint",
-        {"SACConfig": _SACConfig},
-    )
 
 
 def _install_transformers_compat_shims():
@@ -790,52 +706,8 @@ def build_variant_plan(
     return plan
 
 
-def _build_cosmos_net(*, attn_backend: str, device: str, conditioned=False):
-    _install_cosmos_stubs_if_missing()
-    from robotics_bench.models.cosmos import minimal_v4_dit as dit
-
-    if attn_backend == "auto":
-        backend = "transformer_engine" if dit._HAS_TRANSFORMER_ENGINE else "torch"
-    else:
-        backend = attn_backend
-
-    model_class = dit.MiniTrainDIT
-    if conditioned:
-        from robotics_bench.models.cosmos.minimal_v1_lvg_dit import MinimalV1LVGDiT
-
-        model_class = MinimalV1LVGDiT
-    torch.manual_seed(0)
-    net = (
-        model_class(
-            max_img_h=240,
-            max_img_w=240,
-            max_frames=128,
-            in_channels=16,
-            out_channels=16,
-            patch_spatial=2,
-            patch_temporal=1,
-            concat_padding_mask=True,
-            model_channels=2048,
-            num_blocks=28,
-            num_heads=16,
-            mlp_ratio=4.0,
-            atten_backend=backend,
-            crossattn_emb_channels=1024,
-            use_adaln_lora=True,
-            adaln_lora_dim=256,
-            pos_emb_cls="rope3d",
-            rope_enable_fps_modulation=False,
-        )
-        .eval()
-        .to(device=device, dtype=torch.bfloat16)
-    )
-    return dit, optimize_cosmos, backend, net
-
-
 def _build_cosmos_dit(model_name: str, *, steps: int, attn_backend: str, device: str):
-    dit, optimize_cosmos_fn, backend, net = _build_cosmos_net(
-        attn_backend=attn_backend, device=device
-    )
+    dit, backend, net = build_cosmos_net(attn_backend=attn_backend, device=device)
 
     t_latent = 11 if model_name == "cosmos_dit_robocasa" else 9
     h_latent, w_latent = 28, 28
@@ -882,13 +754,13 @@ def _build_cosmos_dit(model_name: str, *, steps: int, attn_backend: str, device:
         "tokens_per_step": t_latent * (h_latent // 2) * (w_latent // 2),
         "scope": "dit_only_no_vae",
     }
-    return call, lambda cfg: optimize_cosmos_fn(wrapper, cfg), meta
+    return call, lambda cfg: optimize_cosmos(wrapper, cfg), meta
 
 
 def _build_cosmos_full(model_name: str, *, steps: int, attn_backend: str, device: str):
     from robotics_bench.models.cosmos.action_benchmark import CosmosAction
 
-    _, apply, backend, net = _build_cosmos_net(
+    _, backend, net = build_cosmos_net(
         attn_backend=attn_backend, device=device, conditioned=True
     )
     torch.manual_seed(1)
@@ -906,7 +778,7 @@ def _build_cosmos_full(model_name: str, *, steps: int, attn_backend: str, device
         "action_shape": [1, policy.horizon, 7],
         "scope": "full_action_policy_vae_encoder_plus_dit",
     }
-    return policy, lambda cfg: apply(policy, cfg), meta
+    return policy, lambda cfg: optimize_cosmos(policy, cfg), meta
 
 
 def _build_pi05(*, steps: int, device: str):
