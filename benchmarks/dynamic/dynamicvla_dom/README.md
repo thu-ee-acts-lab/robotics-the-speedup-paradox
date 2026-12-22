@@ -29,6 +29,7 @@ bash benchmarks/dynamic/dynamicvla_dom/run.sh "${dom[@]}" \
 - `--sampling-steps`（兼容 `--num-steps`）对应 s，默认沿用 checkpoint。`--episode-seed-mode` 使模型与仿真在每回合使用 `seed + episode_id`，默认模型沿用连续随机流。
 - `--streaming` 启用[按动作时间索引执行](https://arxiv.org/pdf/2601.22153#page=4)。服务端在每次控制时按 `control_index - chunk_observation_index` 选择完整预测块的有效后缀。新预测覆盖同一时刻的旧动作，没有有效动作就保持上一目标。默认顺序模式从每块的第一个动作开始执行。
 
+<a id="delay-options"></a>
 ## 时延选项
 
 四个参数互斥。默认使用本机实际速度和原生节奏。改变时延时固定物体速度、采样步数、seed 和计时开关。
@@ -40,7 +41,7 @@ bash benchmarks/dynamic/dynamicvla_dom/run.sh "${dom[@]}" \
 | `--virtual-latency-ms 95` | 在仿真时间回放固定时延，0 可作零延迟基线。 |
 | `--latency-profile FILE --hardware ID` | 从 CSV 按 `profile_id,sampling_steps` 选取唯一的 `latency_ms`，走虚拟回放。仅有一个档位时可省略 `--hardware`。 |
 
-[示例时延表](latency.synthetic.csv)只含合成值。研究硬件时请换用对应 DOM 模型、精度和输入的完整策略计时。虚拟回放逐步交换观测，实际计算耗时只影响宿主耗时。头三帧用于历史观测，流式每次释放后在首个可用控制边界重新预测，顺序模式等当前动作块耗尽再请求。
+[示例时延表](latency.synthetic.csv)只含合成值。研究硬件时请换用对应 DOM 模型、精度和输入的[完整策略计时](#profile-latency)。虚拟回放逐步交换观测，实际计算耗时只影响宿主耗时。头三帧用于历史观测，流式每次释放后在首个可用控制边界重新预测，顺序模式等当前动作块耗尽再请求。
 
 原生控制周期保持 40 ms。虚拟释放时刻精确记录，执行取首个不早于释放的控制步。例如 95 ms 在第 3 步生效，流式丢弃 3 条动作。所有 0 到 40 ms 之间的正时延均落到下一步。20 条动作的流式预测延迟达到 800 ms 时整块过期。
 
@@ -79,6 +80,37 @@ bash benchmarks/dynamic/dynamicvla_dom/run.sh "${dom[@]}" \
 ```bash
 python frontend/build_dom_cr.py runs/dynamic/dynamicvla_dom/dom-cr-batch
 ```
+
+<a id="profile-latency"></a>
+## 跨设备策略计时 / Cross-device policy timing
+
+[profile_latency.py](profile_latency.py) 默认从 [DOM 网络配置](architecture/config.json) 随机初始化，保留 2 台相机、2 帧历史、时序注意力和 20 条动作。用已经录制的同一份 `*-window.npz` 和同名 JSON 在各设备上计时。每台设备需模型环境及本地 SmolLM2-360M 的配置与分词器，计时无需复制训练权重、Isaac Sim 或场景资产。需要测训练权重时显式添加 `--checkpoint DIR`。
+
+Run on each CUDA device with the same recorded window, sidecar and cached SmolLM2-360M configuration and tokenizer. Random initialization is the timing default. Only `--checkpoint DIR` loads trained weights. Simulation and task success evaluation continue to require the checkpoint.
+
+```bash
+profile=benchmarks/dynamic/dynamicvla_dom/profile_latency.py
+window=/path/to/observations/000000-window.npz
+device=agx_orin_maxn_random
+python "$profile" measure --input "$window" --profile-id "$device" --gpu 0 \
+  --power-mode MAXN --sampling-steps 1 2 5 10 --warmup 5 --repeats 21 \
+  --output-dir "runs/dom-latency/$device"
+```
+
+- `--dry-run` 检查相机与历史帧索引。没有完整历史的单帧录制不能用于该入口。`--input` 可列出多个窗口，每一轮按输入顺序各计一次。选择实际空闲的 GPU，按设备和功耗模式分别命名。`--power-mode` 记录操作者提供的设置，不切换设备功耗。
+- 每档先预热，再按轮次和窗口配对噪声种子。同步墙钟时间从 CPU 观测窗口开始，覆盖预处理、模型调用、回传和绝对位姿转换，到整块 CPU 动作可用为止。排除磁盘、加载、预热、重置、队列、仿真及额外延迟。
+- 本地目录保留 `inputs/`、`manifest.json`、`measurements.json` 和 `latency.csv`。逐次样本、P95 和中位数均以毫秒为单位。随机初始化结果只用于速度比较。采集场景质量时始终使用训练权重。
+
+将各设备的完整结果目录放在同一台机器上合并。下面两个名称仅作示例，需与实际生成的目录一致。
+
+```bash
+python "$profile" merge --runs runs/dom-latency/agx_orin_maxn_random \
+  runs/dom-latency/agx_thor_maxn_random --output-dir runs/dom-latency/combined
+```
+
+合并会核对计时配置、窗口和原始样本数，从样本重新计算每档中位数。在下方实验的 `plan` 命令中加 `--latency-profile runs/dom-latency/combined/latency.csv` 即可回放。实际控制按 40 ms 边界取用，详见[时延选项](#delay-options)。
+
+The synchronized interval covers the entire CPU window to CPU action chunk. Each timed pass visits every input once. Merge complete run directories with matching settings. Replay uses the median of the recorded samples for each device and step count. Store random and trained results separately.
 
 <a id="dom-study"></a>
 ## DOM-CR 跨场景实验 / Multi-scene studies
