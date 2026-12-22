@@ -112,6 +112,8 @@ def worker(checkpoint, config, mailbox, results, events, stop):
                 stop.wait(0.001)
                 continue
             batch, noise = latest
+            if "_sampling_steps" in batch:
+                config.num_steps = batch.pop("_sampling_steps")
             if epoch != batch["_episode_id"]:
                 policy.reset()
                 epoch = batch["_episode_id"]
