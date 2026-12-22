@@ -2,6 +2,8 @@
 
 在 LIBERO 套件上通过外部 evaluator 桥接运行 LeRobot π0.5（支持 `sync`、`paper_async` 及仓内 `owned` / `native` 运行时）。
 
+[独立前向计时](profile_latency.py)使用已准备好的设备端输入和随机权重。参数及示例见[计时指南](../../inference/latency.md)。
+
 ## 运行
 
 在激活 π0.5/LIBERO 环境后，通过命令行传入资源路径：
