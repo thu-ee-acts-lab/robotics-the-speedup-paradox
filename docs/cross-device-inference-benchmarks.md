@@ -26,7 +26,7 @@
 
 ## 二、当前计时入口与历史范围
 
-[当前入口对照表](../benchmarks/inference/README.md#choosing-a-workload-for-a-new-device)列出了免权重计时范围。第 3.1、3.2 节的 Cosmos 完整策略结果来自历史版本，仓库在 `cbf4732` 删除了合成 VAE 入口。可在 `5841823` 查阅旧版 `cosmos_robocasa` 和 `cosmos_libero`。下方当前命令只测 DiT，结果归入第 3.7 节。
+[当前入口对照表](../benchmarks/inference/README.md#choosing-a-workload-for-a-new-device)列出了免权重计时范围。第 3.1、3.2 节的 Cosmos 完整策略结果来自历史版本。新的[独立计时脚本](../benchmarks/inference/latency.md)包含条件掩码、状态注入、动作提取和 CPU 回传，需与历史数字分开记录。下方 Cosmos 命令只测 DiT，结果归入第 3.7 节。
 
 第 3.6 节的 DynamicVLA 使用单图和 50 动作配置。DOM 的双相机、双帧、20 动作策略请用[跨设备策略计时](../benchmarks/dynamic/dynamicvla_dom/README.md#profile-latency)，两者分开记录。
 
