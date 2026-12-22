@@ -1,38 +1,31 @@
 """Measure the native FP32 KINETIX FlowPolicy with random parameters and no physics."""
 
-import argparse
-import csv
 from dataclasses import asdict
-import json
 import os
 from pathlib import Path
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "src"))
-from robotics_bench.case_run import utc_now, write_json  # noqa: E402
-from robotics_bench.measurement import summarize_ms, timed_call  # noqa: E402
+from robotics_bench import measurement as timing  # noqa: E402
 
 
 def parser():
-    cli = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
-    target = cli.add_mutually_exclusive_group()
-    target.add_argument("--cpu", action="store_true")
-    target.add_argument(
-        "--gpu", help="Expose one GPU by index (default: first visible)"
-    )
-    cli.add_argument("--sampling-steps", nargs="+", type=int, default=[1, 2, 3, 4, 5])
-    cli.add_argument("--seed", type=int, default=42)
-    cli.add_argument("--warmup", type=int, default=5)
-    cli.add_argument("--repeats", type=int, default=100)
-    cli.add_argument("--profile-id", required=True)
-    cli.add_argument("--output-dir", type=Path, required=True)
-    cli.add_argument("--dry-run", action="store_true")
+    cli, _ = timing.profile_parser(__doc__, steps=[1, 2, 3, 4, 5], cpu=True)
     return cli
 
 
-def benchmark(args, plan, output):
-    if args.gpu is not None:
-        os.environ["CUDA_VISIBLE_DEVICES"] = args.gpu
+def measure(args):
+    plan = timing.workload(
+        args,
+        scope="host_observation_to_host_action_chunk",
+        observation_dim=679,
+        action_dim=6,
+        output_shape=[8, 6],
+        dtype="float32",
+    )
+    output = timing.prepare_output(args, plan)
+    if output is None:
+        return
     os.environ["JAX_PLATFORMS"] = "cpu" if args.cpu else "cuda"
     import flax
     import flax.nnx as nnx
@@ -78,7 +71,7 @@ def benchmark(args, plan, output):
     for n in args.sampling_steps:
         samples = []
         for i, (key, obs) in enumerate(zip(keys, observations, strict=True)):
-            actions, elapsed = timed_call(call, key, obs, n)
+            actions, elapsed = timing.timed_call(call, key, obs, n)
             if (
                 actions.shape != (cfg.action_chunk_size, plan["action_dim"])
                 or actions.dtype != np.float32
@@ -89,65 +82,28 @@ def benchmark(args, plan, output):
                 first_ms = elapsed
             if i >= args.warmup:
                 samples.append(elapsed)
-        row = dict(sampling_steps=n, first_call_ms=first_ms, **summarize_ms(samples))
-        print(
-            f"s={n}  median={row['median_ms']:.4f} ms  p95={row['p95_ms']:.4f} ms",
-            flush=True,
+        row = dict(
+            sampling_steps=n, first_call_ms=first_ms, **timing.summarize_ms(samples)
         )
         rows.append(row)
-    write_json(
-        output / "manifest.json",
-        dict(
-            **plan,
-            measured_at=utc_now(),
-            jax=jax.__version__,
-            flax=flax.__version__,
-            backend=device.platform,
-            device=device.device_kind,
-            model=asdict(cfg),
-            parameter_count=sum(x.size for x in jax.tree.leaves(state)),
-        ),
+    plan.update(
+        architecture=asdict(cfg),
+        parameter_count=sum(x.size for x in jax.tree.leaves(state)),
     )
-    write_json(output / "measurements.json", rows)
-    with (output / "latency.csv").open("x", newline="") as stream:
-        writer = csv.writer(stream, lineterminator="\n")
-        writer.writerow(["profile_id", "sampling_steps", "latency_ms"])
-        for row in rows:
-            writer.writerow([args.profile_id, row["sampling_steps"], row["median_ms"]])
+    device_info = dict(
+        backend=device.platform,
+        name=device.device_kind,
+        jax=jax.__version__,
+        flax=flax.__version__,
+        power_mode=args.power_mode,
+        selector=os.environ.get("CUDA_VISIBLE_DEVICES") if not args.cpu else None,
+    )
+    timing.save_profile(output, args, plan, device_info, rows)
 
 
 def main(argv=None):
-    cli = parser()
-    args = cli.parse_args(argv)
-    if not args.profile_id.strip():
-        cli.error("Provide a nonempty profile ID")
-    if args.warmup < 1 or args.repeats < 3 or not 0 <= args.seed < 2**32:
-        cli.error("Use warmup >= 1, repeats >= 3, and a uint32 seed")
-    if min(args.sampling_steps) < 1 or len(set(args.sampling_steps)) != len(
-        args.sampling_steps
-    ):
-        cli.error("Use unique positive step counts")
-    plan = dict(
-        case_id="kinetix",
-        profile_id=args.profile_id,
-        weights="random_init_timing_only",
-        scope="host_observation_to_host_action_chunk",
-        observation_dim=679,
-        action_dim=6,
-        batch=1,
-        dtype="float32",
-        seed=args.seed,
-        warmup=args.warmup,
-        repeats=args.repeats,
-        sampling_steps=args.sampling_steps,
-    )
-    if args.dry_run:
-        print(json.dumps(plan, indent=2))
-        return
-    output = args.output_dir.expanduser()
-    output.mkdir(parents=True)
-    benchmark(args, plan, output)
+    return timing.run_cli(parser(), measure, "kinetix", argv)
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())
