@@ -4,15 +4,18 @@ import argparse
 from collections import defaultdict
 from datetime import datetime, timezone
 import json
+import math
 import os
 from pathlib import Path
 import signal
+from statistics import fmean
 import subprocess
 import sys
 import time
 
 from robotics_bench.case_run import write_json
 from robotics_bench.statistics import summarize_episodes
+from .protocol import profile_latency, scale_object_speed
 
 
 def read(path):
@@ -35,7 +38,47 @@ def parser():
     p.add_argument("--episodes", type=int, default=1)
     p.add_argument("--seed", type=int, default=42)
     p.add_argument(
-        "--num-steps", type=int, help="Override native flow refinement steps"
+        "--sampling-steps",
+        "--num-steps",
+        type=int,
+        help="Action-expert sampling steps (s)",
+    )
+    p.add_argument(
+        "--object-speed-scale",
+        type=float,
+        default=1.0,
+        help="Target initial velocity multiplier",
+    )
+    timing = p.add_mutually_exclusive_group()
+    timing.add_argument(
+        "--extra-delay-ms", type=float, help="Add wall time after CPU action readiness"
+    )
+    timing.add_argument(
+        "--target-latency-ms", type=float, help="Minimum wall time per generation"
+    )
+    timing.add_argument(
+        "--virtual-latency-ms",
+        "--latency-ms",
+        type=float,
+        help="Replay fixed policy latency in simulation time",
+    )
+    timing.add_argument(
+        "--latency-profile",
+        type=Path,
+        help="Virtual replay CSV: profile_id,sampling_steps,latency_ms",
+    )
+    p.add_argument(
+        "--hardware", "--profile-id", help="Select profile_id from a multi-platform CSV"
+    )
+    p.add_argument(
+        "--episode-seed-mode",
+        action="store_true",
+        help="Pair model sampling with each simulator trial seed",
+    )
+    p.add_argument(
+        "--measure-inference",
+        action="store_true",
+        help="Synchronize and time model generation separately",
     )
     p.add_argument("--rotation", choices=("euler", "rotvec", "quat"), default="euler")
     p.add_argument(
@@ -80,7 +123,33 @@ def build_plan(args):
     config = read(Path(paths["checkpoint"]) / "config.json")
     if args.streaming and config.get("chunk_size") != config.get("n_action_steps"):
         raise ValueError("Native streaming requires chunk_size == n_action_steps")
-    read(paths["env_cfg"])
+    sampling_steps = (
+        args.sampling_steps
+        if args.sampling_steps is not None
+        else config.get("num_steps", 10)
+    )
+    if sampling_steps < 1 or args.episodes < 1:
+        raise ValueError("Require positive sampling steps and episodes")
+    _, motion = scale_object_speed(read(paths["env_cfg"]), args.object_speed_scale)
+    hardware = args.hardware
+    virtual_ms = args.virtual_latency_ms
+    if args.latency_profile:
+        profile = args.latency_profile.expanduser().resolve()
+        paths["latency_profile"] = str(profile)
+        hardware, virtual_ms = profile_latency(profile, hardware, sampling_steps)
+    elif hardware:
+        raise ValueError("--hardware requires --latency-profile")
+    delay_mode, delay_ms = "measured", 0.0
+    for mode, value in (
+        ("additive", args.extra_delay_ms),
+        ("target_total", args.target_latency_ms),
+        ("virtual", virtual_ms),
+    ):
+        if value is not None:
+            if not math.isfinite(value) or value < 0:
+                raise ValueError("Latency must be finite and nonnegative")
+            delay_mode, delay_ms = mode, value
+
     output = args.output_dir.expanduser().absolute()
     if output.exists():
         raise ValueError(f"Output directory already exists: {output}")
@@ -119,6 +188,13 @@ def build_plan(args):
         "--headless",
         "--enable_cameras",
     ]
+    server.extend(["--object-speed-scale", str(args.object_speed_scale)])
+    if args.streaming:
+        server.append("--streaming")
+    if delay_mode == "virtual":
+        server.extend(
+            ["--virtual-latency-ms", str(delay_ms), "--step-timeout", str(args.timeout)]
+        )
     if args.record_video:
         server.append("--record-video")
     client = [
@@ -141,8 +217,17 @@ def build_plan(args):
     ]
     if args.streaming:
         client.append("--streaming")
-    if args.num_steps is not None:
-        client.extend(["--num-steps", str(args.num_steps)])
+    client.extend(["--num-steps", str(sampling_steps)])
+    if delay_mode == "virtual":
+        client.append("--virtual")
+    elif delay_mode == "target_total":
+        client.extend(["--target-latency-ms", str(delay_ms)])
+    elif delay_mode == "additive":
+        client.extend(["--extra-delay-ms", str(delay_ms)])
+    if args.episode_seed_mode:
+        client.append("--episode-seed-mode")
+    if args.measure_inference:
+        client.append("--measure-inference")
     source = Path(__file__).resolve().parents[3]
     env = {
         "PYTHONPATH": str(source),
@@ -152,13 +237,18 @@ def build_plan(args):
         "PYTHONUNBUFFERED": "1",
     }
     options = dict(
-        mode="native-streaming" if args.streaming else "native-non-streaming",
+        mode=("virtual" if delay_mode == "virtual" else "native")
+        + ("-streaming" if args.streaming else "-non-streaming"),
         episodes=args.episodes,
         seed=args.seed,
         rotation=args.rotation,
-        num_steps=args.num_steps
-        if args.num_steps is not None
-        else config.get("num_steps"),
+        sampling_steps=sampling_steps,
+        object_speed_scale=args.object_speed_scale,
+        delay_mode=delay_mode,
+        latency_ms=delay_ms,
+        hardware=hardware,
+        episode_seed_mode=args.episode_seed_mode,
+        measure_inference=args.measure_inference,
         n_action_steps=config["n_action_steps"],
         action_horizon=config["chunk_size"],
         n_obs_steps=config["n_obs_steps"],
@@ -168,6 +258,7 @@ def build_plan(args):
     )
     return dict(
         case_id="dynamicvla_dom",
+        object_motion=motion,
         status="planned",
         options=options,
         resources=paths,
@@ -195,6 +286,7 @@ def summarize(output, expected_episodes):
         raise ValueError("Incomplete episode coverage")
     generated = defaultdict(int)
     seen = set()
+    samples = defaultdict(list)
     for event in lines(output / "requests.jsonl"):
         if event.get("kind") != "chunk_generated":
             continue
@@ -203,7 +295,36 @@ def summarize(output, expected_episodes):
             raise ValueError("Duplicate or unknown chunk event identity")
         seen.add(key)
         generated[event["episode_id"]] += 1
+        for field in (
+            "worker_compute_ms",
+            "model_compute_ms",
+            "native_pacing_ms",
+            "release_wait_ms",
+            "effective_service_ms",
+            "overshoot_ms",
+        ):
+            if event.get(field) is not None:
+                samples[field].append(event[field])
     for row in episodes:
+        episode_id = row["episode_id"]
+        if row.get("policy_starved") and not generated[episode_id]:
+            raise ValueError("No model generation for starved episode")
+        row["chunk_count"] = generated[episode_id]
+        controls = output / f"episode-{episode_id:06d}-controls.jsonl"
+        if controls.exists():
+            applied = set()
+            for control in lines(controls):
+                chunk = control.get("chunk_id")
+                if chunk is None:
+                    continue
+                for domain in ("wall", "sim"):
+                    age = control.get(f"action_age_{domain}_ms")
+                    if age is not None:
+                        samples[f"observation_age_{domain}_ms"].append(age)
+                        if not control["held"] and chunk not in applied:
+                            samples[f"action_delay_{domain}_ms"].append(age)
+                if not control["held"]:
+                    applied.add(chunk)
         if "applied_chunk_ids" in row:
             ids = row["applied_chunk_ids"]
             if len(set(ids)) != len(ids) or row["applied_chunks"] != len(ids):
@@ -215,8 +336,21 @@ def summarize(output, expected_episodes):
         raise ValueError("Per-task episode budgets differ")
     stats = summarize_episodes(episodes, task_max_steps=budgets)["overall"]
     successful = [row for row in episodes if row["success"]]
+    manifest = output / "case-manifest.json"
+    options = read(manifest)["options"] if manifest.is_file() else {}
     result = {
         **stats,
+        "options": options,
+        "policy_starved_episodes": sum(
+            bool(row.get("policy_starved")) for row in episodes
+        ),
+        "held_control_steps": sum(row.get("held_control_steps", 0) for row in episodes),
+        "expired_chunks": sum(row.get("expired_chunks", 0) for row in episodes),
+        "expired_actions": sum(row.get("expired_actions", 0) for row in episodes),
+        "timing": {
+            field: {"count": len(values), "mean": fmean(values)}
+            for field, values in samples.items()
+        },
         "mean_chunks_success": sum(generated[row["episode_id"]] for row in successful)
         / len(successful)
         if successful
@@ -241,9 +375,26 @@ def summarize(output, expected_episodes):
     def fmt(value):
         return "N/A" if value is None else f"{value:.6f}"
 
-    (output / "summary.md").write_text(
-        f"# DynamicVLA + DOM native evaluation\n\nEpisodes: {len(episodes)}\n\nSuccess rate: {stats['success_rate']:.6f}\n\nMean generated chunks (successful episodes): {fmt(result['mean_chunks_success'])}\n\nMean applied chunks (successful episodes): {fmt(result['mean_applied_chunks_success'])}\n\nMean control steps (failure budget): {fmt(stats['failure_penalized']['mean_control_steps'])}\n\nMean control steps (successful episodes): {fmt(stats['successful_episodes']['mean_control_steps'])}\n"
-    )
+    rows = [
+        "# DynamicVLA + DOM",
+        f"Episodes = {len(episodes)}",
+        f"Schedule = {options.get('mode')}, sampling steps = {options.get('sampling_steps')}, "
+        f"speed scale = {options.get('object_speed_scale')}, "
+        f"delay = {options.get('delay_mode')} ({options.get('latency_ms')} ms)",
+        f"Success rate = {stats['success_rate']:.6f}",
+        f"Mean generated chunks (successful episodes) = {fmt(result['mean_chunks_success'])}",
+        f"Mean applied chunks (successful episodes) = {fmt(result['mean_applied_chunks_success'])}",
+        f"Mean control steps (failure budget) = {fmt(stats['failure_penalized']['mean_control_steps'])}",
+        f"Mean control steps (successful episodes) = {fmt(stats['successful_episodes']['mean_control_steps'])}",
+        f"Starved episodes = {result['policy_starved_episodes']}, expired chunks = {result['expired_chunks']}, held steps = {result['held_control_steps']}",
+        "Action delay counts the first application per chunk. Observation age also includes held controls.",
+        "| Timing (ms) | Samples | Mean |\n| --- | ---: | ---: |\n"
+        + "\n".join(
+            f"| {name} | {sample['count']} | {sample['mean']:.3f} |"
+            for name, sample in result["timing"].items()
+        ),
+    ]
+    (output / "summary.md").write_text("\n\n".join(rows) + "\n")
     return result
 
 
@@ -345,7 +496,7 @@ def main(argv=None):
             execute(plan)
             print(f"Completed: {plan['output_dir']}")
         return 0
-    except (ValueError, OSError, RuntimeError) as error:
+    except (ValueError, OSError, RuntimeError, KeyError) as error:
         print(f"ERROR: {error}", file=sys.stderr)
         return 1
 

@@ -1,0 +1,9 @@
+profile_id,sampling_steps,latency_ms
+synthetic_fast,1,15
+synthetic_fast,2,35
+synthetic_fast,5,55
+synthetic_fast,10,95
+synthetic_slow,1,75
+synthetic_slow,2,120
+synthetic_slow,5,235
+synthetic_slow,10,420

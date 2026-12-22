@@ -343,8 +343,6 @@ class DynamicVLAPolicy(PreTrainedPolicy):
         self._generated_chunks = 0
         self.last_action_metadata = None
         self._episode_id = getattr(self, "_episode_id", -1) + 1
-        self._obs_index = 0
-        self._action_index = 0
         if hasattr(self, "q_in"):
             self.q_in.clear()  # Clear the input queue
         if hasattr(self, "q_out"):
@@ -389,6 +387,10 @@ class DynamicVLAPolicy(PreTrainedPolicy):
     def _get_action_chunk(
         self, batch: dict[str, torch.Tensor], noise: torch.Tensor | None = None
     ) -> torch.Tensor:
+        device = batch[OBS_STATE].device
+        measure = getattr(self.config, "measure_inference", False)
+        if measure and device.type == "cuda":
+            torch.cuda.synchronize(device)
         tick = time.perf_counter()
         for k in batch:
             if k in self._queues and k != ACTION:
@@ -410,7 +412,10 @@ class DynamicVLAPolicy(PreTrainedPolicy):
         if self.config.adapt_to_pi_aloha:
             actions = self._pi_aloha_encode_actions(actions)
 
+        if measure and device.type == "cuda":
+            torch.cuda.synchronize(device)
         inference_time = time.perf_counter() - tick
+        pacing_seconds = 0.0
         if (
             not getattr(self.config, "disable_dt_scale_sleep", False)
             and "dt_scale" in batch
@@ -422,7 +427,9 @@ class DynamicVLAPolicy(PreTrainedPolicy):
                 "[Step%03d] Inference Time: %.4fs; Sleep Time: %.4fs"
                 % (batch["index"], inference_time, sleep_time)
             )
+            pacing_started = time.perf_counter()
             time.sleep(sleep_time)
+            pacing_seconds = time.perf_counter() - pacing_started
 
         self._generated_chunks += 1
         self.generation_events.append(
@@ -434,6 +441,8 @@ class DynamicVLAPolicy(PreTrainedPolicy):
                 "started_wall_s": tick,
                 "finished_wall_s": time.perf_counter(),
                 "model_host_duration_s": inference_time,
+                "model_compute_ms": 1000 * inference_time if measure else None,
+                "native_pacing_ms": 1000 * pacing_seconds,
                 "generated_actions": int(actions.shape[1]),
                 "dt_scale": batch.get("dt_scale", 1.0),
             }
@@ -471,7 +480,7 @@ class DynamicVLAPolicy(PreTrainedPolicy):
         self, batch: dict[str, torch.Tensor], noise: torch.Tensor | None = None
     ) -> torch.Tensor:
         # NOTE: This function does not do any GPU computation.
-        from .streaming import check_worker
+        from .streaming import check_worker, merge_chunk, pop_due_action
 
         check_worker(self)
         assert "index" in batch
@@ -526,7 +535,6 @@ class DynamicVLAPolicy(PreTrainedPolicy):
             actions["actions"] = actions["actions"][skip_n_actions:]
             actions["index"] += skip_n_actions
 
-            prev_action_chunk = list(self._queues[ACTION])
             curr_action_chunk = [
                 {
                     "index": actions["index"] + i,
@@ -535,37 +543,17 @@ class DynamicVLAPolicy(PreTrainedPolicy):
                 }
                 for i, a in enumerate(actions["actions"])
             ]
-            if not prev_action_chunk:
-                # The action queue is empty
-                self._queues[ACTION].extend(
-                    [a for a in curr_action_chunk if a["index"] > self._action_index]
-                )
-            else:
-                self._queues[ACTION].clear()
-                prev_index_start = prev_action_chunk[0]["index"]
-                prev_index_end = prev_action_chunk[-1]["index"]
-                curr_index_start = curr_action_chunk[0]["index"]
-                if curr_index_start > prev_index_end:
-                    self._queues[ACTION].extend(curr_action_chunk)
-                elif curr_index_start > prev_index_start:
-                    keeplen = curr_index_start - prev_index_end
-                    self._queues[ACTION].extend(
-                        prev_action_chunk[:keeplen] + curr_action_chunk
-                    )
-                elif curr_index_start <= prev_index_start:
-                    droplen = prev_index_start - curr_index_start
-                    self._queues[ACTION].extend(curr_action_chunk[droplen:])
+            merge_chunk(self._queues[ACTION], curr_action_chunk)
 
-        if len(self._queues[ACTION]) == 0:
+        action = pop_due_action(self._queues[ACTION], batch["index"])
+        if action is None:
+            self.last_action_metadata = None
             return None
-        else:
-            action = self._queues[ACTION].popleft()
-            self._action_index = action["index"]
-            self.last_action_metadata = {
-                "chunk_id": action["chunk_id"],
-                "action_index": action["index"],
-            }
-            return action["action"]
+        self.last_action_metadata = {
+            "chunk_id": action["chunk_id"],
+            "action_index": action["index"],
+        }
+        return action["action"]
 
     @torch.no_grad()
     def _get_non_streaming_action(
@@ -580,6 +568,7 @@ class DynamicVLAPolicy(PreTrainedPolicy):
         # Action queue logic for n_action_steps > 1. When the action_queue is depleted,
         # populate it by querying the policy.
         if len(self._queues[ACTION]) == 0:
+            self._chunk_source = batch.get("index")
             actions = self._get_action_chunk(batch, noise)
             # `self.predict_action_chunk` returns a (batch_size, n_action_steps, action_dim)
             # torch.Tensor, but the queue effectively has shape (n_action_steps, batch_size, *),
@@ -594,6 +583,7 @@ class DynamicVLAPolicy(PreTrainedPolicy):
 
         self.last_action_metadata = {
             "chunk_id": self._generated_chunks - 1,
+            "chunk_observation_index": self._chunk_source,
             "action_index_in_chunk": self.config.n_action_steps
             - len(self._queues[ACTION]),
         }
