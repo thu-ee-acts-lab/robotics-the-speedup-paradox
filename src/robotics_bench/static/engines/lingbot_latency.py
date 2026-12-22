@@ -11,6 +11,11 @@ from robotics_bench.measurement import summarize_ms
 from robotics_bench.optimizations.patching import Patches
 
 
+# Classifier-free guidance doubles the network batch. The robot uses 16 of 30 channels.
+PREDICTION_SHAPE = (2, 32, 30)
+ACTION_SHAPE = (16, 2, 16)
+
+
 def describe(args):
     args.lingbot_source = args.lingbot_source.expanduser().resolve()
     if not (args.lingbot_source / "wan_va/wan_va_server.py").is_file():
@@ -25,8 +30,8 @@ def describe(args):
         attention="torch_sdpa",
         cpu_offload=args.cpu_offload,
         prompt="cached_synthetic_embeddings",
-        output_shape=[2, 32, 30],
-        action_shape=[16, 2, 16],
+        output_shape=list(PREDICTION_SHAPE),
+        action_shape=list(ACTION_SHAPE),
         keyframes=[4, 8],
         executed_actions=[16, 32],
         attn_window=72,
@@ -155,8 +160,13 @@ def trial(server, images, prompt, negative):
         if action and kwargs["update_cache"] == 1:
             torch.cuda.synchronize()
             elapsed = (perf_counter_ns() - started) / 1e6
-            if tuple(result.shape) != (2, 32, 30) or not torch.isfinite(result).all():
-                raise ValueError("Invalid LingBot action prediction before postprocessing")
+            if (
+                tuple(result.shape) != PREDICTION_SHAPE
+                or not torch.isfinite(result).all()
+            ):
+                raise ValueError(
+                    "Invalid LingBot action prediction before postprocessing"
+                )
 
     first = server.transformer.register_forward_pre_hook(begin)
     last = server.transformer.register_forward_hook(finish, with_kwargs=True)
@@ -172,7 +182,7 @@ def trial(server, images, prompt, negative):
         raise ValueError(
             f"Expected {expected} LingBot video/action passes, got {counts}"
         )
-    if actions.shape != (16, 2, 16) or not np.isfinite(actions).all():
+    if actions.shape != ACTION_SHAPE or not np.isfinite(actions).all():
         raise ValueError("Invalid LingBot RoboTwin action chunk")
     return elapsed
 
