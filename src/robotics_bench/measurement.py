@@ -42,6 +42,37 @@ def summarize_ms(samples):
     }
 
 
+def cuda_sweep(args, forward, output_shape):
+    """Measure one complete forward per call, keeping validation outside the interval."""
+    import torch
+
+    rows = []
+    with torch.inference_mode():
+        for steps in args.sampling_steps:
+            samples = []
+            for idx in range(args.warmup + args.repeats):
+                output, elapsed = cuda_forward(forward, steps)
+                if (
+                    list(output.shape) != output_shape
+                    or not torch.isfinite(output).all()
+                ):
+                    raise ValueError(
+                        f"Invalid forward output at {steps} steps: {output.shape}"
+                    )
+                if idx == 0:
+                    first_ms = elapsed
+                if idx >= args.warmup:
+                    samples.append(elapsed)
+            rows.append(
+                dict(
+                    sampling_steps=steps,
+                    first_call_ms=first_ms,
+                    **summarize_ms(samples),
+                )
+            )
+    return rows
+
+
 def profile_parser(description, *, steps, cpu=False):
     cli = argparse.ArgumentParser(description=description, allow_abbrev=False)
     commands = cli.add_subparsers(dest="command", required=True)
