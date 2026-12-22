@@ -44,7 +44,7 @@ from robotics_bench.models.pir2.modeling_pir2 import PiR2Config, PiR2Model  # no
 from robotics_bench.models.psi0.modeling_psi0 import Psi0Config, Psi0Model  # noqa: E402
 from robotics_bench.optimizations.config import OptimizationConfig, TACTIC_IDS  # noqa: E402
 from robotics_bench.optimizations.cosmos import optimize_cosmos  # noqa: E402
-from robotics_bench.optimizations.dynamicvla import optimize_dynamicvla  # noqa: E402
+from robotics_bench.optimizations.dynamicvla import optimize_dynamicvla, prepare_bf16  # noqa: E402
 from robotics_bench.optimizations.pi05 import optimize_pi05  # noqa: E402
 from robotics_bench.optimizations.pir2 import optimize_pir2  # noqa: E402
 from robotics_bench.optimizations.psi0 import optimize_psi0  # noqa: E402
@@ -1108,10 +1108,7 @@ def _build_dynamicvla(*, steps: int, device: str):
         )
         torch.manual_seed(0)
         model = VLAFlowMatching(cfg).eval().to(device=device)
-        model.vlm_with_expert.to(dtype=torch.bfloat16)
-        model.state_proj.to(dtype=torch.bfloat16)
-        if hasattr(model, "mults_proj"):
-            model.mults_proj.to(dtype=torch.bfloat16)
+        prepare_bf16(model)
     finally:
         transformers.AutoConfig.from_pretrained = orig_auto_cfg
         transformers.AutoTokenizer.from_pretrained = orig_auto_tok

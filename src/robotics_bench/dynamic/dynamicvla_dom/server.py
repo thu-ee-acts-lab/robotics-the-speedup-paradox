@@ -11,12 +11,12 @@ import json
 import math
 import os
 from pathlib import Path
-import random
 import sys
 import time
 
 from robotics_bench.dynamic import dynamicvla_dom
 from robotics_bench.case_run import write_json
+from .protocol import ChunkQueue, scale_object_speed
 
 
 NATIVE_DT = 0.04
@@ -60,7 +60,12 @@ def select_action(
         selected = action
         metadata = {
             key: message[key]
-            for key in ("chunk_id", "action_index", "action_index_in_chunk")
+            for key in (
+                "chunk_id",
+                "action_index",
+                "action_index_in_chunk",
+                "chunk_observation_index",
+            )
             if key in message
         }
         previous_index = index
@@ -120,22 +125,110 @@ def _drain(socket):
             return messages
 
 
-def wait_for_ack(obs_socket, act_socket, terminal, timeout, app):
+def wait_for_ack(obs_socket, act_socket, terminal, timeout, app, *, reliable=False):
     """Republish terminal until its episode-specific ACK; never reset on timeout."""
     deadline = time.monotonic() + timeout
+    sent = False
     while app.is_running() and time.monotonic() < deadline:
-        obs_socket.send_pyobj(terminal)
+        if not reliable or not sent:
+            obs_socket.send_pyobj(terminal)
+            sent = True
         if any(terminal_ack(m, terminal["episode_id"]) for m in _drain(act_socket)):
             return
         time.sleep(0.05)
     raise TimeoutError(f"Terminal ACK missing for episode {terminal['episode_id']}")
 
 
+def virtual_exchange(obs_socket, act_socket, queue, observation, timeout):
+    """One reliable request/reply per control step, including history-only frames."""
+    step = observation["index"]
+    observation["predict"] = queue.virtual_request(step)
+    obs_socket.send_pyobj(observation)
+    if not act_socket.poll(int(timeout * 1000)):
+        raise TimeoutError("Virtual DOM inference timed out")
+    reply = act_socket.recv_pyobj()
+    if (reply["episode_id"], reply["observation_index"]) != (queue.episode_id, step):
+        raise RuntimeError("Virtual DOM reply does not match the current observation")
+    if observation["predict"]:
+        queue.schedule(reply, step)
+
+
+def sample_observation(native, instruction, episode_id, seed, steps, dt_scale=1.0):
+    from robotics_bench.dynamic.dynamicvla_dom.native import simulation
+
+    step_dt = float(native.step_dt)
+    cameras = simulation.get_camera_views(native.scene.sensors, ["rgb"])
+    state = simulation.get_curr_state(
+        ee_state=native.scene["ee_frame"].data,
+        object_state=native.scene["object"].data,
+        env_origins=native.scene["robot"].data.root_pos_w,
+        robot_quat=native.scene["robot"].data.root_quat_w,
+        device=native.device,
+    )
+    observation = {
+        "task": instruction,
+        "episode_id": episode_id,
+        "trial_seed": seed,
+        "index": steps,
+        "step_dt_s": step_dt,
+        "dt_scale": dt_scale,
+        "sim_time_s": steps * step_dt,
+        "wall_time_s": time.perf_counter(),
+        "observation.state": {
+            "end_effector": {
+                k: v.cpu().numpy() for k, v in state["end_effector"].items()
+            }
+        },
+        **{f"observation.images.{k}": v["rgb"] for k, v in cameras.items()},
+    }
+    return observation, cameras
+
+
+def warmup_pipeline(
+    env, obs_socket, act_socket, instruction, seed, *, virtual, timeout
+):
+    """Complete one disposable sensor-to-actuator pass before starting the clock."""
+    import torch
+
+    native = env.unwrapped
+    observation, _ = sample_observation(native, instruction, -1, seed, 0)
+    deadline = time.monotonic() + timeout
+    obs_socket.send_pyobj(observation)
+    while not act_socket.poll(500):
+        if time.monotonic() >= deadline:
+            raise TimeoutError("No action returned for DOM warmup")
+        if not virtual:
+            # PUB/SUB may drop the first frame while the subscription connects.
+            obs_socket.send_pyobj(observation)
+    reply = act_socket.recv_pyobj()
+    if "chunk" in reply:
+        queue = ChunkQueue(-1, native.step_dt, streaming=True)
+        queue.receive(reply, 0)
+        action, _ = queue.take(0)
+    else:
+        action, _, _ = select_action([reply], -1, 0)
+    if action is None:
+        raise RuntimeError("Missing DOM warmup action")
+    env.step(torch.from_numpy(action).to(native.device))
+    if torch.device(native.device).type == "cuda":
+        torch.cuda.synchronize(native.device)
+
+
 def run_episode(
-    env, obs_socket, act_socket, app, episode_id, instruction, seed, record
+    env,
+    obs_socket,
+    act_socket,
+    app,
+    episode_id,
+    instruction,
+    seed,
+    record,
+    *,
+    streaming=False,
+    virtual_ms=None,
+    step_timeout=600,
 ):
     import torch
-    from robotics_bench.dynamic.dynamicvla_dom.native import simulation
     from robotics_bench.dynamic.dynamicvla_dom.native.configs.termination_cfg import (
         get_done_term,
     )
@@ -151,6 +244,8 @@ def run_episode(
         raise ValueError(
             "Initial DOM adapter requires native 0.04 s physics and decimation=1"
         )
+    virtual = virtual_ms is not None
+    queue = ChunkQueue(episode_id, step_dt, streaming=streaming, virtual_ms=virtual_ms)
     last_action = torch.tensor([INITIAL_ACTION], device=native.device)
     frames, path = [], []
     steps = accepted = held = rejected = 0
@@ -162,49 +257,58 @@ def run_episode(
     trace = []
     while app.is_running():
         tick = time.perf_counter()
-        cameras = simulation.get_camera_views(native.scene.sensors, ["rgb"])
-        state = simulation.get_curr_state(
-            ee_state=native.scene["ee_frame"].data,
-            object_state=native.scene["object"].data,
-            env_origins=native.scene["robot"].data.root_pos_w,
-            robot_quat=native.scene["robot"].data.root_quat_w,
-            device=native.device,
+        dt_scale = (
+            1.0 if virtual or step_time is None else max(1.0, step_time / step_dt)
+        )
+        observation, cameras = sample_observation(
+            native, instruction, episode_id, seed, steps, dt_scale
         )
         if record:
             frames.append(cameras)
-        path.append(state["end_effector"]["pos"].cpu().numpy().tolist())
-        observation = {
-            "task": instruction,
-            "episode_id": episode_id,
-            "trial_seed": seed,
-            "index": steps,
-            "step_dt_s": step_dt,
-            "dt_scale": 1.0 if step_time is None else max(1.0, step_time / step_dt),
-            "sim_time_s": steps * step_dt,
-            "wall_time_s": time.perf_counter(),
-            "observation.state": {
-                "end_effector": {
-                    k: v.cpu().numpy() for k, v in state["end_effector"].items()
-                }
-            },
-            **{f"observation.images.{k}": v["rgb"] for k, v in cameras.items()},
-        }
-        obs_socket.send_pyobj(observation)
-        action, previous_index, invalid, metadata = select_action(
-            _drain(act_socket), episode_id, steps, previous_index, with_metadata=True
-        )
-        rejected += invalid
+        path.append(observation["observation.state"]["end_effector"]["pos"].tolist())
+        if virtual:
+            virtual_exchange(obs_socket, act_socket, queue, observation, step_timeout)
+        else:
+            obs_socket.send_pyobj(observation)
+            messages = _drain(act_socket)
+            if streaming:
+                for packet in messages:
+                    if not queue.receive(packet, steps):
+                        rejected += 1
+            else:
+                action, previous_index, invalid, metadata = select_action(
+                    messages, episode_id, steps, previous_index, with_metadata=True
+                )
+                rejected += invalid
+        if streaming or virtual:
+            action, metadata = queue.take(steps)
+            if action is not None:
+                previous_index = metadata["chunk_observation_index"]
         if action is None:
             held += 1
         else:
             last_action = torch.from_numpy(action).to(native.device)
             last_metadata = metadata
             accepted += 1
+        applied_wall = time.perf_counter()
+        source = last_metadata.get("chunk_observation_index")
+        age_sim_ms = age_wall_ms = None
+        if source is not None:
+            sampled_wall = (
+                observation["wall_time_s"]
+                if source == steps
+                else trace[source]["sample_wall_s"]
+            )
+            age_sim_ms = (steps - source) * step_dt * 1000
+            age_wall_ms = (applied_wall - sampled_wall) * 1000
         trace.append(
             {
                 "control_index": steps,
                 "sim_time_s": steps * step_dt,
-                "wall_time_s": time.perf_counter(),
+                "wall_time_s": applied_wall,
+                "sample_wall_s": observation["wall_time_s"],
+                "action_age_sim_ms": age_sim_ms,
+                "action_age_wall_ms": age_wall_ms,
                 "held": action is None,
                 "observation_index": previous_index if previous_index >= 0 else None,
                 "action": last_action.cpu().numpy().tolist(),
@@ -219,14 +323,12 @@ def run_episode(
             applied_chunk_ids.append(chunk_id)
         steps += 1
         step_time = time.perf_counter() - tick
-        if step_time < step_dt:
+        if not virtual and step_time < step_dt:
             time.sleep(step_dt - step_time)
         success = bool(term_manager.get_term(done_term).all())
         if success or bool(term_manager.dones.all()):
-            if accepted == 0:
-                raise RuntimeError(
-                    "Episode terminated without receiving a model action; not a policy failure"
-                )
+            # The runner distinguishes a starved policy from missing generation
+            # evidence after the client has drained any in-flight call at reset.
             termination_terms = [
                 name
                 for name in term_manager.active_terms
@@ -244,6 +346,14 @@ def run_episode(
                     "termination_reason": reason,
                     "termination_terms": termination_terms,
                     "actions_accepted": accepted,
+                    "policy_starved": accepted == 0,
+                    "expired_chunks": sum(
+                        event["kind"] == "chunk_expired" for event in queue.arrivals
+                    ),
+                    "expired_actions": sum(
+                        event["expired_actions"] for event in queue.arrivals
+                    ),
+                    "virtual_latency_ms": virtual_ms,
                     "applied_chunk_ids": applied_chunk_ids,
                     "applied_chunks": len(applied_chunk_ids),
                     "held_control_steps": held,
@@ -257,14 +367,14 @@ def run_episode(
                 },
                 frames,
                 trace,
+                queue.arrivals,
             )
     raise RuntimeError("Isaac application closed before episode termination")
 
 
 def run(args, app):
-    import numpy as np
-    import torch
     import zmq
+    from robotics_bench.models.dynamicvla.streaming import seed_rng
     from robotics_bench.dynamic.dynamicvla_dom.native.environment import get_test_env
     from robotics_bench.dynamic.dynamicvla_dom.native.instruction_generator import (
         InstructionGenerator,
@@ -272,7 +382,10 @@ def run(args, app):
     from robotics_bench.dynamic.dynamicvla_dom.native import simulation
 
     output = Path(args.output_dir)
-    config = json.loads(Path(args.env_cfg).read_text())
+    config, object_motion = scale_object_speed(
+        json.loads(Path(args.env_cfg).read_text()), args.object_speed_scale
+    )
+    virtual = args.virtual_latency_ms is not None
     if not config["scene"]["robot"]["spawn"]["usd_path"].endswith(
         "panda_instanceable.usd"
     ):
@@ -280,7 +393,9 @@ def run(args, app):
     config["seed"] = args.seed
     env = None
     context = zmq.Context()
-    obs_socket = context.socket(zmq.PUB)
+    obs_socket = context.socket(zmq.PUSH if virtual else zmq.PUB)
+    if virtual:
+        obs_socket.setsockopt(zmq.SNDTIMEO, int(args.step_timeout * 1000))
     act_socket = context.socket(zmq.PULL)
     obs_socket.setsockopt(zmq.LINGER, 0)
     act_socket.setsockopt(zmq.LINGER, 0)
@@ -328,23 +443,50 @@ def run(args, app):
                     if type(s).__name__ == "Camera"
                 },
                 "franka_usd": args.franka_usd,
-                "control_protocol": "native_hold_last",
+                "control_protocol": "indexed_streaming"
+                if args.streaming
+                else "sequential",
+                "clock_domain": "virtual" if virtual else "realtime",
+                "virtual_latency_ms": args.virtual_latency_ms,
+                "object_speed_scale": args.object_speed_scale,
+                "object_motion": object_motion,
                 "video_fps": 24,
                 "input_config": config,
                 "dependency_versions": dependency_versions(),
             },
         )
-        successes = 0
-        for episode_id in range(args.episodes):
-            seed = args.seed + episode_id
-            random.seed(seed)
-            np.random.seed(seed)
-            torch.manual_seed(seed)
+
+        def reset_trial(seed):
+            seed_rng(seed)
             instruction = InstructionGenerator.generate_instruction(
                 config["instruction"]
             )
             env.reset(seed=seed)
-            result, frames, trace = run_episode(
+            return instruction
+
+        warmup_pipeline(
+            env,
+            obs_socket,
+            act_socket,
+            reset_trial(args.seed),
+            args.seed,
+            virtual=virtual,
+            timeout=args.connection_timeout,
+        )
+        for episode_id in range(args.episodes):
+            # Preserve upstream manager reinitialization before the next explicit reset.
+            manager = env.unwrapped.termination_manager
+            manager.__init__(manager.cfg, env.unwrapped)
+            seed = args.seed + episode_id
+            instruction = reset_trial(seed)
+            reset_velocity = (
+                env.unwrapped.scene["object"]
+                .data.root_lin_vel_w[0]
+                .detach()
+                .cpu()
+                .tolist()
+            )
+            result, frames, trace, arrivals = run_episode(
                 env,
                 obs_socket,
                 act_socket,
@@ -353,6 +495,16 @@ def run(args, app):
                 instruction,
                 seed,
                 args.record_video,
+                streaming=args.streaming,
+                virtual_ms=args.virtual_latency_ms,
+                step_timeout=args.step_timeout,
+            )
+            result.update(
+                object_speed_scale=args.object_speed_scale,
+                object_motion={
+                    **(object_motion or {}),
+                    "reset_lin_vel_mps": reset_velocity,
+                },
             )
             result["task"] = Path(args.env_cfg).stem
             result["video_path"] = None
@@ -378,19 +530,19 @@ def run(args, app):
                 stream.write(json.dumps(result) + "\n")
                 stream.flush()
             completed += 1
-            successes += int(result["success"])
-            terminal = {**result, "env_name": result["task"], "eps_name": name}
-            wait_for_ack(obs_socket, act_socket, terminal, args.ack_timeout, app)
-            # Preserve upstream manager reinitialization before the next explicit reset.
-            manager = env.unwrapped.termination_manager
-            manager.__init__(manager.cfg, env.unwrapped)
-        obs_socket.send_pyobj(
-            {
-                "vla": hello["vla"],
-                "completed": True,
-                "success_rates": {Path(args.env_cfg).stem: successes / args.episodes},
+            terminal = {
+                "episode_id": episode_id,
+                "success": result["success"],
+                "arrivals": arrivals,
             }
-        )
+            wait_for_ack(
+                obs_socket,
+                act_socket,
+                terminal,
+                args.ack_timeout,
+                app,
+                reliable=virtual,
+            )
         write_json(
             output / "server-status.json",
             {"status": "completed", "completed_episodes": completed},
@@ -417,6 +569,10 @@ def parser():
     result = argparse.ArgumentParser(description=__doc__)
     for name in ("scene-dir", "object-dir", "env-cfg", "output-dir", "franka-usd"):
         result.add_argument(f"--{name}", required=True)
+    result.add_argument("--streaming", action="store_true")
+    result.add_argument("--object-speed-scale", type=float, default=1.0)
+    result.add_argument("--virtual-latency-ms", type=float)
+    result.add_argument("--step-timeout", type=float, default=600)
     result.add_argument("--seed", type=int, default=0)
     result.add_argument("--episodes", type=int, default=1)
     result.add_argument("--host", default="127.0.0.1")

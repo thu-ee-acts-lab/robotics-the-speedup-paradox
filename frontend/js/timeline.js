@@ -289,17 +289,19 @@ export class ExecutionTimeline {
 
       // Subtle vertical connector lines: observation ↑ and release ↓
       const ox = xOf(b.obsTime);
-      const rx = xOf(b.releaseTime);
+
       el(
         "line",
         { x1: ox, y1: execY, x2: x1, y2: inferY + inferH, stroke: C.muted, "stroke-width": 1, "stroke-dasharray": "2 2" },
         this.viewLayer
       );
-      el(
-        "line",
-        { x1: x2, y1: inferY + inferH, x2: rx, y2: execY, stroke: C.inferStroke, "stroke-width": 1.15 },
-        this.viewLayer
-      );
+      if (b.releaseTime != null) {
+        el(
+          "line",
+          { x1: x2, y1: inferY + inferH, x2: xOf(b.releaseTime), y2: execY, stroke: C.inferStroke, "stroke-width": 1.15 },
+          this.viewLayer
+        );
+      }
 
       el(
         "rect",
