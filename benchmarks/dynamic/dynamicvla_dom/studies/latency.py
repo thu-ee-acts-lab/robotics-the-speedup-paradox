@@ -1,8 +1,6 @@
-"""Time a complete native DOM chunk on captured CPU observation windows."""
+"""Prepare DOM inputs and time only the model sampling call."""
 
-import time
-
-from robotics_bench.measurement import summarize_ms
+from robotics_bench.measurement import cuda_forward, summarize_ms
 from robotics_bench.dynamic.dynamicvla_dom.observations import load_observations
 from robotics_bench.dynamic.dynamicvla_dom.protocol import observation_offsets
 from robotics_bench.dynamic.dynamicvla_dom.results import read
@@ -44,7 +42,7 @@ def init_timing_policy(engine):
     from robotics_bench.models.dynamicvla.modeling_dynamicvla import DynamicVLAPolicy
 
     config = engine.policy_config()
-    # Keep the real state/action normalization operations in the timed path.
+    # Use neutral statistics to prepare normalized inputs without a checkpoint.
     stats = {
         key: {"mean": torch.zeros(feature.shape), "std": torch.ones(feature.shape)}
         for key, feature in {
@@ -58,27 +56,48 @@ def init_timing_policy(engine):
     engine.reset(episode_id=0)
 
 
+def prepare_forward(engine, frames):
+    """Match the policy input transformations before starting the model clock."""
+    policy = engine.policy
+    batch = policy._prepare_batch(engine._transform(frames))
+    images, image_masks = policy.prepare_images(batch)
+    dtype = policy.model.state_proj.weight.dtype
+    state = policy.prepare_state(batch).to(dtype)
+    tokens, token_masks = policy.prepare_language(batch)
+    return (
+        [image.to(dtype) for image in images],
+        image_masks,
+        tokens,
+        token_masks,
+        state,
+    )
+
+
 def measure_steps(engine, windows, steps, *, warmup, repeats, seed):
-    """Keep RNG setup, resets, input loading and validation outside both fences."""
     import torch
 
+    policy = engine.policy
+    shape = (1, policy.config.chunk_size, policy.config.max_action_dim)
     rows = []
     with torch.inference_mode():
+        inputs = [prepare_forward(engine, frames) for frames in windows]
         for n in steps:
-            engine.policy.config.num_steps = n
+            policy.config.num_steps = n
             samples = []
-            # Each pass visits all windows. Match the noise seed across step counts.
             for repeat in range(-warmup, repeats):
-                for index, frames in enumerate(windows):
-                    engine.policy.reset()
-                    torch.manual_seed(seed + max(0, repeat) * len(windows) + index)
-                    torch.cuda.synchronize()
-                    start = time.perf_counter_ns()
-                    actions = engine.infer_chunk(frames)
-                    torch.cuda.synchronize()
-                    elapsed = (time.perf_counter_ns() - start) / 1e6
-                    if actions.shape != (engine.policy.config.chunk_size, 8):
-                        raise ValueError(f"Incomplete action chunk: {actions.shape}")
+                for index, batch in enumerate(inputs):
+                    policy.reset()
+                    torch.manual_seed(seed + max(0, repeat) * len(inputs) + index)
+                    # Euler updates mutate the noise. Draw a fresh paired tensor each time.
+                    noise = policy.model._sample_noise(shape, batch[-1].device)
+                    actions, elapsed = cuda_forward(
+                        policy.model.sample_actions, *batch, noise
+                    )
+                    if (
+                        tuple(actions.shape) != shape
+                        or not torch.isfinite(actions).all()
+                    ):
+                        raise ValueError("Invalid DynamicVLA forward output")
                     if repeat == -warmup and index == 0:
                         first_ms = elapsed
                     if repeat >= 0:
