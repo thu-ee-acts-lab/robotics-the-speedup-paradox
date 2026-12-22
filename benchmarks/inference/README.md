@@ -1,5 +1,7 @@
 # Inference optimization experiments
 
+For independent case scripts with matching `measure` and `merge` commands, see [per-case latency profiling](latency.md).
+
 ## Directory layout
 
 | Path | Role |
@@ -211,13 +213,13 @@ PYTHONPATH=src python benchmarks/inference/bench_synthetic.py \
 | --- | --- | --- |
 | DynamicVLA + DOM | [profile_latency.py](../dynamic/dynamicvla_dom/README.md#profile-latency) | Captured CPU window to absolute CPU actions. Two cameras, two frames, SmolLM2, 20 actions. Bring the window, sidecar, tokenizer and language model config. |
 | DynamicVLA architecture preset | `--model dynamicvla` | Single 512×512 image, Qwen2 text config and 50 actions. This preset measures the model forward and cannot calibrate DOM replay. |
-| Cosmos | `--model cosmos_dit_robocasa` or `cosmos_dit_libero` | DiT only. Full policy timing including the VAE uses `run.py` and the case checkpoints. The historical full synthetic entry was removed. |
+| Cosmos | [LIBERO](../static/cosmos_libero/profile_latency.py) and [RoboCasa](../static/cosmos_robocasa/profile_latency.py) | Full action paths include the VAE and the conditioned DiT. The separate `cosmos_dit_*` presets only time the DiT. |
 | π0.5 | `--model pi05` | Model forward with prepared image tensors, token IDs, masks and noise. |
 | Ψ₀ | `--model psi0` or `psi0_sonic` | Vision, language and action forward for the 36-D or 78-D preset. |
 | πR² | `--model pir2` or `pir2_dit_hit` | Full model forward or a DiT call with cached VLM features. |
-| KINETIX | [Archived profiles](../../docs/kinetix-hardware-latencies.md) | The archived PyTorch FP16 timings use random weights. The current JAX rollout requires its level policy. |
-| LingBot-VA + RoboTwin | No standalone random-weight benchmark | The [case launcher](../static/lingbot_robotwin/README.md) loads a trained checkpoint. |
+| KINETIX | [profile_latency.py](../dynamic/kinetix/profile_latency.py) | Native JAX FP32. The [historical PyTorch FP16 archive](../../docs/kinetix-hardware-latencies.md) is separate. |
+| LingBot-VA + RoboTwin | [profile_latency.py](../static/lingbot_robotwin/profile_latency.py) | Uses local LingBot-VA source with cached prompt embeddings. Times the eight-frame cache update and next action generation. |
 
 Use model-forward measurements for architecture comparisons. For task quality, always run the trained policy with the case-specific input and control protocol.
 
-Passing `--profile` additionally emits per-tier Chrome traces (`<variant>-trace.json`), top-40 kernel tables (`<variant>-profile.txt`), and aggregated operator-category breakdowns (`profile_breakdown.json` and `profile_breakdown.md`). Outputs (`summary.json` and `summary.csv`) record both synchronized wall time and `torch.cuda.Event` GPU time, and explicitly tag `weights: "random_init_timing_only"` so timing measurements are never conflated with trained-model accuracy or closed-loop task success. Recorded cross-device results are tracked in [docs/cross-device-inference-benchmarks.md](../../docs/cross-device-inference-benchmarks.md).
+For the three-protocol `bench_synthetic.py`, `cosmos_libero` and `cosmos_robocasa` select the full action models. Passing `--profile` additionally emits per-tier Chrome traces (`<variant>-trace.json`), top-40 kernel tables (`<variant>-profile.txt`), and aggregated operator-category breakdowns (`profile_breakdown.json` and `profile_breakdown.md`). Outputs (`summary.json` and `summary.csv`) record both synchronized wall time and `torch.cuda.Event` GPU time, and explicitly tag `weights: "random_init_timing_only"` so timing measurements are never conflated with trained-model accuracy or closed-loop task success. Recorded cross-device results are tracked in [docs/cross-device-inference-benchmarks.md](../../docs/cross-device-inference-benchmarks.md).

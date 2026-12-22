@@ -2,6 +2,8 @@
 
 在 RoboCasa 厨房任务上运行 Cosmos-Policy（`H=32`，三相机，支持 `sync`、`paper_async` 和 `--reference-run` 初态核对）。
 
+只测时延时，使用本 case 的 [profile_latency.py](profile_latency.py)。[免权重计时指南](../../inference/latency.md)列出输入、命令和结果格式。
+
 ## 运行
 
 在激活 Cosmos/RoboCasa（robosuite 1.5.1）环境后，通过命令行传入资源路径：

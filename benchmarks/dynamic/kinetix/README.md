@@ -2,6 +2,8 @@
 
 在仓内维护的 JAX Flow Policy 与 KINETIX / Jax2D 物理引擎上评估虚拟延迟与质量权衡（固定原生物理网格：`dt = 1/60 s`、`frame_skip = 2`、控制周期 `33.333 ms`、`H = 8`、`execute_horizon = 4`）。
 
+只测时延时，使用本 case 的 [profile_latency.py](profile_latency.py)。[免权重计时指南](../../inference/latency.md)列出输入、命令和结果格式。
+
 ## 粗/细粒度控制协议切换（`--mapping`）
 
 协议核心实现位于 [protocol.py](../../../src/robotics_bench/dynamic/kinetix/protocol.py)，通过 `--mapping {coarse,fine}` 直接切换：
