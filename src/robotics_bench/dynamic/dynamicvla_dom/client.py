@@ -7,23 +7,27 @@ import time
 import traceback
 
 from robotics_bench.case_run import write_json
+from .observations import save_observations
 
 
-def append(stream, value):
-    stream.write(json.dumps(value, allow_nan=False) + "\n")
-    stream.flush()
+def save_episode(output, episode, initial, window, ledgers):
+    """No serialization or filesystem writes while the simulator is stepping."""
+    snapshots = output / "observations"
+    save_observations(snapshots / f"{episode:06d}.npz", [initial])
+    if window:
+        save_observations(snapshots / f"{episode:06d}-window.npz", window)
+    for stream, rows in ledgers:
+        stream.writelines(json.dumps(row, allow_nan=False) + "\n" for row in rows)
+        stream.flush()
+        rows.clear()
 
 
 def run(args):
-    import numpy as np
-    import torch
     import zmq
 
     from robotics_bench.dynamic.dynamicvla_dom.engine import DynamicVLAEngine
 
     output = args.output_dir
-    torch.manual_seed(args.seed)
-    np.random.seed(args.seed)
     engine = DynamicVLAEngine(
         args.checkpoint,
         streaming=args.streaming,
@@ -47,29 +51,29 @@ def run(args):
     actions.setsockopt(zmq.LINGER, 1000)
     actions.setsockopt(zmq.SNDTIMEO, int(args.timeout * 1000))
     actions.connect(f"tcp://{args.host}:{args.act_port}")
-    active = None
-    finished = set()
+    warmed = False
+    finished = 0
     started = time.monotonic()
-    last_received = started
     try:
         engine.load()
         write_json(output / "engine.json", engine.describe())
-        actions.send_pyobj({"vla": "dynamicvla-native", "epoch": 0})
-        last_received = time.monotonic()
+        requests, delivered = [], []
+        initial = None
         with (
-            (output / "requests.jsonl").open("x") as requests,
-            (output / "client-actions.jsonl").open("x") as delivered,
+            (output / "requests.jsonl").open("x") as request_file,
+            (output / "client-actions.jsonl").open("x") as action_file,
         ):
-            while len(finished) < args.episodes:
-                if engine.use_worker and active is not None:
+            actions.send_pyobj({"vla": "dynamicvla-native", "epoch": 0})
+            last_received = time.monotonic()
+            while finished < args.episodes:
+                if engine.use_worker and initial is not None:
                     packet = engine.poll_chunk()
                     if packet is not None:
                         actions.send_pyobj(packet)
-                        append(
-                            delivered,
+                        delivered.append(
                             {
                                 "kind": "chunk_sent",
-                                "episode_id": active,
+                                "episode_id": finished,
                                 "chunk_id": packet["chunk_id"],
                                 "observation_index": packet["observation_index"],
                                 "sent_wall_s": time.perf_counter(),
@@ -83,14 +87,21 @@ def run(args):
                     continue
                 # Retain control messages. Only intermediate ordinary observations may be superseded.
                 message = obs.recv_pyobj()
+                if message.get("episode_id") == -1:
+                    if not warmed:
+                        actions.send_pyobj(engine.warmup(message, args.timeout))
+                        warmed = True
+                    last_received = time.monotonic()
+                    continue
                 if (
-                    not args.virtual
+                    initial is not None
+                    and not args.virtual
                     and "success" not in message
                     and not message.get("completed")
                 ):
                     while obs.poll(0):
                         newer = obs.recv_pyobj()
-                        if active is not None and message.get("episode_id") == active:
+                        if message.get("episode_id") == finished:
                             engine.remember(message)
                         message = newer
                         if "success" in newer or newer.get("completed"):
@@ -103,21 +114,25 @@ def run(args):
                 episode = message.get("episode_id")
                 if type(episode) is not int or episode not in range(args.episodes):
                     raise ValueError("Invalid simulator episode identity")
-                if episode in finished:
+                if episode < finished:
                     if "success" in message:
                         actions.send_pyobj({"ack": True, "episode_id": episode})
                     continue
+                if episode != finished:
+                    raise RuntimeError("Simulator advanced episode before terminal ACK")
                 if "success" in message:
-                    if active != episode:
+                    if initial is None:
                         raise RuntimeError(
                             "Episode terminated without a model observation"
                         )
-                    for event in engine.finish_episode():
-                        append(requests, event)
-                    for event in message.get("arrivals", []):
-                        append(requests, event)
-                    append(
-                        delivered,
+                    window = engine.first_window
+                    if episode + 1 < args.episodes:
+                        engine.reset(episode + 1)
+                        requests.extend(engine.drain_events())
+                    else:
+                        requests.extend(engine.finish_episode())
+                    requests.extend(message.get("arrivals", []))
+                    delivered.append(
                         {
                             "kind": "terminal",
                             "episode_id": episode,
@@ -125,76 +140,33 @@ def run(args):
                             "received_wall_s": time.perf_counter(),
                         },
                     )
-                    finished.add(episode)
-                    active = None
+                    save_episode(
+                        output,
+                        episode,
+                        initial,
+                        window,
+                        [(request_file, requests), (action_file, delivered)],
+                    )
+                    initial = None
+                    finished += 1
                     actions.send_pyobj({"ack": True, "episode_id": episode})
                     continue
-                if episode != active:
-                    if active is not None or episode != len(finished):
-                        raise RuntimeError(
-                            "Simulator advanced episode without terminal/reset handshake"
-                        )
-                    engine.reset(episode_id=episode)
-                    active = episode
-                    snapshots = output / "observations"
-                    snapshots.mkdir(exist_ok=True)
-                    arrays = {
-                        key: value
-                        for key, value in message.items()
-                        if key.startswith("observation.images.")
-                    }
-                    arrays.update(
-                        {
-                            f"end_effector.{key}": value
-                            for key, value in message["observation.state"][
-                                "end_effector"
-                            ].items()
-                        }
-                    )
-                    np.savez(snapshots / f"{episode:06d}.npz", **arrays)
-                    write_json(
-                        snapshots / f"{episode:06d}.json",
-                        {
-                            key: message[key]
-                            for key in (
-                                "episode_id",
-                                "index",
-                                "task",
-                                "sim_time_s",
-                                "step_dt_s",
-                            )
-                        },
-                    )
+                if initial is None:
+                    initial = message
                 begin = time.perf_counter()
-                action = None
-                if args.streaming or args.virtual:
-                    packet = engine.submit(message)
-                    if args.virtual:
-                        actions.send_pyobj(
-                            packet
-                            or {
-                                "episode_id": episode,
-                                "observation_index": message["index"],
-                            }
-                        )
-                else:
-                    action = engine.select_action(message)
+                packet = engine.process(message)
                 end = time.perf_counter()
-                for event in engine.drain_events():
-                    append(requests, event)
+                if packet is not None:
+                    actions.send_pyobj(packet)
+                requests.extend(engine.drain_events())
+                action = packet.get("action") if packet else None
+                selection = phase = None
                 if action is not None:
-                    if action.shape != (1, 8) or not np.isfinite(action).all():
-                        raise ValueError("Model returned invalid DOM action")
-                    actions.send_pyobj(
-                        {
-                            "action": action,
-                            "episode_id": episode,
-                            "observation_index": message["index"],
-                            **engine.last_action_metadata,
-                        }
+                    selection = engine.last_action_metadata
+                    phase = (
+                        "cache_pop" if selection["action_index_in_chunk"] else "refill"
                     )
-                append(
-                    delivered,
+                delivered.append(
                     {
                         "kind": "observation_processed"
                         if args.streaming or args.virtual
@@ -206,9 +178,8 @@ def run(args):
                         "finished_wall_s": end,
                         "action_sent": action is not None,
                         "action": action.tolist() if action is not None else None,
-                        "selected_action": engine.last_action_metadata
-                        if action is not None
-                        else None,
+                        "selected_action": selection,
+                        "phase": phase,
                     },
                 )
         write_json(output / "engine.json", engine.describe())
@@ -216,7 +187,7 @@ def run(args):
             output / "client-status.json",
             dict(
                 status="completed",
-                episodes=len(finished),
+                episodes=finished,
                 elapsed_s=time.monotonic() - started,
             ),
         )

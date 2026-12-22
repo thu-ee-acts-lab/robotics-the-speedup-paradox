@@ -9,6 +9,17 @@ import time
 import traceback
 
 
+def seed_rng(seed):
+    import random
+
+    import numpy as np
+    import torch
+
+    random.seed(seed)
+    np.random.seed(seed)
+    torch.manual_seed(seed)
+
+
 def merge_chunk(pending, incoming):
     """Keep the pending prefix before the new chunk (DynamicVLA c1c70ac)."""
     if not incoming:
@@ -42,6 +53,8 @@ def release_generation(
     event, config, started, *, clock=time.perf_counter, sleep=time.sleep
 ):
     """Gate this generation once, after device work and CPU transfer complete."""
+    if event.get("episode_id") == -1:
+        return  # Warmup does not replay deployment delays.
     ready = clock()
     target = getattr(config, "target_latency_ms", None)
     extra = getattr(config, "extra_delay_ms", 0.0)
@@ -81,14 +94,6 @@ def worker(checkpoint, config, mailbox, results, events, stop):
             .eval()
             .to(config.device)
         )
-        dummy = {
-            key: torch.zeros(1, config.n_obs_steps, *feat.shape, device=config.device)
-            for key, feat in config.input_features.items()
-        }
-        dummy["task"] = ["dummy text input"]
-        with torch.no_grad():
-            policy._get_action_chunk(dummy)
-        policy.generation_events.clear()
         results.put({"initialized": True})
         epoch = None
         while not stop.is_set():
@@ -96,8 +101,11 @@ def worker(checkpoint, config, mailbox, results, events, stop):
             if requested_epoch is not None:
                 policy.reset()
                 epoch = requested_epoch
-                if getattr(config, "episode_seed_mode", False):
-                    torch.manual_seed(config.runtime_seed + epoch)
+                if epoch == 0 or (
+                    epoch > 0 and getattr(config, "episode_seed_mode", False)
+                ):
+                    if config.runtime_seed is not None:
+                        seed_rng(config.runtime_seed + epoch)
                 events.put({"kind": "reset_ack", "episode_id": epoch})
             latest = mailbox.pop("obs", None)
             if latest is None:

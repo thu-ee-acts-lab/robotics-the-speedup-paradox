@@ -397,7 +397,10 @@ class DynamicVLAPolicy(PreTrainedPolicy):
                 batch[k] = torch.stack(list(self._queues[k]), dim=1)
 
         images, img_masks = self.prepare_images(batch)
-        state = self.prepare_state(batch)
+        # Normalize in FP32 before matching the benchmark's prefix projections.
+        dtype = self.model.state_proj.weight.dtype
+        images = [image.to(dtype) for image in images]
+        state = self.prepare_state(batch).to(dtype)
         lang_tokens, lang_masks = self.prepare_language(batch)
 
         actions = self.model.sample_actions(
@@ -423,10 +426,6 @@ class DynamicVLAPolicy(PreTrainedPolicy):
         ):
             # IMPORTANT: To align the inference time with the simulation time
             sleep_time = inference_time * (batch["dt_scale"] - 1)
-            logging.info(
-                "[Step%03d] Inference Time: %.4fs; Sleep Time: %.4fs"
-                % (batch["index"], inference_time, sleep_time)
-            )
             pacing_started = time.perf_counter()
             time.sleep(sleep_time)
             pacing_seconds = time.perf_counter() - pacing_started
@@ -717,7 +716,7 @@ def pad_tensor(tensor, max_len, pad_value=0):
     Returns:
         torch.Tensor: Shape (B, max_len, ...) or (B, max_len).
     """
-    b, d = torch.Tensor.shape[:2]
+    b, d = tensor.shape[:2]
 
     # Create a padded torch.Tensor of max_len and copy the existing values
     padded_tensor = torch.full(
