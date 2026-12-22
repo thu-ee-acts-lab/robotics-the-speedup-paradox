@@ -776,7 +776,8 @@ def _build_cosmos_full(model_name: str, *, steps: int, attn_backend: str, device
         "condition_frames": policy.config.min_num_conditional_frames,
         "tokens_per_step": t * 14 * 14,
         "action_shape": [1, policy.horizon, 7],
-        "scope": "full_action_policy_vae_encoder_plus_dit",
+        "scope": "model_forward",
+        "forward_path": "Wan2.1.encode + conditioned DiT sampling",
     }
     return policy, lambda cfg: optimize_cosmos(policy, cfg), meta
 

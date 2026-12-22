@@ -75,10 +75,11 @@ class CosmosAction:
             use_proprio=True,
         )
         self.tokenizer = SyntheticWanTokenizer(device=device, dtype=torch.bfloat16)
-        self.images = (
+        images = (
             torch.rand(1, 3, cameras, 224, 224, device=device, dtype=torch.bfloat16) * 2
             - 1
         )
+        self.video = video_input(images)
         self.proprio = torch.randn(1, 9, device=device, dtype=torch.float32)
         self.text = torch.randn(1, 512, 1024, device=device, dtype=torch.bfloat16)
         self.noise = torch.randn(1, 16, t, 28, 28, device=device, dtype=torch.float32)
@@ -116,7 +117,7 @@ class CosmosAction:
     def __call__(self):
         context = getattr(self, "_robotics_action_only_context", None)
         with context(**self.boundary) if context else nullcontext():
-            latent = self.tokenizer.encode(video_input(self.images)).float()
+            latent = self.tokenizer.encode(self.video).float()
             state = latent[:, :, 1]
             count = math.ceil(state[0].numel() / self.proprio.shape[1])
             state.copy_(
@@ -125,28 +126,22 @@ class CosmosAction:
             condition = SimpleNamespace(
                 condition_video_input_mask_B_C_T_H_W=self.mask, gt_frames=latent
             )
-            denoised = sample(self, self.noise, condition, schedule(self.steps))
-            return read_actions(
-                denoised, self.config.min_num_conditional_frames, self.horizon
-            ).cpu()
+            return sample(self, self.noise, condition, schedule(self.steps))
 
 
 def measure_steps(policy, args):
-    """Reuse the encoder and DiT across the step sweep, with a fresh VAE cache per call."""
-    from robotics_bench.measurement import timed_call, summarize_ms
-
-    def call():
-        actions = policy()
-        torch.cuda.synchronize()
-        return actions
+    """Include the VAE and DiT, then validate action readout outside the timer."""
+    from robotics_bench.measurement import cuda_forward, summarize_ms
 
     rows = []
     for steps in args.sampling_steps:
         policy.steps = steps
         samples = []
         for idx in range(args.warmup + args.repeats):
-            torch.cuda.synchronize()
-            actions, elapsed = timed_call(call)
+            latents, elapsed = cuda_forward(policy)
+            actions = read_actions(
+                latents, policy.config.min_num_conditional_frames, policy.horizon
+            )
             if (
                 actions.shape != (1, policy.horizon, 7)
                 or not torch.isfinite(actions).all()
