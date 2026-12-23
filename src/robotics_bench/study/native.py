@@ -10,30 +10,22 @@ def dom(plan, root, args, invoke):
     directory = root / "dom"
     if not (directory / "study.json").exists():
         point = plan["points"][0]
-        command = flags(point["params"])
+        options = dict(point["params"])
         if "scenes" in point:
-            command += [
-                "--env-cfg",
-                *(str(args.tests_dir / scene) for scene in point["scenes"]),
-            ]
+            options["env_cfg"] = [args.tests_dir / scene for scene in point["scenes"]]
         else:
-            command += ["--tests-dir", str(args.tests_dir)]
-        command += [
-            "--model-gpu",
-            args.model_gpu,
-            "--sim-gpu",
-            args.sim_gpu,
-        ]
+            options["tests_dir"] = args.tests_dir
+        options.update(model_gpu=args.model_gpu, sim_gpu=args.sim_gpu)
         if args.latency_profile:
-            command += ["--latency-profile", str(args.latency_profile)]
-        if args.record_video:
-            command.append("--record-video")
-        invoke("dom-study", "plan", *command, "--output-dir", str(directory))
+            options["latency_profile"] = args.latency_profile
+        options.update(record_video=args.record_video, output_dir=directory)
+        invoke("dom-study", "plan", *flags(options))
     invoke("dom-study", "run", "--study-dir", str(directory))
 
 
 def predictor(plan, root, args, invoke):
-    f = plan["points"][0]["params"]
+    point = plan["points"][0]
+    f = point["params"]
     levels = ",".join(f["levels"])
     directory = root / "predictor"
     if not (directory / "study.json").exists():
@@ -52,37 +44,24 @@ def predictor(plan, root, args, invoke):
                 attempt += 1
                 quality = root / f"quality-{attempt}"
             if not quality.exists():
-                invoke(
-                    "quality",
-                    "--levels",
-                    levels,
-                    "--sampling-steps",
-                    ",".join(map(str, f["sampling_steps"])),
-                    "--episodes",
-                    str(f["episodes"]),
-                    "--seed",
-                    str(f["seed"]),
-                    "--gpus",
-                    args.gpus,
-                    "--output-dir",
-                    str(quality),
+                options = dict(
+                    levels=levels,
+                    sampling_steps=",".join(map(str, f["sampling_steps"])),
+                    episodes=f["episodes"],
+                    seed=f["seed"],
+                    gpus=args.gpus,
+                    output_dir=quality,
                 )
-        invoke(
-            "predictor",
-            "plan",
-            "--quality-run",
-            str(quality),
-            "--tasks",
-            levels,
-            "--calibration-json",
-            json.dumps(plan["points"][0]["calibration"], separators=(",", ":")),
-            "--episodes",
-            str(f["episodes"]),
-            "--start-seed",
-            str(f["seed"]),
-            "--output-dir",
-            str(directory),
+                invoke("quality", *flags(options))
+        options = dict(
+            quality_run=quality,
+            tasks=levels,
+            calibration_json=json.dumps(point["calibration"], separators=(",", ":")),
+            episodes=f["episodes"],
+            start_seed=f["seed"],
+            output_dir=directory,
         )
+        invoke("predictor", "plan", *flags(options))
     invoke("predictor", "finish", "--study-dir", str(directory), "--gpus", args.gpus)
 
 
