@@ -39,7 +39,9 @@ The terminal shows the current point and the underlying runner's progress. Add `
 
 By default, `runs/studies/static_quantization/` holds the expanded `plan.json`, attempt directories and `status.json`. The report writes `report.md` and `report.json`. Failed or unfinished points stay separate from policy failures. A retry creates a new attempt. A completed point must still pass the ledger checks before reuse.
 
-Use `--output-dir DIR` consistently for run, status and report. Choose a new directory after changing the recipe, resource bindings or video setting. A saved plan remains readable even after editing the YAML. DOM and Predictive TISED retain their native study directories, resume logic and reports.
+Use the same `--output-dir DIR` for run, status and report. Choose a new directory if you change parameter values, resource bindings or video settings. Reordering keys within `fixed` in a timing recipe preserves completed runs. Changing the order of sampling steps changes the workload.
+
+Status and report read the saved plan. DOM and Predictive TISED use their native resume logic and reports.
 
 ## Change the task set
 
