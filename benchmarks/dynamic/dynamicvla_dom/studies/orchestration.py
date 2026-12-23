@@ -10,6 +10,34 @@ from .records import collect
 from .reporting import report
 
 
+def study(point, root, args, invoke):
+    """Dispatch a YAML study through the native DOM commands."""
+    from robotics_bench.study.points import flags
+
+    directory = root / "dom"
+    planned = (directory / "study.json").exists()
+    if args.command != "run":
+        if planned:
+            invoke("dom-study", args.command, "--study-dir", str(directory))
+        elif args.command == "report":
+            raise ValueError("No study results available")
+        else:
+            print("Native study has not started")
+        return
+    if not planned:
+        options = dict(point["params"])
+        if "scenes" in point:
+            options["env_cfg"] = [args.tests_dir / scene for scene in point["scenes"]]
+        else:
+            options["tests_dir"] = args.tests_dir
+        options.update(model_gpu=args.model_gpu, sim_gpu=args.sim_gpu)
+        if args.latency_profile:
+            options["latency_profile"] = args.latency_profile
+        options.update(record_video=args.record_video, output_dir=directory)
+        invoke("dom-study", "plan", *flags(options))
+    invoke("dom-study", "run", "--study-dir", str(directory))
+
+
 def batches(scene, grid, done):
     """The native runner increments a single base seed for every condition."""
     seeds, previous = [], []

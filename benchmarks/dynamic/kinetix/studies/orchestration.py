@@ -18,6 +18,47 @@ from .records import job_cells
 RUN_SCRIPT = Path(__file__).resolve().parents[1] / "run.py"
 
 
+def study(point, root, args, invoke):
+    """Use the paired sweep and native predictor phases for a YAML study."""
+    from robotics_bench.study.points import flags
+
+    from .flow_quality import ensure_sweep, sweep_status
+
+    directory = root / "predictor"
+    if args.command != "run":
+        if (directory / "status.json").is_file():
+            if args.command == "status":
+                invoke("predictor", "status", "--study-dir", str(directory))
+            else:
+                analyzer = Path(__file__).with_name("analyze_latency_study.py")
+                invoke(
+                    "python",
+                    "core",
+                    str(analyzer.relative_to(ROOT)),
+                    "report",
+                    "--study-dir",
+                    str(directory),
+                )
+        elif args.command == "report":
+            raise ValueError("No study results available")
+        else:
+            print(sweep_status(root))
+        return
+    if not (directory / "study.json").exists():
+        params = point["params"]
+        options = dict(
+            quality_run=args.quality_run
+            or ensure_sweep(root, params, args.gpus, invoke),
+            tasks=",".join(params["levels"]),
+            calibration_json=json.dumps(point["calibration"], separators=(",", ":")),
+            episodes=params["episodes"],
+            start_seed=params["seed"],
+            output_dir=directory,
+        )
+        invoke("predictor", "plan", *flags(options))
+    invoke("predictor", "finish", "--study-dir", str(directory), "--gpus", args.gpus)
+
+
 def interpreter_path(path):
     # Resolving a venv's python symlink bypasses its pyvenv.cfg and dependencies.
     path = Path(path).expanduser().absolute()
