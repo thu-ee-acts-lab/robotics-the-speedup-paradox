@@ -1,5 +1,6 @@
 """Expand a safe, machine-independent YAML recipe into paired study points."""
 
+from functools import lru_cache
 from itertools import product
 from pathlib import Path
 import math
@@ -9,9 +10,20 @@ import yaml
 
 from robotics_bench.dynamic.kinetix.protocol import LEVELS
 from robotics_bench import measurement
-from robotics_bench.static.simulators.libero import SUITE_STEP_LIMITS
+from robotics_bench.static.simulators.libero import LIBERO_SUITES, SUITE_STEP_LIMITS
+from robotics_bench.static.simulators.robocasa import TASK_MAX_STEPS
 from robotics_kernels.ampere_ada.tactics import TACTIC_IDS
-from . import catalog
+
+
+CATALOG = Path(__file__).resolve().parents[3] / "configs/tasks.yaml"
+TASK_GROUPS = {
+    "cosmos_robocasa": ("robocasa",),
+    "cosmos_libero": tuple(SUITE_STEP_LIMITS),
+    "pi05_libero": LIBERO_SUITES,
+    "lingbot_robotwin": ("robotwin",),
+    "kinetix": ("kinetix",),
+    "dynamicvla_dom": ("dom",),
+}
 
 
 class RecipeLoader(yaml.SafeLoader):
@@ -47,6 +59,29 @@ def _axis(values, name):
     )
     _check(len(values) == len(set(values)), f"Duplicate values in {name}")
     return values
+
+
+@lru_cache
+def _tasks():
+    groups = yaml.load(CATALOG.read_text(), Loader=RecipeLoader)
+    _check(
+        tuple(groups["kinetix"]) == LEVELS
+        and tuple(groups["robocasa"]) == tuple(TASK_MAX_STEPS),
+        "Update configs/tasks.yaml to match the case adapters",
+    )
+    for group, tasks in groups.items():
+        _axis(tasks, group)
+    return groups
+
+
+def task_entries(case=None):
+    for group, tasks in _tasks().items():
+        cases = [name for name, groups in TASK_GROUPS.items() if group in groups]
+        if case and case not in cases:
+            continue
+        for index, task in enumerate(tasks):
+            task_id = index if group in LIBERO_SUITES else None
+            yield dict(cases=cases, group=group, id=task_id, task=task)
 
 
 def _integer(n, minimum=1, maximum=2**32 - 1):
@@ -147,9 +182,9 @@ def _static(doc, offset):
         tasks = [None]
     else:
         tasks = _axis(doc.get("tasks"), "tasks")
-        group = catalog.GROUPS[case][0]
+        group = TASK_GROUPS[case][0]
         for task in tasks:
-            _check(task in catalog.names()[group], f"Unknown {group} task {task}")
+            _check(task in _tasks()[group], f"Unknown {group} task {task}")
     baseline = doc["baseline"]
     _keys(baseline, options - fixed.keys())
     variants = [baseline]
@@ -252,7 +287,7 @@ def _dynamic(doc, kind):
         )
         if "tasks" in doc:
             scenes = _axis(doc["tasks"], "tasks")
-            _check(set(scenes) <= set(catalog.names()["dom"]), "Unknown DOM test scene")
+            _check(set(scenes) <= set(_tasks()["dom"]), "Unknown DOM test scene")
             point["scenes"] = scenes
         return [point]
     levels = _axis(f["levels"], "levels")
@@ -362,6 +397,33 @@ def _profile_points(doc):
     return points
 
 
+def _expand_tasks(doc, all_tasks):
+    case, fixed = doc["case"], doc["fixed"]
+    groups = TASK_GROUPS[case]
+    if case in ("cosmos_libero", "pi05_libero"):
+        _check("suite" in fixed, "Specify fixed.suite")
+        suites = groups if all_tasks or fixed["suite"] == "all" else [fixed["suite"]]
+        for suite in suites:
+            _check(suite in groups, f"Unsupported suite for {case}: {suite}")
+            params = dict(fixed, suite=suite)
+            if doc.get("workflow") == "pilot" and (
+                all_tasks or fixed.get("task_id") == "all"
+            ):
+                for i in range(len(_tasks()[suite])):
+                    yield dict(doc, fixed=dict(params, task_id=i))
+            else:
+                if all_tasks and case == "cosmos_libero":
+                    params["task_ids"] = "all"
+                yield dict(doc, fixed=params)
+        return
+    if case == "kinetix":
+        if all_tasks or fixed.get("levels") == "all":
+            doc = dict(doc, fixed=dict(fixed, levels=_tasks()["kinetix"]))
+    elif all_tasks or doc.get("tasks") == "all":
+        doc = dict(doc, tasks=_tasks()[groups[0]])
+    yield doc
+
+
 def load_plan(path: Path, *, all_tasks=False):
     doc = yaml.load(path.read_text(), Loader=RecipeLoader)
     _check(
@@ -404,7 +466,7 @@ def load_plan(path: Path, *, all_tasks=False):
                 f"Invalid {key} range",
             )
     points = []
-    for experiment in catalog.expand(doc, all_tasks):
+    for experiment in _expand_tasks(doc, all_tasks):
         if kind == "static":
             points.extend(_static(experiment, len(points)))
         else:
