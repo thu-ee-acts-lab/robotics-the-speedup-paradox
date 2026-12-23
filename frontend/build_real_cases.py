@@ -572,7 +572,7 @@ def build_dom_side(
     steps_tag_zh: str = "",
     steps_tag_en: str = "",
 ) -> dict[str, Any]:
-    """Use simulator controls for execution and request events for chunk timing."""
+    """Reconstruct a DynamicVLA+DOM episode from requests.jsonl & client-actions.jsonl."""
     eps = read_jsonl(run_dir / "episodes.jsonl")
     ep = next(row for row in eps if int(row["episode_id"]) == episode_id)
     reqs = [
@@ -580,20 +580,14 @@ def build_dom_side(
         for row in read_jsonl(run_dir / "requests.jsonl")
         if int(row.get("episode_id", -1)) == episode_id
     ]
-    controls = run_dir / f"episode-{episode_id:06d}-controls.jsonl"
-    if controls.is_file():
-        executed = {
-            row["control_index"] for row in read_jsonl(controls) if not row["held"]
-        }
-    else:
-        # Legacy exports may lack the simulator ledger.
-        executed = {
-            row["observation_index"]
-            for row in read_jsonl(run_dir / "client-actions.jsonl")
-            if row.get("episode_id") == episode_id and row.get("action_sent")
-        }
+    acts = [
+        row
+        for row in read_jsonl(run_dir / "client-actions.jsonl")
+        if int(row.get("episode_id", -1)) == episode_id
+        and row.get("kind") == "action_selection"
+    ]
 
-    dt_ms = float(ep.get("control_dt_s", 0.04)) * 1000
+    dt_ms = 40.0
     total_steps = int(ep["primitive_steps"])
     total_ms = total_steps * dt_ms
 
@@ -615,11 +609,7 @@ def build_dom_side(
         else:
             obs_ms = float(row.get("observation_index", 0)) * dt_ms
 
-        if ep.get("virtual_latency_ms") is not None:
-            total_lat_ms = float(ep["virtual_latency_ms"])
-        elif row.get("effective_service_ms") is not None:
-            total_lat_ms = float(row["effective_service_ms"])
-        elif "worker_compute_ms" in row:
+        if "worker_compute_ms" in row:
             total_lat_ms = float(row.get("worker_compute_ms", 0.0)) + float(
                 row.get("extra_delay_actual_ms", 0.0)
             )
@@ -629,29 +619,27 @@ def build_dom_side(
         latencies.append(total_lat_ms)
         end_ms = min(total_ms, obs_ms + max(dt_ms, total_lat_ms))
         rel_step = recv_step_by_chunk.get(cid)
-        if ep.get("virtual_latency_ms") is not None:
-            rel_ms = end_ms = min(total_ms, obs_ms + total_lat_ms)
-        elif rel_step is not None:
-            # A measured wall duration and a simulator tick are different clocks.
-            rel_ms = end_ms = min(total_ms, rel_step * dt_ms)
-        else:
-            rel_ms = end_ms
+        rel_ms = min(total_ms, rel_step * dt_ms) if rel_step is not None else end_ms
         infer_blocks.append(
             {
                 "id": cid,
                 "start": round(obs_ms, 2),
-                "end": round(end_ms, 2),
+                "end": round(max(end_ms, rel_ms), 2),
                 "obsTime": round(obs_ms, 2),
                 "releaseTime": round(rel_ms, 2),
             }
         )
+
+    sent_by_obs: dict[int, bool] = {}
+    for row in acts:
+        sent_by_obs[int(row["observation_index"])] = bool(row.get("action_sent"))
 
     exec_blocks: list[dict[str, Any]] = []
     run_kind: str | None = None
     run_start = 0.0
     for step in range(total_steps):
         cur_ms = step * dt_ms
-        kind = "exec" if step in executed else "hold"
+        kind = "exec" if sent_by_obs.get(step, False) else "hold"
         if run_kind is None:
             run_kind = kind
             run_start = cur_ms

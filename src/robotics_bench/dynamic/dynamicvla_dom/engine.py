@@ -4,11 +4,7 @@ from collections import deque
 import copy
 from dataclasses import fields
 import json
-from queue import Empty
-import time
 from pathlib import Path
-
-from .protocol import observation_offsets
 
 
 class DynamicVLAEngine:
@@ -20,24 +16,11 @@ class DynamicVLAEngine:
         num_steps=None,
         rotation="euler",
         seed=None,
-        virtual=False,
-        extra_delay_ms=0.0,
-        target_latency_ms=None,
-        measure_inference=False,
-        episode_seed_mode=False,
-        fast_cache=False,
     ):
         self.checkpoint = Path(checkpoint).expanduser().resolve()
         if rotation not in ("quat", "rotvec", "euler"):
             raise ValueError("Unsupported action rotation representation")
         self.seed = seed
-        self.virtual = virtual
-        self.use_worker = streaming and not virtual
-        self.extra_delay_ms = extra_delay_ms
-        self.target_latency_ms = target_latency_ms
-        self.measure_inference = measure_inference
-        self.episode_seed_mode = episode_seed_mode
-        self.fast_cache = fast_cache
         self.rotation = rotation
         self.streaming = bool(streaming)
         self.device = str(device)
@@ -47,10 +30,10 @@ class DynamicVLAEngine:
         self._events = []
         self._counts = {}
         self._action_calls = 0
-        self.first_window = None
 
-    def policy_config(self):
-        """Build the DOM architecture and runtime settings without reading weights."""
+    def load(self):
+        if self.policy is not None:
+            return self
         raw = json.loads((self.checkpoint / "config.json").read_text())
         import torch
 
@@ -59,6 +42,9 @@ class DynamicVLAEngine:
         from lerobot.configs.types import FeatureType, NormalizationMode, PolicyFeature
         from robotics_bench.models.dynamicvla.configuration_dynamicvla import (
             DynamicVLAConfig,
+        )
+        from robotics_bench.models.dynamicvla.modeling_dynamicvla import (
+            DynamicVLAPolicy,
         )
 
         kwargs = {
@@ -78,7 +64,7 @@ class DynamicVLAEngine:
             }
         # LeRobot 0.3 validates only backend names, not indexed Torch devices.
         device_type = torch.device(self.device).type
-        kwargs.update(device=device_type, enable_streaming=self.use_worker)
+        kwargs.update(device=device_type, enable_streaming=self.streaming)
         if self.num_steps is not None:
             kwargs["num_steps"] = self.num_steps
         config = DynamicVLAConfig(**kwargs)
@@ -86,14 +72,13 @@ class DynamicVLAEngine:
             raise RuntimeError(f"Requested device {self.device} is unavailable")
         config.device = self.device
         config.runtime_seed = self.seed
-        config.extra_delay_ms = self.extra_delay_ms
-        config.target_latency_ms = self.target_latency_ms
-        config.measure_inference = self.measure_inference
-        config.episode_seed_mode = self.episode_seed_mode
-        config.disable_dt_scale_sleep = (
-            self.virtual or self.target_latency_ms is not None
-        )
-        self._offsets = observation_offsets(raw)
+        self._offsets = (raw.get("delta_timestamps") or {}).get("observation", [0])
+        if len(self._offsets) != config.n_obs_steps or any(
+            type(x) is not int or x > 0 for x in self._offsets
+        ):
+            raise ValueError(
+                "Observation timestamps must be nonpositive integer indices matching n_obs_steps"
+            )
         action_dim = config.action_feature.shape[0]
         expected_action_dim = 8 if self.rotation == "quat" else 7
         if action_dim != expected_action_dim:
@@ -103,19 +88,11 @@ class DynamicVLAEngine:
         if raw.get("rotation") not in (None, self.rotation):
             raise ValueError("Requested rotation conflicts with checkpoint metadata")
         self._history = deque(maxlen=1 - min(self._offsets))
-        if self.streaming and config.n_action_steps != config.chunk_size:
-            raise ValueError("Streaming requires n_action_steps == chunk_size")
-        return config
-
-    def load(self):
-        if self.policy is not None:
-            return self
-        config = self.policy_config()
-        from robotics_bench.models.dynamicvla.modeling_dynamicvla import (
-            DynamicVLAPolicy,
-        )
-
-        if self.use_worker:
+        if self.streaming:
+            if config.n_action_steps != config.chunk_size:
+                raise ValueError(
+                    "Native streaming requires n_action_steps == chunk_size"
+                )
             self.policy = DynamicVLAPolicy.get_streaming_model(
                 str(self.checkpoint), config
             )
@@ -148,220 +125,72 @@ class DynamicVLAEngine:
     def reset(self, episode_id=None):
         if episode_id is None:
             episode_id = self.episode_id + 1
-        from robotics_bench.models.dynamicvla.streaming import (
-            drain,
-            reset_episode,
-            seed_rng,
-        )
+        from robotics_bench.models.dynamicvla.streaming import drain, reset_episode
 
         self._record_events(drain(self.policy))
-        if self.use_worker:
+        if self.streaming:
             self._record_events(reset_episode(self.policy, episode_id))
         self.policy.reset()
-        if self.seed is not None and (
-            episode_id == 0 or (episode_id > 0 and self.episode_seed_mode)
-        ):
-            seed_rng(self.seed + episode_id)
         self.policy._episode_id = episode_id
         self.episode_id = episode_id
         self._history.clear()
         self._valid_observations = 0
         self._action_calls = 0
-        self.first_window = None
 
-    def process(self, observation):
-        """Dispatch a sensor sample. A streaming worker replies through poll_chunk."""
-        if self.use_worker:
-            return self.submit(observation)
-        source = dict(
-            episode_id=self.episode_id, observation_index=observation["index"]
+    def select_action(self, observation):
+        import numpy as np
+        from robotics_bench.models.dynamicvla.preprocessing import (
+            transform_observations,
         )
-        if self.virtual:
-            return self.submit(observation) or source
-        action = self.select_action(observation)
-        if action is None:
-            return None
-        if action.shape != (1, 8):
-            raise ValueError("Expected one DOM pose")
-        return dict(source, action=action, **self.last_action_metadata)
+        from robotics_bench.models.dynamicvla.rotations import get_quaternion
 
-    def warmup(self, observation, timeout):
-        """Run one real observation through the configured path, then fence episode 0."""
-        self.reset(-1)
-        packet = self.process(observation)
-        deadline = time.monotonic() + timeout
-        while packet is None and self.use_worker:
-            if time.monotonic() >= deadline:
-                raise TimeoutError("DynamicVLA warmup timed out")
-            time.sleep(0.001)
-            packet = self.poll_chunk()
-        if packet is None:
-            raise RuntimeError("DynamicVLA warmup did not produce an action")
-        self.reset(0)
-        self._events.clear()
-        self._counts.clear()
-        return packet
-
-    def remember(self, observation):
-        if observation.get("episode_id", self.episode_id) != self.episode_id:
+        if "episode_id" in observation and observation["episode_id"] != self.episode_id:
             raise ValueError("Observation episode_id does not match engine reset")
         if self._history and observation["index"] <= self._history[-1]["index"]:
             raise ValueError("Observation indices must increase within an episode")
         self._history.append(copy.deepcopy(observation))
         self._valid_observations += 1
-
-    def _batch(self, observation):
-        self.remember(observation)
-        if (
-            self.episode_id >= 0 and self._valid_observations <= 3
-        ) or not observation.get("predict", True):
+        if self._valid_observations <= 3:
             return None
-        # Offsets are simulator steps, even when transport skips a message.
         selected = [
-            next(
-                (
-                    frame
-                    for frame in reversed(self._history)
-                    if frame["index"] <= observation["index"] + offset
-                ),
-                self._history[0],
-            )
+            self._history[max(0, len(self._history) - 1 + offset)]
             for offset in self._offsets
         ]
-        if self.first_window is None:
-            self.first_window = selected
-        self._action_calls += 1
-        batch = self._transform(selected)
-        if self.virtual:
-            batch["_window_indices"] = [frame["index"] for frame in selected]
-        return batch
-
-    def _transform(self, frames):
-        from robotics_bench.models.dynamicvla.preprocessing import (
-            transform_observations,
-        )
-
         batch = transform_observations(
-            frames,
+            selected,
             self.rotation,
             self.policy.config.input_features,
-            "cpu" if self.use_worker else self.device,
+            "cpu" if self.streaming else self.device,
         )
         batch["_episode_id"] = self.episode_id
-        return batch
-
-    def _absolute_poses(self, actions):
-        import numpy as np
-        from robotics_bench.models.dynamicvla.rotations import get_quaternion
-
-        values = actions.detach().cpu().numpy()
+        action = self.policy.select_action(batch)
+        self._action_calls += 1
+        if action is None:
+            return None
+        action = action.detach().cpu().numpy()
         result = np.concatenate(
             [
-                values[:, :3],
-                get_quaternion(values[:, 3:-1], self.rotation),
-                values[:, -1:],
+                action[:, :3],
+                get_quaternion(action[:, 3:-1], self.rotation),
+                action[:, -1:],
             ],
             axis=-1,
         )
-        if result.shape[1] != 8 or not np.isfinite(result).all():
-            raise ValueError("Expected finite DOM poses with quaternion and gripper")
+        if result.shape != (1, 8) or not np.isfinite(result).all():
+            raise ValueError(
+                "DynamicVLA must produce a finite [1, 8] absolute pose/gripper action"
+            )
         return result
-
-    def select_action(self, observation):
-        """Native single-action API. Only a new generation pays the delay."""
-        from robotics_bench.models.dynamicvla.streaming import release_generation
-
-        if (
-            self.fast_cache
-            and observation.get("predict", True)
-            and self.policy.has_cached_action()
-        ):
-            # Keep raw history for the next refill, including frames skipped by the transport.
-            self.remember(observation)
-            self._action_calls += 1
-            return self._absolute_poses(self.policy.pop_cached_action())
-        batch = self._batch(observation)
-        if batch is None:
-            return None
-        started = time.perf_counter()
-        events = self.policy.generation_events
-        count = len(events)
-        action = self.policy.select_action(batch)
-        if action is None:
-            return None
-        result = self._absolute_poses(action)
-        if not self.use_worker and len(events) > count:
-            release_generation(events[-1], self.policy.config, started)
-        return result
-
-    def _predict_poses(self, batch):
-        state = batch["observation.state"][:, -1:, :]
-        actions = self.policy.predict_action_chunk(batch)
-        if self.policy.config.use_delta_action:
-            dim = actions.shape[-1] - 1
-            actions[..., :dim] += state[..., :dim]
-        return self._absolute_poses(actions[0])
-
-    def infer_chunk(self, frames):
-        """Replay one raw observation window without the control loop or pacing."""
-        poses = self._predict_poses(self._transform(frames))
-        self.policy.generation_events.clear()
-        return poses
-
-    def submit(self, observation):
-        """Publish the latest frame to the worker or generate a virtual-clock reply."""
-        from robotics_bench.models.dynamicvla.streaming import release_generation
-
-        batch = self._batch(observation)
-        if batch is None:
-            return None
-        if self.use_worker:
-            batch["_sampling_steps"] = self.policy.config.num_steps
-            self.policy.q_in["obs"] = (batch, None)
-            return None
-
-        # Virtual replay waits for the host here without advancing simulation time.
-        indices = batch.pop("_window_indices", None)
-        started = time.perf_counter()
-        chunk = self._predict_poses(batch)[: self.policy.config.n_action_steps]
-        event = self.policy.generation_events[-1]
-        event["observation_indices"] = indices
-        release_generation(event, self.policy.config, started)
-        return dict(
-            episode_id=self.episode_id,
-            observation_index=observation["index"],
-            chunk_id=event["chunk_id"],
-            chunk=chunk,
-        )
-
-    def poll_chunk(self):
-        """Forward complete predictions independently of incoming camera frames."""
-        from robotics_bench.models.dynamicvla.streaming import check_worker
-
-        check_worker(self.policy)
-        try:
-            packet = self.policy.q_out.get_nowait()
-        except Empty:
-            return None
-        if packet["episode_id"] != self.episode_id:
-            return None
-        return dict(
-            episode_id=self.episode_id,
-            observation_index=packet["index"],
-            chunk_id=packet["chunk_id"],
-            chunk=self._absolute_poses(packet["actions"][:, 0]),
-        )
 
     @property
     def last_action_metadata(self):
-        return self.policy.last_action_metadata
+        return copy.deepcopy(getattr(self.policy, "last_action_metadata", None))
 
     def describe(self):
         result = {
             "engine": "dynamicvla",
             "checkpoint": str(self.checkpoint),
             "streaming": self.streaming,
-            "virtual": self.virtual,
             "rotation": self.rotation,
             "seed": self.seed,
             "device": self.device,
@@ -384,7 +213,7 @@ class DynamicVLAEngine:
 
     def finish_episode(self):
         """Wait for an in-flight generation and collect its evidence at terminal."""
-        if self.policy is not None and self.use_worker:
+        if self.policy is not None and self.streaming:
             from robotics_bench.models.dynamicvla.streaming import reset_episode
 
             self._record_events(reset_episode(self.policy, self.episode_id))

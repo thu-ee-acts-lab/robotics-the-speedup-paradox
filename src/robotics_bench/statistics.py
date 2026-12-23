@@ -6,17 +6,6 @@ time, model inference counts, or a measured speedup.
 """
 
 from collections.abc import Mapping
-import math
-
-
-def wilson(successes, count):
-    """Wilson 95% confidence interval for a nonempty sample of episodes."""
-    z = 1.959963984540054
-    p = successes / count
-    divisor = 1 + z * z / count
-    middle = (p + z * z / (2 * count)) / divisor
-    radius = z * math.sqrt(p * (1 - p) / count + z * z / (4 * count**2)) / divisor
-    return max(0.0, middle - radius), min(1.0, middle + radius)
 
 
 def _integer(value, name, *, positive=False):

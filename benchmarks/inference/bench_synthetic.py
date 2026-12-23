@@ -20,33 +20,37 @@ from __future__ import annotations
 
 import argparse
 import csv
+from dataclasses import dataclass
 from datetime import datetime, timezone
+from enum import Enum
+import importlib.util
 import json
+import logging
 import os
 from pathlib import Path
 from statistics import median
 import sys
 import time
-from types import SimpleNamespace
+from types import ModuleType, SimpleNamespace
 
 import torch
+import torch.nn.functional as F
 
 ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT / "src") not in sys.path:
     sys.path.insert(0, str(ROOT / "src"))
 
-from robotics_bench.models.cosmos.standalone import build_cosmos_net  # noqa: E402
+from robotics_bench.models.pir2.modeling_pir2 import PiR2Config, PiR2Model  # noqa: E402
+from robotics_bench.models.psi0.modeling_psi0 import Psi0Config, Psi0Model  # noqa: E402
 from robotics_bench.optimizations.config import OptimizationConfig, TACTIC_IDS  # noqa: E402
 from robotics_bench.optimizations.cosmos import optimize_cosmos  # noqa: E402
-from robotics_bench.optimizations.dynamicvla import optimize_dynamicvla, prepare_bf16  # noqa: E402
+from robotics_bench.optimizations.dynamicvla import optimize_dynamicvla  # noqa: E402
 from robotics_bench.optimizations.pi05 import optimize_pi05  # noqa: E402
 from robotics_bench.optimizations.pir2 import optimize_pir2  # noqa: E402
 from robotics_bench.optimizations.psi0 import optimize_psi0  # noqa: E402
 
 
 MODEL_CHOICES = (
-    "cosmos_robocasa",
-    "cosmos_libero",
     "cosmos_dit_robocasa",
     "cosmos_dit_libero",
     "pi05",
@@ -56,7 +60,6 @@ MODEL_CHOICES = (
     "pir2_dit_hit",
     "dynamicvla",
 )
-COSMOS_FULL_MODELS = ("cosmos_robocasa", "cosmos_libero")
 PSI0_MODELS = ("psi0", "psi0_sonic")
 PIR2_MODELS = ("pir2", "pir2_dit_hit")
 PROTOCOL_CHOICES = ("original", "lossless", "lossy")
@@ -220,6 +223,216 @@ def classify_cuda_kernel(name: str) -> str:
     return "other"
 
 
+def _install_cosmos_stubs_if_missing():
+    """Allow importing owned minimal_v4_dit.py on bare devices without cosmos_policy."""
+    if importlib.util.find_spec("cosmos_policy") is not None:
+        return
+
+    def _register(name: str, attrs: dict | None = None):
+        mod = sys.modules.get(name)
+        if mod is None:
+            mod = ModuleType(name)
+            mod.__path__ = []
+            sys.modules[name] = mod
+        if attrs:
+            for k, v in attrs.items():
+                setattr(mod, k, v)
+        return mod
+
+    for pkg in (
+        "cosmos_policy",
+        "cosmos_policy._src",
+        "cosmos_policy._src.imaginaire",
+        "cosmos_policy._src.imaginaire.utils",
+        "cosmos_policy._src.predict2",
+        "cosmos_policy._src.predict2.modules",
+        "cosmos_policy._src.predict2.networks",
+        "cosmos_policy._src.predict2.utils",
+    ):
+        _register(pkg)
+
+    def _sdpa_attention(q, k, v, backend="torch", **_kwargs):
+        out = F.scaled_dot_product_attention(
+            q.transpose(1, 2), k.transpose(1, 2), v.transpose(1, 2)
+        )
+        return out.transpose(1, 2).reshape(q.shape[0], q.shape[1], -1)
+
+    class _DataType(Enum):
+        IMAGE = "image"
+        VIDEO = "video"
+
+    @dataclass
+    class _SACConfig:
+        mode: str = "none"
+
+        def get_context_fn(self):
+            return None
+
+    class _DummyOp:
+        pass
+
+    class _WeightTrainingStat(torch.nn.Module):
+        pass
+
+    _register(
+        "cosmos_policy._src.predict2.utils.kv_cache",
+        {"AttentionOpWithKVCache": _DummyOp, "KVCacheConfig": _DummyOp},
+    )
+    _register("cosmos_policy._src.imaginaire.attention", {"attention": _sdpa_attention})
+    _register(
+        "cosmos_policy._src.imaginaire.utils", {"log": logging.getLogger("cosmos_stub")}
+    )
+    _register(
+        "cosmos_policy._src.imaginaire.utils.context_parallel",
+        {"split_inputs_cp": lambda x, *a, **kw: x},
+    )
+    _register("cosmos_policy._src.predict2.conditioner", {"DataType": _DataType})
+    _register(
+        "cosmos_policy._src.predict2.modules.neighborhood_attn",
+        {"NeighborhoodAttention": _DummyOp},
+    )
+    _register(
+        "cosmos_policy._src.predict2.networks.a2a_cp",
+        {"MinimalA2AAttnOp": _DummyOp, "NattenA2AAttnOp": _DummyOp},
+    )
+    _register(
+        "cosmos_policy._src.predict2.networks.model_weights_stats",
+        {"WeightTrainingStat": _WeightTrainingStat},
+    )
+    _register(
+        "cosmos_policy._src.predict2.networks.selective_activation_checkpoint",
+        {"SACConfig": _SACConfig},
+    )
+
+
+def _install_transformers_compat_shims():
+    """Backfill tiny transformers >=4.53 import symbols when running on 4.51.x."""
+    import transformers.utils as tf_utils
+
+    if not hasattr(tf_utils, "auto_docstring"):
+
+        def _auto_docstring(*args, **kwargs):
+            if len(args) == 1 and callable(args[0]) and not kwargs:
+                return args[0]
+
+            def _decorator(obj):
+                return obj
+
+            return _decorator
+
+        tf_utils.auto_docstring = _auto_docstring
+
+    if importlib.util.find_spec("transformers.masking_utils") is None:
+        mod = ModuleType("transformers.masking_utils")
+        mod.create_causal_mask = lambda *a, **kw: None
+        sys.modules["transformers.masking_utils"] = mod
+
+    if importlib.util.find_spec("transformers.modeling_layers") is None:
+        mod = ModuleType("transformers.modeling_layers")
+
+        class GradientCheckpointingLayer(torch.nn.Module):
+            gradient_checkpointing = False
+
+        mod.GradientCheckpointingLayer = GradientCheckpointingLayer
+        sys.modules["transformers.modeling_layers"] = mod
+
+
+def _install_lerobot_stubs_if_missing():
+    """Allow importing owned PI05Pytorch / DynamicVLA on bare devices without lerobot."""
+    _install_transformers_compat_shims()
+    if importlib.util.find_spec("lerobot") is not None:
+        return
+
+    def _register(name: str, attrs: dict | None = None):
+        mod = sys.modules.get(name)
+        if mod is None:
+            mod = ModuleType(name)
+            mod.__path__ = []
+            sys.modules[name] = mod
+        if attrs:
+            for k, v in attrs.items():
+                setattr(mod, k, v)
+        return mod
+
+    for pkg in (
+        "lerobot",
+        "lerobot.constants",
+        "lerobot.utils",
+        "lerobot.utils.utils",
+        "lerobot.configs",
+        "lerobot.configs.types",
+        "lerobot.optim",
+        "lerobot.optim.optimizers",
+        "lerobot.optim.schedulers",
+        "lerobot.policies",
+        "lerobot.policies.pi05",
+        "lerobot.policies.normalize",
+        "lerobot.policies.utils",
+    ):
+        _register(pkg)
+
+    _register(
+        "lerobot.constants",
+        {"ACTION": "action", "OBS_STATE": "observation.state"},
+    )
+    _register("lerobot.utils.utils", {"get_safe_dtype": lambda d, _dev: d})
+    _register("lerobot.policies.utils", {"populate_queues": lambda *a, **kw: None})
+
+    class _PreTrainedConfig:
+        @classmethod
+        def register_subclass(cls, _name):
+            def _dec(sub):
+                return sub
+
+            return _dec
+
+        def __post_init__(self):
+            pass
+
+    class _FeatureType(Enum):
+        VISUAL = "VISUAL"
+        STATE = "STATE"
+        ACTION = "ACTION"
+
+    class _NormalizationMode(Enum):
+        IDENTITY = "IDENTITY"
+        MEAN_STD = "MEAN_STD"
+
+    _register("lerobot.utils.import_utils", {"_transformers_available": True})
+    _register("lerobot.configs.policies", {"PreTrainedConfig": _PreTrainedConfig})
+    _register(
+        "lerobot.configs.types",
+        {
+            "FeatureType": _FeatureType,
+            "NormalizationMode": _NormalizationMode,
+            "PolicyFeature": SimpleNamespace,
+        },
+    )
+    _register("lerobot.optim.optimizers", {"AdamWConfig": SimpleNamespace})
+    _register(
+        "lerobot.optim.schedulers",
+        {"CosineDecayWithWarmupSchedulerConfig": SimpleNamespace},
+    )
+    _register("lerobot.policies.pi05.configuration_pi05", {"PI05Config": object})
+    _register(
+        "lerobot.policies.normalize",
+        {"Normalize": torch.nn.Identity, "Unnormalize": torch.nn.Identity},
+    )
+    _register(
+        "lerobot.policies.pretrained",
+        {"PreTrainedPolicy": torch.nn.Module, "T": object},
+    )
+    _register(
+        "lerobot.utils.constants",
+        {
+            "ACTION": "action",
+            "OBS_LANGUAGE_ATTENTION_MASK": "observation.language.attention_mask",
+            "OBS_LANGUAGE_TOKENS": "observation.language.tokens",
+            "OPENPI_ATTENTION_MASK_VALUE": -2.3819763e38,
+        },
+    )
+
+
 def build_variant_plan(
     model_name: str,
     *,
@@ -234,7 +447,6 @@ def build_variant_plan(
     is_psi0 = model_name in PSI0_MODELS
     is_pir2 = model_name in PIR2_MODELS
     is_dynamicvla = model_name == "dynamicvla"
-    is_cosmos_full = model_name in COSMOS_FULL_MODELS
     if precisions is None:
         selected_precisions = tuple(
             p for b, p in ((8, "int8"), (4, "int4")) if b in bits
@@ -359,20 +571,7 @@ def build_variant_plan(
             ("dit",) if model_name == "pir2_dit_hit" else ("vision", "text", "dit")
         )
     else:
-        vae_lossless = (
-            (
-                "vae_exact_prefix",
-                "vae_channels_last",
-                "vae_spatial_padding",
-                "vae_norm_fusion",
-                "vae_silu_fusion",
-                "vae_cuda_graph",
-            )
-            if is_cosmos_full
-            else ()
-        )
         lossless_sw = (
-            *vae_lossless,
             "modulation",
             "gated_residual",
             "cuda_graph",
@@ -574,8 +773,47 @@ def build_variant_plan(
     return plan
 
 
+def _build_cosmos_net(*, attn_backend: str, device: str):
+    _install_cosmos_stubs_if_missing()
+    from robotics_bench.models.cosmos import minimal_v4_dit as dit
+
+    if attn_backend == "auto":
+        backend = "transformer_engine" if dit._HAS_TRANSFORMER_ENGINE else "torch"
+    else:
+        backend = attn_backend
+
+    torch.manual_seed(0)
+    net = (
+        dit.MiniTrainDIT(
+            max_img_h=240,
+            max_img_w=240,
+            max_frames=128,
+            in_channels=16,
+            out_channels=16,
+            patch_spatial=2,
+            patch_temporal=1,
+            concat_padding_mask=True,
+            model_channels=2048,
+            num_blocks=28,
+            num_heads=16,
+            mlp_ratio=4.0,
+            atten_backend=backend,
+            crossattn_emb_channels=1024,
+            use_adaln_lora=True,
+            adaln_lora_dim=256,
+            pos_emb_cls="rope3d",
+            rope_enable_fps_modulation=False,
+        )
+        .eval()
+        .to(device=device, dtype=torch.bfloat16)
+    )
+    return dit, optimize_cosmos, backend, net
+
+
 def _build_cosmos_dit(model_name: str, *, steps: int, attn_backend: str, device: str):
-    dit, backend, net = build_cosmos_net(attn_backend=attn_backend, device=device)
+    dit, optimize_cosmos_fn, backend, net = _build_cosmos_net(
+        attn_backend=attn_backend, device=device
+    )
 
     t_latent = 11 if model_name == "cosmos_dit_robocasa" else 9
     h_latent, w_latent = 28, 28
@@ -622,52 +860,201 @@ def _build_cosmos_dit(model_name: str, *, steps: int, attn_backend: str, device:
         "tokens_per_step": t_latent * (h_latent // 2) * (w_latent // 2),
         "scope": "dit_only_no_vae",
     }
-    return call, lambda cfg: optimize_cosmos(wrapper, cfg), meta
-
-
-def _build_cosmos_full(model_name: str, *, steps: int, attn_backend: str, device: str):
-    from robotics_bench.models.cosmos.action_benchmark import CosmosAction
-
-    _, backend, net = build_cosmos_net(
-        attn_backend=attn_backend, device=device, conditioned=True
-    )
-    torch.manual_seed(1)
-    suite = model_name.removeprefix("cosmos_")
-    policy = CosmosAction(net, suite=suite, device=device, steps=steps)
-    t = policy.config.state_t
-    meta = {
-        "architecture": "Cosmos-Policy-Predict2-2B",
-        "attn_backend": backend,
-        "steps": steps,
-        "raw_video_shape": [1, 3, 1 + 4 * (t - 1), 224, 224],
-        "latent_shape": list(policy.noise.shape),
-        "condition_frames": policy.config.min_num_conditional_frames,
-        "tokens_per_step": t * 14 * 14,
-        "action_shape": [1, policy.horizon, 7],
-        "scope": "model_forward",
-        "forward_path": "Wan2.1.encode + conditioned DiT sampling",
-    }
-    return policy, lambda cfg: optimize_cosmos(policy, cfg), meta
+    return call, lambda cfg: optimize_cosmos_fn(wrapper, cfg), meta
 
 
 def _build_pi05(*, steps: int, device: str):
-    from robotics_bench.models.pi05.benchmark import build
+    _install_lerobot_stubs_if_missing()
+    from robotics_bench.models.pi05.modeling_pi05 import PI05Pytorch
 
-    model, call, meta = build(steps=steps, device=device)
+    cfg = SimpleNamespace(
+        paligemma_variant="gemma_2b",
+        action_expert_variant="gemma_300m",
+        dtype="bfloat16",
+        max_action_dim=32,
+        chunk_size=50,
+        n_action_steps=5,
+        num_inference_steps=steps,
+        min_period=4e-3,
+        max_period=4.0,
+        image_resolution=(224, 224),
+        compile_model=False,
+        compile_mode="default",
+        gradient_checkpointing=False,
+    )
+    torch.manual_seed(0)
+    model = PI05Pytorch(cfg).eval().to(device=device)
+
+    images = [
+        torch.randn(1, 3, 224, 224, device=device, dtype=torch.bfloat16),
+        torch.randn(1, 3, 224, 224, device=device, dtype=torch.bfloat16),
+        torch.zeros(1, 3, 224, 224, device=device, dtype=torch.bfloat16),
+    ]
+    img_masks = [
+        torch.ones(1, device=device, dtype=torch.bool),
+        torch.ones(1, device=device, dtype=torch.bool),
+        torch.zeros(1, device=device, dtype=torch.bool),
+    ]
+    tokens = torch.randint(1, 1000, (1, 200), device=device, dtype=torch.long)
+    masks = torch.ones(1, 200, device=device, dtype=torch.bool)
+    noise = torch.randn(1, cfg.chunk_size, cfg.max_action_dim, device=device)
+
+    def call():
+        with torch.inference_mode():
+            return model.sample_actions(
+                images, img_masks, tokens, masks, noise=noise, num_steps=steps
+            )
+
+    meta = {
+        "architecture": "PI0.5 (PaliGemma-2B + Gemma-300M Expert)",
+        "steps": steps,
+        "chunk_size": cfg.chunk_size,
+        "text_tokens": 200,
+        "scope": "full_policy_model",
+    }
     return call, lambda opt_cfg: optimize_pi05(model, opt_cfg), meta
 
 
 def _build_psi0(model_name: str, *, steps: int, device: str):
-    from robotics_bench.models.psi0.benchmark import build
+    """Build standalone Psi0 (Qwen3-VL-2B + 6-block Flow-Matching Action DiT)."""
+    cfg = (
+        Psi0Config.sonic() if model_name == "psi0_sonic" else Psi0Config.decoupled_wbc()
+    )
+    cfg.num_inference_steps = steps
+    torch.manual_seed(0)
+    model = Psi0Model(cfg).eval().to(device=device, dtype=torch.bfloat16)
 
-    model, call, meta = build(model_name, steps=steps, device=device)
+    patch_dim = (
+        3
+        * cfg.vision_temporal_patch_size
+        * cfg.vision_patch_size
+        * cfg.vision_patch_size
+    )
+    pixel_values = torch.randn(
+        cfg.num_vision_patches, patch_dim, device=device, dtype=torch.bfloat16
+    )
+    input_ids = torch.randint(
+        1, 1000, (1, cfg.text_seq_len), device=device, dtype=torch.long
+    )
+    visual_idx = torch.arange(
+        cfg.text_visual_start,
+        cfg.text_visual_start + cfg.num_visual_tokens,
+        device=device,
+        dtype=torch.long,
+    )
+    states = torch.randn(1, 1, cfg.odim, device=device, dtype=torch.bfloat16)
+    noise = torch.randn(
+        1, cfg.action_chunk_size, cfg.action_dim, device=device, dtype=torch.bfloat16
+    )
+
+    def call(stage_events=None):
+        with torch.inference_mode():
+            return model.predict_action(
+                pixel_values,
+                input_ids,
+                visual_idx,
+                states,
+                noise,
+                num_steps=steps,
+                stage_events=stage_events,
+            )
+
+    meta = {
+        "architecture": (
+            f"Psi0 ({'78-D SONIC' if model_name == 'psi0_sonic' else '36-D Decoupled-WBC'}: "
+            "Qwen3-VL-2B + 6L Dual-Stream Flow DiT)"
+        ),
+        "steps": steps,
+        "action_dim": cfg.action_dim,
+        "state_dim": cfg.odim,
+        "action_chunk_size": cfg.action_chunk_size,
+        "vision_patches": cfg.num_vision_patches,
+        "visual_tokens": cfg.num_visual_tokens,
+        "text_seq_len": cfg.text_seq_len,
+        "block_linears": model.block_linear_counts(),
+        "has_stage_events": True,
+        "scope": "full_policy_model",
+    }
     return call, lambda opt_cfg: optimize_psi0(model, opt_cfg), meta
 
 
 def _build_pir2(model_name: str, *, steps: int, device: str):
-    from robotics_bench.models.pir2.benchmark import build
+    """Build standalone piR2 (GR00T-N1.7-LIBERO: Qwen3-VL 24V+16L + 4L VLSA + 32L DiT)."""
+    cfg = PiR2Config.libero_spatial()
+    cfg.num_substeps = steps
+    torch.manual_seed(0)
+    model = PiR2Model(cfg).eval().to(device=device, dtype=torch.bfloat16)
 
-    model, call, meta = build(model_name, steps=steps, device=device)
+    patch_dim = (
+        3
+        * cfg.vision_temporal_patch_size
+        * cfg.vision_patch_size
+        * cfg.vision_patch_size
+    )
+    pixel_values = torch.randn(
+        cfg.num_vision_patches, patch_dim, device=device, dtype=torch.bfloat16
+    )
+    input_ids = torch.randint(
+        1, 1000, (1, cfg.text_seq_len), device=device, dtype=torch.long
+    )
+    visual_idx = torch.arange(
+        cfg.text_visual_start,
+        cfg.text_visual_start + cfg.num_visual_tokens,
+        device=device,
+        dtype=torch.long,
+    )
+    image_mask = torch.zeros(1, cfg.text_seq_len, device=device, dtype=torch.bool)
+    image_mask[0, visual_idx] = True
+    state = torch.randn(1, 1, cfg.max_state_dim, device=device, dtype=torch.bfloat16)
+    emb_id = torch.tensor([0], device=device, dtype=torch.long)
+    buf = torch.randn(
+        1, cfg.action_horizon, cfg.max_action_dim, device=device, dtype=torch.bfloat16
+    )
+    buf_t = torch.zeros(1, cfg.action_horizon, device=device, dtype=torch.bfloat16)
+    noise = torch.randn(
+        1, cfg.slide_steps, cfg.max_action_dim, device=device, dtype=torch.bfloat16
+    )
+    cached_vl = None
+    if model_name == "pir2_dit_hit":
+        with torch.inference_mode():
+            cached_vl = model.encode_vlm(pixel_values, input_ids, visual_idx).detach()
+
+    def call(stage_events=None):
+        with torch.inference_mode():
+            return model.predict_action(
+                pixel_values,
+                input_ids,
+                visual_idx,
+                image_mask,
+                state,
+                emb_id,
+                buf,
+                buf_t,
+                noise,
+                cached_vl_raw=cached_vl,
+                stage_events=stage_events,
+            )
+
+    meta = {
+        "architecture": (
+            "piR2 GR00T-N1.7-LIBERO "
+            + (
+                "(1-step Streaming DiT Cache-HIT)"
+                if model_name == "pir2_dit_hit"
+                else "(Qwen3-VL 24V+16L + 4L VLSA + 32L AlternateVLDiT, 1-step Streaming)"
+            )
+        ),
+        "steps": steps,
+        "action_horizon": cfg.action_horizon,
+        "vision_patches": cfg.num_vision_patches,
+        "visual_tokens": cfg.num_visual_tokens,
+        "text_seq_len": cfg.text_seq_len,
+        "block_linears": model.block_linear_counts(),
+        "has_stage_events": True,
+        "scope": "dit_cache_hit"
+        if model_name == "pir2_dit_hit"
+        else "full_policy_model",
+    }
     return call, lambda opt_cfg: optimize_pir2(model, opt_cfg), meta
 
 
@@ -676,9 +1063,7 @@ def _build_dynamicvla(*, steps: int, device: str):
     import transformers
     from transformers import Qwen2Config
 
-    from robotics_bench.models.lerobot_stubs import install_lerobot_stubs_if_missing
-
-    install_lerobot_stubs_if_missing()
+    _install_lerobot_stubs_if_missing()
     from robotics_bench.models.dynamicvla.configuration_dynamicvla import (
         DynamicVLAConfig,
     )
@@ -723,7 +1108,10 @@ def _build_dynamicvla(*, steps: int, device: str):
         )
         torch.manual_seed(0)
         model = VLAFlowMatching(cfg).eval().to(device=device)
-        prepare_bf16(model)
+        model.vlm_with_expert.to(dtype=torch.bfloat16)
+        model.state_proj.to(dtype=torch.bfloat16)
+        if hasattr(model, "mults_proj"):
+            model.mults_proj.to(dtype=torch.bfloat16)
     finally:
         transformers.AutoConfig.from_pretrained = orig_auto_cfg
         transformers.AutoTokenizer.from_pretrained = orig_auto_tok
@@ -750,7 +1138,7 @@ def _build_dynamicvla(*, steps: int, device: str):
         "image_shape": [1, 3, 512, 512],
         "lang_tokens": 48,
         "chunk_size": 50,
-        "scope": "model_forward",
+        "scope": "full_policy_model",
     }
     return call, apply_opt, meta
 
@@ -908,24 +1296,17 @@ def main(argv=None):
     if args.warmup < 1 or args.repeats < 3:
         raise ValueError("Require --warmup >= 1 and --repeats >= 3")
     os.environ["CUDA_VISIBLE_DEVICES"] = str(args.gpu)
-    if args.steps is not None and args.steps < 1:
-        raise ValueError("Use positive sampling steps")
-    if args.model in PIR2_MODELS and args.steps not in (None, 1):
-        raise ValueError("piR2 implements one streaming DiT update per call")
     if not torch.cuda.is_available():
+        raise RuntimeError("CUDA GPU is required for bench_synthetic.py")
         raise RuntimeError("CUDA GPU is required for bench_synthetic.py")
 
     out_dir = args.output_dir.expanduser().resolve()
     out_dir.mkdir(parents=True, exist_ok=True)
     device = "cuda:0"
-    steps = (
-        args.steps
-        if args.steps is not None
-        else (
-            1
-            if args.model in PIR2_MODELS
-            else (10 if args.model in ("pi05", "dynamicvla", *PSI0_MODELS) else 5)
-        )
+    steps = args.steps or (
+        1
+        if args.model in PIR2_MODELS
+        else (10 if args.model in ("pi05", "dynamicvla", *PSI0_MODELS) else 5)
     )
 
     if args.model == "pi05":
@@ -939,10 +1320,6 @@ def main(argv=None):
     elif args.model in PIR2_MODELS:
         call, apply_opt, model_meta = _build_pir2(
             args.model, steps=steps, device=device
-        )
-    elif args.model in COSMOS_FULL_MODELS:
-        call, apply_opt, model_meta = _build_cosmos_full(
-            args.model, steps=steps, attn_backend=args.attn_backend, device=device
         )
     else:
         call, apply_opt, model_meta = _build_cosmos_dit(

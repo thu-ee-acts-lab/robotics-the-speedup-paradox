@@ -24,38 +24,32 @@
 
 ---
 
-## 二、当前计时入口与历史范围
-
-[当前入口对照表](../benchmarks/inference/README.md#choosing-a-workload-for-a-new-device)列出了免权重计时范围。第 3.1、3.2 节的 Cosmos 完整策略结果来自历史版本。新的[独立计时脚本](../benchmarks/inference/latency.md)计量模型前向，包含条件掩码和状态注入，排除动作提取与 CPU 回传，需与历史数字分开记录。下方 Cosmos 命令只测 DiT，结果归入第 3.7 节。
-
-第 3.6 节的 DynamicVLA 使用单图和 50 动作配置。DOM 的双相机、双帧、20 动作策略请用[跨设备模型前向计时](../benchmarks/dynamic/dynamicvla_dom/README.md#profile-latency)，两者分开记录。
+## 二、标准复现与填表命令
 
 ### 2.1 Ampere / Ada (`SM8.0–8.9`，INT8 / INT4)
 
 按架构设置 `TORCH_CUDA_ARCH_LIST`（A100=`8.0`、RTX 3090=`8.6`、AGX Orin=`8.7`、RTX 4090 / 6000 Ada=`8.9`；Jetson AGX 请先执行 `sudo nvpmodel -m 0 && sudo jetson_clocks`）：
 
 ```bash
-# 1. Cosmos 纯 DiT，LIBERO 使用 cosmos_dit_libero
-CC=8.7
-device=agx-orin
-TORCH_CUDA_ARCH_LIST="$CC" MAX_JOBS=4 PYTHONPATH=src python benchmarks/inference/bench_synthetic.py \
-  --model cosmos_dit_robocasa --gpu 0 --tactics 0 1 --tiers 3 6 8 \
-  --warmup 3 --repeats 10 --output-dir runs/hw-bench/"$device"-cosmos-dit-robocasa
+# 1. Cosmos-RoboCasa / Cosmos-LIBERO 完整动作策略
+TORCH_CUDA_ARCH_LIST=<CC> MAX_JOBS=4 PYTHONPATH=src python benchmarks/inference/bench_synthetic.py \
+  --model cosmos_robocasa --gpu 0 --tactics 0 1 --tiers 3 6 8 \
+  --warmup 3 --repeats 10 --output-dir runs/hw-bench/<device>-cosmos-robocasa
 
-# 2. PI0.5，旧版 DynamicVLA 预设使用 dynamicvla
-TORCH_CUDA_ARCH_LIST="$CC" MAX_JOBS=4 PYTHONPATH=src python benchmarks/inference/bench_synthetic.py \
+# 2. PI0.5 / DynamicVLA
+TORCH_CUDA_ARCH_LIST=<CC> MAX_JOBS=4 PYTHONPATH=src python benchmarks/inference/bench_synthetic.py \
   --model pi05 --gpu 0 --tactics 0 --warmup 3 --repeats 10 \
-  --output-dir runs/hw-bench/"$device"-pi05
+  --output-dir runs/hw-bench/<device>-pi05
 
 # 3. Ψ₀（36-D 用 psi0，78-D SONIC 用 psi0_sonic）
-TORCH_CUDA_ARCH_LIST="$CC" MAX_JOBS=4 PYTHONPATH=src python benchmarks/inference/bench_synthetic.py \
+TORCH_CUDA_ARCH_LIST=<CC> MAX_JOBS=4 PYTHONPATH=src python benchmarks/inference/bench_synthetic.py \
   --model psi0 --gpu 0 --tactics 2 --warmup 3 --repeats 10 --profile \
-  --output-dir runs/hw-bench/"$device"-psi0
+  --output-dir runs/hw-bench/<device>-psi0
 
 # 4. πR²（完整 1V+1D 用 pir2，缓存 VLM 稳态 DiT 控制拍用 pir2_dit_hit）
-TORCH_CUDA_ARCH_LIST="$CC" MAX_JOBS=4 PYTHONPATH=src python benchmarks/inference/bench_synthetic.py \
+TORCH_CUDA_ARCH_LIST=<CC> MAX_JOBS=4 PYTHONPATH=src python benchmarks/inference/bench_synthetic.py \
   --model pir2 --gpu 0 --tactics 2 --warmup 3 --repeats 10 --profile \
-  --output-dir runs/hw-bench/"$device"-pir2
+  --output-dir runs/hw-bench/<device>-pir2
 ```
 
 ### 2.2 Blackwell / Jetson AGX Thor (`SM10.0–11.0`，FP8 E4M3 / MXFP8 / NVFP4 W4A4)
@@ -86,8 +80,8 @@ PYTHONPATH=src python benchmarks/inference/bench_synthetic.py \
 
 # 可选：开启单遍 MXFP8 prefill（M >= 128 自动走 block-32 MXFP8，对大 M 如 Cosmos DiT 收益显著）
 ROBOTICS_FP8_PREFILL_MXFP8_ROLES=all PYTHONPATH=src python benchmarks/inference/bench_synthetic.py \
-  --model cosmos_dit_robocasa --protocols lossy --precisions fp8 \
-  --warmup 3 --repeats 10 --profile --output-dir runs/hw-bench/thor-cosmos-dit-robocasa-mxfp8
+  --model cosmos_robocasa --protocols lossy --precisions fp8 \
+  --warmup 3 --repeats 10 --profile --output-dir runs/hw-bench/thor-cosmos-robocasa-mxfp8
 ```
 
 ---

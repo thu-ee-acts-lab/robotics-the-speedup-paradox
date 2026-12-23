@@ -86,9 +86,8 @@ Yujin Wang, Junli Chen, Yixuan Li, Shunan Dong, Huazhong Yang, Yongpan Liu, Hong
   - `--mapping fine`（默认）：保留连续分数延迟，在最多一个过渡物理步上按处理后执行器指令混合新旧动作，新旧候选共享同源控制噪声。
 - **§4.5 Predictive TISED 流程**：[`benchmarks/dynamic/kinetix/studies/latency_study.py`](benchmarks/dynamic/kinetix/studies/latency_study.py) 与 [`analyze_latency_study.py`](benchmarks/dynamic/kinetix/studies/analyze_latency_study.py) 执行 512 配对 seed 的“规划 → 核对 → 校准 → 冻结预测 → 留出验证 → 留出验证”闭环，覆盖 4 档硬件延迟档案（`local_ada`、`rtx3090`、`agx15`、`agx30`，见[硬件延迟档案](docs/kinetix-hardware-latencies.md)与[§4.5 研究指南](docs/kinetix-latency-study.md)）。
 
-### 4. DynamicVLA＋DOM
-
-[DOM](benchmarks/dynamic/dynamicvla_dom/README.md) 支持目标初速度倍率、额外等待、目标总时延和硬件时延表虚拟回放。流式执行时，仿真器按实际 40 ms 控制边界从动作块中选择有效指令。见[配对示例](docs/hands-on.md#dynamic)。
+### 4. 连续物理下的原生流式控制（DynamicVLA＋DOM）
+- **实现架构**：[`src/robotics_bench/dynamic/dynamicvla_dom/`](src/robotics_bench/dynamic/dynamicvla_dom/) 采用双进程 ZMQ 通信，隔离 PyTorch 模型客户端（[`client.py`](src/robotics_bench/dynamic/dynamicvla_dom/client.py) + [`engine.py`](src/robotics_bench/dynamic/dynamicvla_dom/engine.py)）与 Isaac Sim 仿真服务端（[`server.py`](src/robotics_bench/dynamic/dynamicvla_dom/server.py) + `native/`）。模型推理期间世界按 `0.04 s` 物理步以 hold-last 持续推进；消息携带 `(episode_id, observation_index)` 拒绝跨回合过期动作，并分别统计生成 chunk、实际应用 chunk 与控制步数。
 
 ### 5. TISED 多层级加速比分解与失败惩罚统计
 - **实现架构**：[`src/robotics_bench/statistics.py`](src/robotics_bench/statistics.py) 与 [`src/robotics_bench/summary.py`](src/robotics_bench/summary.py) 统一计算成功率、失败按预算惩罚的控制步数以及仅成功回合均值；[`tools/compare_speedups.py`](tools/compare_speedups.py) 相对固定 baseline 分别计算单次推理加速比、稳态 chunk 周期加速比、估算任务加速比与实测成功条件任务加速比（详见[加速比协议](docs/protocols/speedup-metrics.md)）。

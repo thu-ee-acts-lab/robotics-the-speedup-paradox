@@ -41,7 +41,7 @@
   "adaptations": [
     "Package-local imports; offline-only config/tokenizer/checkpoint loading.",
     "Keep local Transformers and SciPy compatibility changes; omit quantization experiments.",
-    "Add stream lifecycle/episode isolation and actual generation telemetry; use the indexed prefix merge from https://github.com/hzxie/DynamicVLA/commit/c1c70ac73a337cc46e30ce4a8ab9313634e4b653 and expire skipped control steps.",
+    "Add stream lifecycle/episode isolation and actual generation telemetry; preserve native indexed queue policy.",
     "Port raw observation preprocessing and scalar-first quaternion conversion."
   ]
 }

@@ -2,8 +2,6 @@
 
 在 LIBERO 套件上运行 Cosmos-Policy（`H=16`，支持 `sync`、`paper_async` 及 BF16/整数优化）。
 
-只测时延时，使用本 case 的 [profile_latency.py](profile_latency.py)。[免权重计时指南](../../inference/latency.md)列出输入、命令和结果格式。
-
 ## 运行
 
 在激活 Cosmos/LIBERO Python 环境后，通过命令行传入资源路径：

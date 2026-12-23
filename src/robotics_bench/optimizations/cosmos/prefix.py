@@ -103,11 +103,7 @@ def validate_wan_action_model(model, *, feature_name: str = "Condition-prefix re
         (config.state_t, config.min_num_conditional_frames)
     )
     if (
-        type(core).__module__
-        not in (
-            "cosmos_policy.tokenizers.wan2pt1",
-            "robotics_bench.models.cosmos.synthetic_wan_vae",
-        )
+        type(core).__module__ != "cosmos_policy.tokenizers.wan2pt1"
         or type(core).__name__ != "WanVAE_"
         or model.net.training
         or core.training

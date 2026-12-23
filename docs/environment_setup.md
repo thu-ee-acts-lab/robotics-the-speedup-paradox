@@ -39,7 +39,7 @@ export KINETIX_ANALYSIS_PYTHON="$ROBOTICS_REPO/.local/envs/analysis/bin/python"
 | Cosmos＋RoboCasa | 独立Cosmos栈、robosuite 1.5.1与RoboCasa fork | `cosmos_robocasa.resources.json` |
 | π0.5＋LIBERO | 兼容VLASH evaluator、LeRobot与LIBERO | `pi05_libero.resources.json` |
 | LingBot＋RoboTwin | 独立模型与SAPIEN/cuRobo环境 | `lingbot-robotwin.env` |
-| DynamicVLA＋DOM | 独立PyTorch与Isaac环境 | `DOM_ARGS` |
+| DynamicVLA＋DOM | 独立PyTorch与Isaac环境 | `dynamicvla-dom.env` |
 
 下表为已有静态实验使用的组合；安装时结合上游配方，并检查当前机器实际解析出的版本。
 
@@ -284,23 +284,18 @@ cd "$ROBOTICS_REPO"
 python3.11 -m venv .local/envs/dynamicvla
 .local/envs/dynamicvla/bin/python -m pip install \
   -r benchmarks/dynamic/dynamicvla_dom/requirements-model.txt
-export ROBOTICS_DOM_PYTHON=/path/to/isaacsim/python.sh
+cp -n benchmarks/dynamic/dynamicvla_dom/paths.env.example .local/dynamicvla-dom.env
+${EDITOR:-vi} .local/dynamicvla-dom.env
+source .local/dynamicvla-dom.env
+# Here ROBOTICS_DOM_PYTHON is Isaac's python.sh, as in the template.
 "$ROBOTICS_DOM_PYTHON" -m pip install \
   -r benchmarks/dynamic/dynamicvla_dom/requirements-simulator.txt
-DOM_ARGS=(
-  --model-python "$ROBOTICS_REPO/.local/envs/dynamicvla/bin/python"
-  --sim-python "$ROBOTICS_DOM_PYTHON"
-  --checkpoint /path/to/dynamicvla_checkpoint
-  --scene-dir /path/to/dom_scenes --object-dir /path/to/dom_objects
-  --env-cfg /path/to/scene.json --franka-usd /path/to/franka.usd
-  --model-gpu 0 --sim-gpu 1
-)
-bash benchmarks/dynamic/dynamicvla_dom/run.sh "${DOM_ARGS[@]}" \
-  --episodes 1 --seed 42 --streaming \
+bash benchmarks/dynamic/dynamicvla_dom/run.sh \
+  --model-gpu 0 --sim-gpu 1 --episodes 1 --seed 42 --streaming \
   --output-dir runs/dynamic/dynamicvla_dom/setup-001 --dry-run
 ```
 
-用 Bash 在同一终端填写路径，预检会打印两条启动命令。去掉 `--dry-run` 运行单回合。后续[速度与延迟对照](hands-on.md#dynamic)复用 `DOM_ARGS`。
+将 `ROBOTICS_DYNAMICVLA_PYTHON` 设为新模型环境 `bin/python` 的绝对路径，并填写其余六项。**运行后应看到：** 预检打印两个进程的命令；去掉 `--dry-run` 后在指定空闲GPU启动模型与模拟器，写出 `client.log`、`server.log`、`summary.md` 和MP4。用 `--no-record-video` 关闭视频。
 
 <a id="3-准备模型任务与资产"></a>
 ## 6. 资源位置与输出文件

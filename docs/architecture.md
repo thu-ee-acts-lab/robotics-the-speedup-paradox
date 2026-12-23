@@ -56,7 +56,7 @@ KINETIX 每次读取 symbolic 观测并预测 8 条动作，执行前 4 条后�
 
 ## DynamicVLA＋DOM原生执行路径
 
-[DOM 入口](../benchmarks/dynamic/dynamicvla_dom/README.md) 启动模型和 Isaac 两个进程。模型与预处理在 `models/dynamicvla`。流式模型返回完整动作块，[服务端队列](../src/robotics_bench/dynamic/dynamicvla_dom/protocol.py)按实际控制步选择动作。虚拟时延回放逐步交换观测，延迟期间执行旧块的有效后缀，队列耗尽时保持上一目标。两端消息带有回合和观测编号，避免跨回合混用动作。
+[DOM 入口](../benchmarks/dynamic/dynamicvla_dom/README.md) 启动模型和 Isaac 两个进程。模型、预处理和 streaming 队列在 `models/dynamicvla`，场景、控制和终止逻辑在 `dynamic/dynamicvla_dom/native`。两端消息带有回合和观测编号，避免跨回合混用动作。
 
 等待新动作时，世界继续按 0.04s 物理步推进。模型生成的 chunk、模拟器实际使用的 chunk 和控制步分别计数。SDK、模型与场景资产单独准备；源码的非商业条款见[第三方说明](../THIRD_PARTY_NOTICES.md)。
 

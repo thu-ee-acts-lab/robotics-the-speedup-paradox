@@ -24,34 +24,25 @@ ROOT = CASE_DIR.parents[1]
 for _path in (str(ROOT / "src"), str(CASE_DIR)):
     if _path not in sys.path:
         sys.path.insert(0, _path)
-import dom  # noqa: E402
 from breakdown import document, summarize  # noqa: E402
 from robotics_bench.optimizations.config import (  # noqa: E402
+    OptimizationConfig,
+    expand_switches,
     measurement_configurations,
 )
 from robotics_bench.optimizations.cosmos.progressive import cosmos_tier_variants  # noqa: E402
-from robotics_bench.optimizations.entry import add_arguments, configuration  # noqa: E402
+from robotics_bench.optimizations.entry import add_arguments  # noqa: E402
 
 
 def parser():
     p = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     p.add_argument(
         "--case",
-        choices=("pi05_libero", "cosmos_libero", "cosmos_robocasa", "dynamicvla_dom"),
+        choices=("pi05_libero", "cosmos_libero", "cosmos_robocasa"),
         required=True,
     )
     p.add_argument("--input", type=Path, required=True)
-    p.add_argument(
-        "--task", help="Instruction. DOM defaults to each input's JSON task."
-    )
-    p.add_argument("--metadata", type=Path, help="DOM JSON sidecar for --input")
-    p.add_argument("--profile-id", help="DOM hardware label for latency.csv")
-    p.add_argument("--rotation", choices=("euler", "rotvec", "quat"), default="euler")
-    p.add_argument(
-        "--dom-native",
-        action="store_true",
-        help="Time the unmodified DOM policy at its loaded precision only",
-    )
+    p.add_argument("--task", required=True)
     p.add_argument("--output-dir", type=Path, required=True)
     p.add_argument("--gpu", required=True)
     p.add_argument(
@@ -82,7 +73,7 @@ def parser():
         type=Path,
         help="Measure explicit variant configurations in one loaded-model cohort",
     )
-    p.add_argument("--steps", "--sampling-steps", type=int)
+    p.add_argument("--steps", type=int)
     p.add_argument("--seed", type=int, default=42)
     p.add_argument("--validation-seed", action="append", type=int)
     p.add_argument("--validation-input", action="append", type=Path, default=[])
@@ -138,8 +129,6 @@ def cosmos_engine_options(args):
 
 
 def load_runner(args, output):
-    if args.case == "dynamicvla_dom":
-        return dom.load_runner(args)
     if args.case == "pi05_libero":
         from lerobot.configs.policies import PreTrainedConfig
         from lerobot.policies.factory import make_pre_post_processors
@@ -221,14 +210,15 @@ def main(argv=None):
         raise ValueError(
             "Require repeats>=3, warmup>=1, nonnegative seed and positive steps"
         )
-    is_dom = args.case == "dynamicvla_dom"
-    if not is_dom and (args.metadata or args.profile_id or args.rotation != "euler"):
-        raise ValueError(
-            "--metadata, --profile-id and --rotation apply only to dynamicvla_dom"
-        )
-    if not is_dom and not args.task:
-        raise ValueError("--task is required for this case")
-    config = configuration(args, model=args.case.split("_")[0])
+    config = OptimizationConfig(
+        expand_switches(args.enable, args.preset),
+        args.precision,
+        tuple(
+            args.quant_scope or (("text",) if args.case == "pi05_libero" else ("dit",))
+        ),
+        args.integer_tactic,
+        args.quant_tier,
+    )
     variants = json.loads(args.variants.read_text()) if args.variants else None
     if args.progressive_tiers is not None and not args.progressive_sweep:
         raise ValueError("--progressive-tiers requires --progressive-sweep")
@@ -241,22 +231,6 @@ def main(argv=None):
     configurations = measurement_configurations(
         config, variants, allow_shared_variants=args.ablate_shared
     )
-    dom_baseline = (
-        is_dom and not config.enabled and config.precision == "bf16" and not variants
-    )
-    if args.dom_native and not dom_baseline:
-        raise ValueError("--dom-native requires dynamicvla_dom without optimizations")
-    if dom_baseline:
-        configurations = [("original", config)]
-    if is_dom:
-        for _, current in configurations:
-            current.validate_for_model("dynamicvla")
-            if set(current.scopes) - {"text", "expert"}:
-                raise ValueError("DynamicVLA supports only text and expert scopes")
-
-    def describe(current):
-        return {"precision": "native"} if args.dom_native else current.to_dict()
-
     output = args.output_dir.expanduser().resolve()
     output.mkdir(parents=True, exist_ok=False)
     os.environ.update(
@@ -271,21 +245,14 @@ def main(argv=None):
     input_paths = [
         path.expanduser().resolve() for path in [args.input, *args.validation_input]
     ]
-    if is_dom:
-        args.checkpoint = resource(args, "checkpoint", "ROBOTICS_DYNAMICVLA_CHECKPOINT")
-        inputs, windows = dom.load_inputs(
-            input_paths, args.checkpoint, args.task, args.metadata
-        )
-        args.task = windows[0]["task"]
-    else:
-        inputs = []
-        for path in input_paths:
-            with np.load(path, allow_pickle=False) as data:
-                inputs.append({k: data[k] for k in data.files})
+    inputs = []
+    for path in input_paths:
+        with np.load(path, allow_pickle=False) as data:
+            inputs.append({k: data[k].copy() for k in data.files})
     metadata = {
         "case": args.case,
-        "config": describe(config),
-        "configurations": [{"id": name, **describe(c)} for name, c in configurations],
+        "config": config.to_dict(),
+        "configurations": [{"id": name, **c.to_dict()} for name, c in configurations],
         "task": args.task,
         "input_paths": [str(path) for path in input_paths],
         "torch": torch.__version__,
@@ -313,9 +280,6 @@ def main(argv=None):
         ),
         "status": "running",
     }
-    if is_dom:
-        metadata["windows"] = windows
-        metadata["profile_id"] = args.profile_id or metadata["gpu"]
     (output / "manifest.json").write_text(json.dumps(metadata, indent=2) + "\n")
     call = apply = close = None
     records = []
@@ -381,11 +345,9 @@ def main(argv=None):
                             )
                     record = {
                         "id": name,
-                        "precision": "native"
-                        if args.dom_native
-                        else current.precision_label,
+                        "precision": current.precision_label,
                         "switches": list(current.enabled),
-                        "scopes": [] if args.dom_native else list(current.scopes),
+                        "scopes": list(current.scopes),
                         "tactic": current.tactic,
                         "quant_tier": current.quant_tier,
                         "samples_ms": samples,
@@ -398,8 +360,6 @@ def main(argv=None):
                         "coverage": deepcopy(coverage),
                         "recorded_at": datetime.now(timezone.utc).isoformat(),
                     }
-                    if is_dom:
-                        record["p95_ms"] = float(np.percentile(samples, 95))
                     signature = (
                         current.precision,
                         current.scopes if current.precision != "bf16" else (),
@@ -484,13 +444,6 @@ def main(argv=None):
             )
             (output / "profile-breakdown.json").write_text(
                 json.dumps(breakdown, indent=2) + "\n"
-            )
-        if is_dom:
-            dom.write_latencies(
-                output / "latency.csv",
-                metadata["profile_id"],
-                model_info["steps"],
-                records,
             )
         metadata["status"] = "completed"
     except BaseException as error:

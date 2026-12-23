@@ -1,11 +1,9 @@
 """Offline, two-process launcher for the native single-environment DOM case."""
 
 import argparse
-from copy import copy
+from collections import defaultdict
 from datetime import datetime, timezone
-from itertools import product
 import json
-import math
 import os
 from pathlib import Path
 import signal
@@ -14,104 +12,34 @@ import sys
 import time
 
 from robotics_bench.case_run import write_json
-from .protocol import observation_offsets, profile_latency, scale_object_speed
-from .results import lines as lines, read, summarize
+from robotics_bench.statistics import summarize_episodes
+
+
+def read(path):
+    return json.loads(Path(path).read_text())
 
 
 def parser():
     p = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
-    add_run_arguments(p)
-    p.add_argument("--env-cfg", required=True)
-    p.add_argument("--episodes", type=int, default=1)
-    p.add_argument("--seed", type=int, default=42)
-    p.add_argument(
-        "--hardware", "--profile-id", help="Select profile_id from a multi-platform CSV"
-    )
-    return p
-
-
-def add_run_arguments(p):
-    """Arguments shared by single-scene runs and multi-scene study plans."""
     for name in (
         "model-python",
         "sim-python",
         "checkpoint",
         "scene-dir",
         "object-dir",
+        "env-cfg",
         "franka-usd",
     ):
         p.add_argument("--" + name, required=True)
     p.add_argument("--output-dir", type=Path, required=True)
+    p.add_argument("--episodes", type=int, default=1)
+    p.add_argument("--seed", type=int, default=42)
     p.add_argument(
-        "--sampling-steps",
-        "--num-steps",
-        nargs="+",
-        type=int,
-        help="One or more sampling step counts. Multiple values reuse the session.",
-    )
-    p.add_argument(
-        "--object-speed-scale",
-        nargs="+",
-        type=float,
-        default=[1.0],
-        help="One or more initial velocity multipliers, crossed with sampling steps",
-    )
-    timing = p.add_mutually_exclusive_group()
-    timing.add_argument(
-        "--extra-delay-ms", type=float, help="Add wall time after CPU action readiness"
-    )
-    timing.add_argument(
-        "--target-latency-ms", type=float, help="Minimum wall time per generation"
-    )
-    timing.add_argument(
-        "--virtual-latency-ms",
-        "--latency-ms",
-        type=float,
-        help="Replay fixed policy latency in simulation time",
-    )
-    timing.add_argument(
-        "--latency-profile",
-        type=Path,
-        help="Virtual replay CSV: profile_id,sampling_steps,latency_ms",
-    )
-    p.add_argument(
-        "--episode-seed-mode",
-        action="store_true",
-        help="Pair model sampling with each simulator trial seed",
-    )
-    p.add_argument(
-        "--measure-inference",
-        action="store_true",
-        help="Synchronize and time model generation separately",
+        "--num-steps", type=int, help="Override native flow refinement steps"
     )
     p.add_argument("--rotation", choices=("euler", "rotvec", "quat"), default="euler")
     p.add_argument(
         "--streaming", action="store_true", help="Enable native DynamicVLA streaming"
-    )
-    p.add_argument(
-        "--parallel-start",
-        action="store_true",
-        help="Build the scene while the policy loads",
-    )
-    p.add_argument(
-        "--rendering-mode",
-        choices=("balanced", "performance"),
-        help="Isaac Lab rendering preset (default: balanced)",
-    )
-    p.add_argument(
-        "--on-demand-render",
-        action="store_true",
-        help="Render only the required virtual sequential observations (requires --no-record-video)",
-    )
-    p.add_argument(
-        "--rgb-only",
-        action="store_true",
-        help="Use RGB sensors and transmit only policy cameras",
-    )
-    p.add_argument(
-        "--fast-cache",
-        action="store_true",
-        help="Skip image preparation on sequential cache hits",
     )
     p.add_argument("--model-gpu", default="0")
     p.add_argument("--sim-gpu", default="1")
@@ -131,44 +59,10 @@ def add_run_arguments(p):
         action="store_true",
         help="Validate local paths and print commands; no GPU or output writes",
     )
+    return p
 
 
 def build_plan(args):
-    steps = args.sampling_steps or [None]
-    speeds = args.object_speed_scale
-    if len(steps) == len(speeds) == 1:
-        return _condition_plan(args, steps[0], speeds[0])
-    return build_sweep(args, product([args.hardware], steps, speeds))
-
-
-def build_sweep(args, grid):
-    """Share one worker pair across a scene's selected conditions."""
-    args = copy(args)
-    args.episode_seed_mode = True
-    conditions = []
-    profiles = {}
-    for hardware, n, speed in grid:
-        args.hardware = hardware
-        plan = _condition_plan(args, n, speed)
-        options = plan["options"]
-        name = f"s{options['sampling_steps']}-v{speed * 100:g}"
-        profile = profiles.setdefault(hardware, len(profiles))
-        if profile:
-            name = f"h{profile}-{name}"
-        if not conditions:
-            launch = plan
-        conditions.append(
-            dict(name=name, options=options, object_motion=plan["object_motion"])
-        )
-    if len({c["name"] for c in conditions}) != len(conditions):
-        raise ValueError("Duplicate sweep conditions")
-    for command in launch["commands"].values():
-        command.append("--sweep")
-    del launch["options"], launch["object_motion"]
-    return dict(**launch, conditions=conditions)
-
-
-def _condition_plan(args, steps, speed):
     paths = {
         key: str(Path(getattr(args, key)).expanduser().absolute())
         for key in (
@@ -186,29 +80,7 @@ def _condition_plan(args, steps, speed):
     config = read(Path(paths["checkpoint"]) / "config.json")
     if args.streaming and config.get("chunk_size") != config.get("n_action_steps"):
         raise ValueError("Native streaming requires chunk_size == n_action_steps")
-    sampling_steps = steps if steps is not None else config.get("num_steps", 10)
-    if sampling_steps < 1 or args.episodes < 1:
-        raise ValueError("Require positive sampling steps and episodes")
-    _, motion = scale_object_speed(read(paths["env_cfg"]), speed)
-    hardware = args.hardware
-    virtual_ms = args.virtual_latency_ms
-    if args.latency_profile:
-        profile = args.latency_profile.expanduser().resolve()
-        paths["latency_profile"] = str(profile)
-        hardware, virtual_ms = profile_latency(profile, hardware, sampling_steps)
-    elif hardware:
-        raise ValueError("--hardware requires --latency-profile")
-    delay_mode, delay_ms = "measured", 0.0
-    for mode, value in (
-        ("additive", args.extra_delay_ms),
-        ("target_total", args.target_latency_ms),
-        ("virtual", virtual_ms),
-    ):
-        if value is not None:
-            if not math.isfinite(value) or value < 0:
-                raise ValueError("Latency must be finite and nonnegative")
-            delay_mode, delay_ms = mode, value
-
+    read(paths["env_cfg"])
     output = args.output_dir.expanduser().absolute()
     if output.exists():
         raise ValueError(f"Output directory already exists: {output}")
@@ -247,32 +119,6 @@ def _condition_plan(args, steps, speed):
         "--headless",
         "--enable_cameras",
     ]
-    server.extend(["--object-speed-scale", str(speed)])
-    if args.rendering_mode:
-        server.extend(["--rendering_mode", args.rendering_mode])
-    if args.streaming:
-        server.append("--streaming")
-    if delay_mode == "virtual":
-        server.extend(
-            ["--virtual-latency-ms", str(delay_ms), "--step-timeout", str(args.timeout)]
-        )
-    if args.on_demand_render:
-        if delay_mode != "virtual" or args.streaming or args.record_video:
-            raise ValueError(
-                "--on-demand-render requires virtual sequential control and --no-record-video"
-            )
-        server.extend(["--render-offsets", *map(str, observation_offsets(config))])
-    if args.rgb_only:
-        cameras = [
-            key.removeprefix("observation.images.")
-            for key in config["input_features"]
-            if key.startswith("observation.images.")
-        ]
-        if not cameras:
-            raise ValueError("No policy cameras in checkpoint")
-        server.extend(["--policy-cameras", *cameras])
-    if args.parallel_start:
-        server.append("--parallel-start")
     if args.record_video:
         server.append("--record-video")
     client = [
@@ -295,21 +141,8 @@ def _condition_plan(args, steps, speed):
     ]
     if args.streaming:
         client.append("--streaming")
-    client.extend(["--num-steps", str(sampling_steps)])
-    if delay_mode == "virtual":
-        client.append("--virtual")
-    elif delay_mode == "target_total":
-        client.extend(["--target-latency-ms", str(delay_ms)])
-    elif delay_mode == "additive":
-        client.extend(["--extra-delay-ms", str(delay_ms)])
-    if args.fast_cache:
-        if args.streaming or delay_mode == "virtual":
-            raise ValueError("--fast-cache requires realtime sequential control")
-        client.append("--fast-cache")
-    if args.episode_seed_mode:
-        client.append("--episode-seed-mode")
-    if args.measure_inference:
-        client.append("--measure-inference")
+    if args.num_steps is not None:
+        client.extend(["--num-steps", str(args.num_steps)])
     source = Path(__file__).resolve().parents[3]
     env = {
         "PYTHONPATH": str(source),
@@ -319,33 +152,22 @@ def _condition_plan(args, steps, speed):
         "PYTHONUNBUFFERED": "1",
     }
     options = dict(
-        mode=("virtual" if delay_mode == "virtual" else "native")
-        + ("-streaming" if args.streaming else "-non-streaming"),
+        mode="native-streaming" if args.streaming else "native-non-streaming",
         episodes=args.episodes,
         seed=args.seed,
         rotation=args.rotation,
-        sampling_steps=sampling_steps,
-        object_speed_scale=speed,
-        delay_mode=delay_mode,
-        latency_ms=delay_ms,
-        hardware=hardware,
-        episode_seed_mode=args.episode_seed_mode,
-        measure_inference=args.measure_inference,
+        num_steps=args.num_steps
+        if args.num_steps is not None
+        else config.get("num_steps"),
         n_action_steps=config["n_action_steps"],
         action_horizon=config["chunk_size"],
         n_obs_steps=config["n_obs_steps"],
         record_video=args.record_video,
-        rendering_mode=args.rendering_mode or "balanced",
-        on_demand_render=args.on_demand_render,
-        parallel_start=args.parallel_start,
-        rgb_only=args.rgb_only,
-        fast_cache=args.fast_cache,
         model_gpu=args.model_gpu,
         sim_gpu=args.sim_gpu,
     )
     return dict(
         case_id="dynamicvla_dom",
-        object_motion=motion,
         status="planned",
         options=options,
         resources=paths,
@@ -356,6 +178,73 @@ def _condition_plan(args, steps, speed):
             server={**env, "CUDA_VISIBLE_DEVICES": args.sim_gpu},
         ),
     )
+
+
+def lines(path):
+    return [
+        json.loads(line) for line in Path(path).read_text().splitlines() if line.strip()
+    ]
+
+
+def summarize(output, expected_episodes):
+    output = Path(output)
+    episodes = lines(output / "episodes.jsonl")
+    if len(episodes) != expected_episodes or {
+        row["episode_id"] for row in episodes
+    } != set(range(expected_episodes)):
+        raise ValueError("Incomplete episode coverage")
+    generated = defaultdict(int)
+    seen = set()
+    for event in lines(output / "requests.jsonl"):
+        if event.get("kind") != "chunk_generated":
+            continue
+        key = event["episode_id"], event["chunk_id"]
+        if key in seen or event["episode_id"] not in range(expected_episodes):
+            raise ValueError("Duplicate or unknown chunk event identity")
+        seen.add(key)
+        generated[event["episode_id"]] += 1
+    for row in episodes:
+        if "applied_chunk_ids" in row:
+            ids = row["applied_chunk_ids"]
+            if len(set(ids)) != len(ids) or row["applied_chunks"] != len(ids):
+                raise ValueError("Applied chunk ledger is inconsistent")
+            if any((row["episode_id"], chunk_id) not in seen for chunk_id in ids):
+                raise ValueError("Applied chunk has no matching model generation event")
+    budgets = {row["task"]: row["max_primitive_steps"] for row in episodes}
+    if any(row["max_primitive_steps"] != budgets[row["task"]] for row in episodes):
+        raise ValueError("Per-task episode budgets differ")
+    stats = summarize_episodes(episodes, task_max_steps=budgets)["overall"]
+    successful = [row for row in episodes if row["success"]]
+    result = {
+        **stats,
+        "mean_chunks_success": sum(generated[row["episode_id"]] for row in successful)
+        / len(successful)
+        if successful
+        else None,
+        "generated_chunks": sum(generated.values()),
+        "mean_applied_chunks_success": sum(row["applied_chunks"] for row in successful)
+        / len(successful)
+        if successful and all("applied_chunks" in row for row in successful)
+        else None,
+    }
+    write_json(output / "summary.json", result)
+    write_json(
+        output / "coverage.json",
+        dict(
+            status="passed",
+            expected_episodes=expected_episodes,
+            completed_episodes=len(episodes),
+            successes=stats["successes"],
+        ),
+    )
+
+    def fmt(value):
+        return "N/A" if value is None else f"{value:.6f}"
+
+    (output / "summary.md").write_text(
+        f"# DynamicVLA + DOM native evaluation\n\nEpisodes: {len(episodes)}\n\nSuccess rate: {stats['success_rate']:.6f}\n\nMean generated chunks (successful episodes): {fmt(result['mean_chunks_success'])}\n\nMean applied chunks (successful episodes): {fmt(result['mean_applied_chunks_success'])}\n\nMean control steps (failure budget): {fmt(stats['failure_penalized']['mean_control_steps'])}\n\nMean control steps (successful episodes): {fmt(stats['successful_episodes']['mean_control_steps'])}\n"
+    )
+    return result
 
 
 def stop(process):
@@ -383,12 +272,7 @@ def execute(plan):
         "status": "running",
         "started_at": datetime.now(timezone.utc).isoformat(),
     }
-    sweep = "conditions" in plan
-    manifest_path = output / ("sweep-manifest.json" if sweep else "case-manifest.json")
-    if sweep:
-        for cell in plan["conditions"]:
-            (output / cell["name"]).mkdir()
-    write_json(manifest_path, manifest)
+    write_json(output / "case-manifest.json", manifest)
     processes = {}
     streams = []
     previous_sigterm = signal.getsignal(signal.SIGTERM)
@@ -415,26 +299,28 @@ def execute(plan):
                 env=env,
                 start_new_session=True,
             )
-        pending = dict(processes)
-        while pending:
-            for role, process in list(pending.items()):
-                code = process.poll()
-                if code is None:
-                    continue
-                if code != 0:
+        while any(process.poll() is None for process in processes.values()):
+            for role, process in processes.items():
+                status_path = output / f"{role}-status.json"
+                if status_path.exists() and read(status_path).get("status") == "failed":
                     raise RuntimeError(
-                        f"{role} exited with {code}; see {output / (role + '.log')}"
+                        f"{role} reported failure: {read(status_path).get('error')}"
                     )
-                status = read(output / f"{role}-status.json")
-                if status["status"] != "completed":
+                if process.poll() not in (None, 0):
                     raise RuntimeError(
-                        f"{role} did not complete: {status.get('error')}"
+                        f"{role} exited with {process.returncode}; see {output / (role + '.log')}"
                     )
-                del pending[role]
-            if pending:
-                time.sleep(0.5)
-        if not sweep:
-            summarize(output, plan["options"]["episodes"])
+            time.sleep(0.5)
+        for role, process in processes.items():
+            if process.returncode != 0:
+                raise RuntimeError(
+                    f"{role} exited with {process.returncode}; inspect worker log"
+                )
+        if read(output / "client-status.json")["status"] != "completed":
+            raise RuntimeError("Client did not complete")
+        if read(output / "server-status.json")["status"] != "completed":
+            raise RuntimeError("Server did not complete")
+        summarize(output, plan["options"]["episodes"])
         manifest["status"] = "completed"
     except BaseException as error:
         manifest.update(status="failed", error=str(error))
@@ -445,7 +331,7 @@ def execute(plan):
         for stream in streams:
             stream.close()
         manifest["finished_at"] = datetime.now(timezone.utc).isoformat()
-        write_json(manifest_path, manifest)
+        write_json(output / "case-manifest.json", manifest)
         signal.signal(signal.SIGTERM, previous_sigterm)
 
 
@@ -459,7 +345,7 @@ def main(argv=None):
             execute(plan)
             print(f"Completed: {plan['output_dir']}")
         return 0
-    except (ValueError, OSError, RuntimeError, KeyError) as error:
+    except (ValueError, OSError, RuntimeError) as error:
         print(f"ERROR: {error}", file=sys.stderr)
         return 1
 

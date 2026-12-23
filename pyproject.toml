@@ -36,4 +36,4 @@ pythonpath = ["src"]
 "robotics_bench.dynamic.kinetix.native.kinetix" = ["assets/*.png"]
 
 "robotics_bench.models.dynamicvla" = ["LICENSE", "PROVENANCE.json"]
-"robotics_bench.dynamic.dynamicvla_dom.native" = ["LICENSE", "ISAACLAB_LICENSE", "PROVENANCE.json", "ground.usda"]
+"robotics_bench.dynamic.dynamicvla_dom.native" = ["LICENSE", "ISAACLAB_LICENSE", "PROVENANCE.json"]

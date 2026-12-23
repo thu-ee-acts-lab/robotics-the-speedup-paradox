@@ -205,25 +205,29 @@ cat "$ROBOTICS_RUN/kinetix-grid/summary.md"
 
 论文§4.5请接着阅读[预测器case study](kinetix-latency-study.md)：完整准备零延迟s=1…5基线，校准固定策略延迟响应，冻结预测，再验证硬件映射条件，并逐项解释报告。
 
-### 4.2 DynamicVLA＋DOM
+### 4.2 DynamicVLA＋DOM：原生流式推理
 
-在同一个 Bash 会话中复用[环境指南](environment_setup.md)的 `DOM_ARGS`。以下命令在两个合成硬件档位下对比目标原速和 1.25 倍初速度，每个条件使用相同的两个 seed。
+DOM通过独立模型与Isaac进程评估持续推进的运动物体场景。在 `.local/dynamicvla-dom.env` 绑定checkpoint、场景、物体、测试JSON及Franka USD，然后比较两种原生调度：
 
 ```bash
-for speed in 1 1.25; do
-  for hw in synthetic_fast synthetic_slow; do
-    bash benchmarks/dynamic/dynamicvla_dom/run.sh "${DOM_ARGS[@]}" \
-      --streaming --sampling-steps 10 --object-speed-scale "$speed" \
-      --episodes 2 --seed 42 --episode-seed-mode --no-record-video \
-      --latency-profile benchmarks/dynamic/dynamicvla_dom/latency.synthetic.csv \
-      --hardware "$hw" --output-dir "$ROBOTICS_RUN/dom-$hw-$speed"
-  done
-done
+source .local/dynamicvla-dom.env
+# Select two idle GPUs for the model and simulator.
+bash benchmarks/dynamic/dynamicvla_dom/run.sh \
+  --model-gpu 0 --sim-gpu 1 --episodes 2 --seed 42 --num-steps 10 \
+  --output-dir "$ROBOTICS_RUN/dom-native" --dry-run
+
+bash benchmarks/dynamic/dynamicvla_dom/run.sh \
+  --model-gpu 0 --sim-gpu 1 --episodes 2 --seed 42 --num-steps 10 \
+  --output-dir "$ROBOTICS_RUN/dom-native"
+
+bash benchmarks/dynamic/dynamicvla_dom/run.sh \
+  --model-gpu 0 --sim-gpu 1 --episodes 2 --seed 42 --num-steps 10 --streaming \
+  --output-dir "$ROBOTICS_RUN/dom-streaming"
 ```
 
-跨设备比较时，用首回合的 `observations/000000-window.npz` 运行[模型前向计时](../benchmarks/dynamic/dynamicvla_dom/README.md#profile-latency)。将上例的时延表换成生成的 `latency.csv`，并指定对应的 `--hardware`。从 CPU 观测到动作可用的耗时另用[完整策略计时](../benchmarks/inference/README.md#dynamicvla-dom)测量。也可改用 `--virtual-latency-ms` 指定固定仿真时延。墙钟实验可选 `--extra-delay-ms` 或 `--target-latency-ms`，后者只补足生成耗时的差额并记录超时量。
+`server.log`／`client.log` 记录启动和执行；`effective-config.json` 记录时间参数；`episodes.jsonl` 记录结果；`requests.jsonl` 和 `episode-*-controls.jsonl` 记录chunk生成及消费。MP4默认开启。Streaming可能只执行预测块尾部或丢弃过期预测，因此生成chunk、应用chunk与控制步分别计数。
 
-仿真器按 40 ms 控制边界执行流式预测，跳过过期前缀。`summary.json` 的 `action_delay_sim_ms` 统计每块首次应用动作的延迟，`observation_age_sim_ms` 还计入后续动作和保持步。详见 [DOM 指南](../benchmarks/dynamic/dynamicvla_dom/README.md)。
+研究采样步数权衡时，保持streaming开启，在相同场景和seed下改变 `--num-steps`，使用新目录。独立控制延迟的网格实验使用第4.1节的KINETIX。完整运行参数见 [DOM指南](../benchmarks/dynamic/dynamicvla_dom/README.md)。
 
 <a id="hardware"></a>
 

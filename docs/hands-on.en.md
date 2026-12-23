@@ -205,25 +205,29 @@ For mapping sensitivity, repeat with `--mapping coarse` in a new directory. Coar
 
 For §4.5, go to the [predictor case study](kinetix-latency-study.en.md). It prepares a complete zero-delay s=1…5 baseline, calibrates fixed-policy delay response, freezes predictions, validates hardware-mapped conditions and explains each report field.
 
-### 4.2 DynamicVLA + DOM
+### 4.2 DynamicVLA + DOM: native streaming
 
-Use `DOM_ARGS` from the [environment guide](environment_setup.en.md#dynamicvla--dom) in the same Bash session. This example compares the original and 1.25× initial object velocity under two synthetic hardware profiles. Each invocation uses the same two seeds.
+DOM exercises a continuously advancing moving-object scene with separate model and Isaac processes. Configure `.local/dynamicvla-dom.env` with its checkpoint, scenes, objects, test JSON and Franka USD, then compare the two native schedules:
 
 ```bash
-for speed in 1 1.25; do
-  for hw in synthetic_fast synthetic_slow; do
-    bash benchmarks/dynamic/dynamicvla_dom/run.sh "${DOM_ARGS[@]}" \
-      --streaming --sampling-steps 10 --object-speed-scale "$speed" \
-      --episodes 2 --seed 42 --episode-seed-mode --no-record-video \
-      --latency-profile benchmarks/dynamic/dynamicvla_dom/latency.synthetic.csv \
-      --hardware "$hw" --output-dir "$ROBOTICS_RUN/dom-$hw-$speed"
-  done
-done
+source .local/dynamicvla-dom.env
+# Select two idle GPUs for the model and simulator.
+bash benchmarks/dynamic/dynamicvla_dom/run.sh \
+  --model-gpu 0 --sim-gpu 1 --episodes 2 --seed 42 --num-steps 10 \
+  --output-dir "$ROBOTICS_RUN/dom-native" --dry-run
+
+bash benchmarks/dynamic/dynamicvla_dom/run.sh \
+  --model-gpu 0 --sim-gpu 1 --episodes 2 --seed 42 --num-steps 10 \
+  --output-dir "$ROBOTICS_RUN/dom-native"
+
+bash benchmarks/dynamic/dynamicvla_dom/run.sh \
+  --model-gpu 0 --sim-gpu 1 --episodes 2 --seed 42 --num-steps 10 --streaming \
+  --output-dir "$ROBOTICS_RUN/dom-streaming"
 ```
 
-For device comparisons, run the [DOM forward profiler](../benchmarks/dynamic/dynamicvla_dom/README.md#profile-latency) on `observations/000000-window.npz` from the first episode. Use its `latency.csv` and the matching `--hardware` label. The [full policy benchmark](../benchmarks/inference/README.md#dynamicvla-dom) separately measures CPU observation to CPU actions. A fixed `--virtual-latency-ms` also works in simulation time. For wall-clock runs choose `--extra-delay-ms` or `--target-latency-ms` instead. The latter waits only for the remaining generation time and records overruns.
+Read `server.log` / `client.log` for startup and execution, `effective-config.json` for timing, `episodes.jsonl` for outcomes, and `requests.jsonl` / `episode-*-controls.jsonl` for chunk generation and consumption. MP4 recording defaults on. Streaming may execute a chunk tail or discard an expired prediction, so generated chunks, applied chunks and control steps are distinct counts.
 
-The simulator applies a streaming chunk at the first available 40 ms control boundary, skipping the expired prefix. In `summary.json`, `action_delay_sim_ms` counts the first applied action per chunk, while `observation_age_sim_ms` includes subsequent actions and holds. See the [DOM guide](../benchmarks/dynamic/dynamicvla_dom/README.md).
+To study the sampling-step trade-off, hold streaming enabled and repeat with another `--num-steps` value, the same scene/seeds and a new directory. Use KINETIX for the independently controlled latency grid in Section 4.1. See the [DOM guide](../benchmarks/dynamic/dynamicvla_dom/README.md) for complete runtime settings.
 
 <a id="hardware"></a>
 
