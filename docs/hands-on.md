@@ -22,7 +22,7 @@
 
 ## 2. 准备一次工作会话
 
-先按[统一环境指南](../environments/README.md)完成配置并[准备资源](environment_setup.md)。本页的小规模示例写入 `runs/hands-on`，重跑时换用新目录。完整扫描见[复现命令](reproduce.md)。
+先按[统一环境指南](environment_setup.en.md)完成配置并[准备资源](environment_setup.md)。本页的小规模示例写入 `runs/hands-on`，重跑时换用新目录。完整扫描见[复现命令](reproduce.md)。
 
 ```bash
 mkdir -p runs/hands-on

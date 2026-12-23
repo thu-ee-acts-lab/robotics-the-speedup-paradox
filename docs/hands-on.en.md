@@ -22,7 +22,7 @@ The examples use task subsets to make the workflow readable. Larger studies pres
 
 ## 2. Prepare a working session
 
-Follow [the launcher setup](../environments/README.md) and [prepare your case assets](environment_setup.en.md). These short examples use `runs/hands-on`. Choose a new directory when repeating a run. For paper-scale sweeps, see [Reproduction commands](reproduce.md).
+Follow the [environment and asset setup guide](environment_setup.en.md). These short examples use `runs/hands-on`. Choose a new directory when repeating a run. For paper-scale sweeps, see [Reproduction commands](reproduce.md).
 
 ```bash
 mkdir -p runs/hands-on

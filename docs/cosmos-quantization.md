@@ -33,7 +33,7 @@ The recipe keeps native DiT normalization and attention. Check a fusion against 
 
 Start with tactic `1` on the measured Ada setup (`TORCH_CUDA_ARCH_LIST=8.9`); benchmark tactics on the target device.
 
-Configure the case in the [reproduction launcher](../environments/README.md). Capture inputs with [capture_libero.py](../benchmarks/inference/capture/capture_libero.py) or [capture_robocasa.py](../benchmarks/inference/capture/capture_robocasa.py), using the actual reset instruction saved in its manifest.
+Configure the case in the [reproduction launcher](environment_setup.en.md). Capture inputs with [capture_libero.py](../benchmarks/inference/capture/capture_libero.py) or [capture_robocasa.py](../benchmarks/inference/capture/capture_robocasa.py), using the actual reset instruction saved in its manifest.
 
 ```bash
 ./repro policy cosmos_libero --gpu 0 \

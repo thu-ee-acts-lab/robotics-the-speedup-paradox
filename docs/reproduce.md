@@ -1,6 +1,6 @@
 # Reproducing the simulation experiments
 
-[Reproduction environment](../environments/README.md) · [Asset setup](environment_setup.en.md) · [Paper](https://arxiv.org/pdf/2606.28529v3) · [Metric definitions](protocols/speedup-metrics.md)
+[Environment and asset setup](environment_setup.en.md) · [YAML recipes](#custom-recipes) · [Paper](https://arxiv.org/pdf/2606.28529v3) · [Metric definitions](protocols/speedup-metrics.md)
 
 Pick an experiment and follow its steps in order. Each section lists the inputs you need and where to find the results.
 
@@ -14,18 +14,26 @@ Pick an experiment and follow its steps in order. Each section lists the inputs 
 | §4.4 | [Forward latency](#latency) | Model timing across devices |
 | §4.5 | [Predictive TISED](#predictor) | Predicted versus measured success rates |
 
-Complete the [one-time setup](../environments/README.md) for your case, then run the commands below from the repository root. Keep interpreter and asset paths in `.local/repro.json`. Choose idle GPU IDs for your machine.
+Complete the [one-time setup](environment_setup.en.md) for your case, then run the commands below from the repository root. Keep interpreter and asset paths in `.local/repro.json`. Choose idle GPU IDs for your machine.
 
 ### Choose a study
 
-[Study recipes](../configs/README.md) hold the experiment settings. The [task catalog](../configs/tasks.yaml) lists the available inputs across all six cases. Use `--all-tasks` to expand the task set explicitly.
+Each [YAML recipe](../configs/studies/) sets the experiment parameters. The [task catalog](../configs/tasks.yaml) lists 306 tasks and scenes across six cases. LIBERO IDs start at zero within each suite. The list describes selectable tasks and does not establish checkpoint coverage.
 
 ```bash
 ./repro study list
 ./repro study tasks
 ```
 
-Each study writes to `runs/studies/NAME/`. Repeat a run to resume, or supply a new `--output-dir` for an independent run. The launch terminal displays progress and ETA. Video is off by default. [Record one episode](#video) separately.
+Use `plan` for an offline preview or add `--json` for structured output. The [custom recipe example](#custom-recipes) shows how to change a sweep. The launch terminal displays progress and ETA. Video is off by default. [Record one episode](#video) separately.
+
+### Run and resume
+
+Repeat the same run command to resume. Use `--dry-run` to preview commands without checking assets. Use `./repro run CASE --dry-run` with the case arguments for an asset check.
+
+The default directory is `runs/studies/NAME/`. Status and report read the saved plan. Independent points keep separate attempt directories and a `status.json` file. The launcher rechecks completed results before reuse. DOM and Predictive TISED use their own schedulers and reports.
+
+Use the same `--output-dir DIR` for run, status and report. Choose a new directory after changing parameter values, resource bindings or video settings. Reordering keys in a timing recipe’s `fixed` section preserves completed results. Changing the sampling step order changes the workload.
 
 <a id="robocasa"></a>
 ## Cosmos + RoboCasa
@@ -53,7 +61,14 @@ The [recipe](../configs/studies/static_quantization.yaml) pairs every quantized 
 
 ### 3. Run the comparison
 
-For a smaller run, append `--select task=TurnOffMicrowave --select quant_tier=5`. The runner includes that task's baseline and checks the initial state, scene XML and instruction before each candidate rollout.
+For a smaller run, select a task and tier. The runner includes the matching baseline and checks the initial state, scene XML and instruction before each candidate rollout.
+
+```bash
+./repro study run static_quantization --gpu 0 \
+  --select task=TurnOffMicrowave --select quant_tier=5
+```
+
+Omit the filters to run the full comparison or fill in the remaining points.
 
 ```bash
 ./repro study run static_quantization --gpu 0
@@ -206,7 +221,7 @@ Use the same [timing recipe](../configs/studies/hardware_latency.yaml) on each d
 
 ### RoboCasa timing
 
-Choose a distinct profile ID for each device and power setting. This example uses three cameras and five sampling steps. For DynamicVLA, use the [captured window](#dom-timing).
+Choose a distinct profile ID for each device and power setting. Use the same ID for run, status and report. Timing studies store results in `runs/studies/NAME/PROFILE_ID/`. This example uses three cameras and five sampling steps. For DynamicVLA, use the [captured window](#dom-timing).
 
 ```bash
 ./repro study run hardware_latency --select case=cosmos_robocasa \
@@ -231,7 +246,7 @@ Each completed attempt contains raw samples in `measurements.json` and medians i
 
 ### Compare optimization protocols
 
-The [synthetic benchmark](../configs/studies/cross_device_inference.yaml) compares original BF16, optimized BF16 and quantized variants. Bind the [inference runtime](../environments/README.md#additional-scripts) before running. See the [hardware guide](cross-device-inference-benchmarks.md) for build requirements.
+The [synthetic benchmark](../configs/studies/cross_device_inference.yaml) compares original BF16, optimized BF16 and quantized variants. Bind the [inference runtime](environment_setup.en.md#additional-scripts) before running. See the [hardware guide](cross-device-inference-benchmarks.md) for build requirements.
 
 ```bash
 ./repro study plan cross_device_inference --select model=cosmos_robocasa
@@ -289,3 +304,52 @@ Record a separate example to keep video encoding out of the sweep. For [RoboCasa
 ```
 
 For DOM, add `--record-video` to the [single-episode command](#dom) and change its output directory to `runs/repro/video-dom`. For a full DOM-CR study, add `--record-video` to the first `study run` command and keep it when resuming.
+
+## Custom recipes
+
+Use `--all-tasks` to expand the task set before filtering. This uses a separate default directory ending in `-all`. Keep the flag for run, status and report. To make this selection permanent, set the task field to `all` in a copy of the recipe.
+
+```bash
+./repro study tasks --case cosmos_robocasa
+./repro study plan static_quantization --all-tasks --select task=OpenDrawer
+```
+
+| Recipe | Task selection in YAML | What a full selection expands |
+| --- | --- | --- |
+| [static_quantization](../configs/studies/static_quantization.yaml) | `tasks` | 24 RoboCasa tasks, each paired with its own baseline |
+| [static_async](../configs/studies/static_async.yaml) | `fixed.suite` | Five π0.5 suites. Episode counts apply per suite and setting |
+| [cosmos_libero_pilot](../configs/studies/cosmos_libero_pilot.yaml) | `fixed.suite`, `fixed.task_id` | 40 tasks across the four Cosmos suites |
+| [lingbot_baseline](../configs/studies/lingbot_baseline.yaml) | `tasks` | 50 RoboTwin tasks with native seed filtering |
+| [kinetix_latency](../configs/studies/kinetix_latency.yaml) | `fixed.levels` | 12 levels with the same sampling counts and delays |
+| [predictive_tised](../configs/studies/predictive_tised.yaml) | `fixed.levels` | 12 levels with independent calibration per task |
+| [dynamic_sampling](../configs/studies/dynamic_sampling.yaml) | Optional `tasks` list of scene filenames | 90 DOM test scenes. Omitting `tasks` uses the native DOM-CR `1-1_*.json` selection |
+
+List DOM scene filenames from the [catalog](../configs/tasks.yaml) in `tasks` and supply the directory with `--tests-dir`. Timing studies select a case or model instead of simulator tasks. See [forward latency](#latency) for both timing recipes.
+
+### Edit a sweep
+
+Copy a recipe and keep machine paths and device IDs in the [local settings](environment_setup.en.md#2-choose-a-runtime) or the run command.
+
+```bash
+mkdir -p .local/studies
+cp configs/studies/static_async.yaml .local/studies/my_overlap.yaml
+```
+
+For static studies, `fixed` applies to every point. The runner evaluates `baseline` once per task or suite and combines the choices in `sweep`. Keep fixed fields out of the sweep. Replace the baseline and sweep sections with the following to compare two overlap depths.
+
+```yaml
+baseline: {schedule: sync, overlap_actions: 0}
+sweep:
+  schedule: paper_async
+  overlap_actions: [1, 3]
+```
+
+```bash
+./repro study plan .local/studies/my_overlap.yaml
+```
+
+For a KINETIX grid, each `profiles_ms` row pairs delays with sampling counts in order.
+
+For the predictor, edit `calibration.fine_ms` and `calibration.coarse_ms` in a copy of the [recipe](../configs/studies/predictive_tised.yaml). Keep the s=5 anchor. Start each grid at zero and specify at least three increasing, distinct effective delays covering the hardware profiles. Set `include_coarse: true` to add coarse calibration and validation. The planner reuses equivalent conditions and excludes calibration overlaps from holdout scores.
+
+Use `--select` for static points, pilot tasks and grid profile IDs. Task identifier sources are listed in [tasks.yaml](../configs/tasks.yaml).

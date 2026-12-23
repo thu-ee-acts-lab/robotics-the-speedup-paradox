@@ -2,7 +2,7 @@
 
 [环境配置](../../docs/environment_setup.md) · [分步实验](../../docs/hands-on.md#static)
 
-在仓库根目录用 [`./repro`](../../environments/README.md) 启动实验。解释器与资产路径使用 `.local/repro.json`，显式命令行参数优先。
+在仓库根目录用 [`./repro`](../../docs/environment_setup.en.md) 启动实验。解释器与资产路径使用 `.local/repro.json`，显式命令行参数优先。
 
 | case | 模型与模拟器 | 入口 |
 | --- | --- | --- |

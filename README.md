@@ -11,7 +11,7 @@
 Yujin Wang, Junli Chen, Yixuan Li, Shunan Dong, Huazhong Yang, Yongpan Liu, Hongyang Jia
 
 
-[Paper PDF](https://arxiv.org/pdf/2606.28529) · [Citation](#citation) · [Environment setup](environments/README.md) · [Reproduction commands](docs/reproduce.md) · [Hands-on](docs/hands-on.en.md) · [§4.5 predictor](docs/kinetix-latency-study.en.md) · [Contributing](CONTRIBUTING.md)
+[Paper PDF](https://arxiv.org/pdf/2606.28529) · [Citation](#citation) · [Environment setup](docs/environment_setup.en.md) · [Reproduction commands](docs/reproduce.md) · [Hands-on](docs/hands-on.en.md) · [§4.5 predictor](docs/kinetix-latency-study.en.md) · [Contributing](CONTRIBUTING.md)
 
 Run embodied policies in simulation and compare inference optimizations. The project includes model engines, low-precision operators and experiment scripts for the paper above. Keep the model and task fixed, then compare how quantization, asynchronous execution and sampling steps affect inference time, task success and action count.
 
@@ -100,7 +100,7 @@ The codebase maps each major experimental module in the paper to a dedicated, de
 
 ### 1. Set up the shared tools
 
-Use Python 3.10+ and uv, or follow the [Conda setup](environments/README.md#1-bootstrap-on-linux-x86-64). The CPU smoke check uses synthetic data and needs no GPU or checkpoint.
+Use Python 3.10+ and uv, or follow the [Conda setup](docs/environment_setup.en.md#bootstrap-on-linux-x86-64). The CPU smoke check uses synthetic data and needs no GPU or checkpoint.
 
 ```bash
 git clone https://github.com/thu-ee-acts-lab/robotics-the-speedup-paradox.git
@@ -115,7 +115,7 @@ cd robotics-the-speedup-paradox
 
 ### 2. Choose an experiment
 
-Run `./repro init` once and edit the paths for your case in `.local/repro.json`. Follow the [runtime guide](environments/README.md#3-choose-a-case) for model dependencies, simulator assets and existing Conda or venv interpreters.
+Run `./repro init` once and edit the paths for your case in `.local/repro.json`. Follow the [runtime guide](docs/environment_setup.en.md#2-choose-a-runtime) for model dependencies, simulator assets and existing Conda or venv interpreters.
 
 | Experiment | Setup or check | Run guide |
 | --- | --- | --- |
@@ -126,7 +126,7 @@ Run `./repro init` once and edit the paths for your case in `.local/repro.json`.
 | KINETIX | `./repro setup kinetix` | [`./repro run kinetix`](docs/reproduce.md#kinetix) |
 | DynamicVLA + DOM | `./repro setup dynamicvla_dom` | [`./repro run dynamicvla_dom`](docs/reproduce.md#dom) |
 
-Choose from the [task catalog](configs/tasks.yaml) and use [YAML studies](configs/README.md) to plan or resume a sweep.
+Choose from the [task catalog](configs/tasks.yaml) and use [YAML studies](docs/reproduce.md#choose-a-study) to plan or resume a sweep.
 
 ```bash
 ./repro study tasks

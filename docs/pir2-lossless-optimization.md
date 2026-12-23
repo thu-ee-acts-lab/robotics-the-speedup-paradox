@@ -34,7 +34,7 @@
 
 ### 3.1 Ampere / Ada（`SM8.0–8.9`，`INT8 / INT4`）
 
-Bind `python.inference` in [the launcher settings](../environments/README.md#additional-scripts) to the target device’s benchmark environment.
+Bind `python.inference` in [the launcher settings](environment_setup.en.md#additional-scripts) to the target device’s benchmark environment.
 
 ```bash
 # 完整 1-VLM + 1-DiT（三协议 + 算子 breakdown）

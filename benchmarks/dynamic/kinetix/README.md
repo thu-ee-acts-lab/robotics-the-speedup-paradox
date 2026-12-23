@@ -15,7 +15,7 @@
 
 ## 运行
 
-[Runtime setup](../../../environments/README.md) · [Reproduction guide](../../../docs/reproduce.md)
+[Runtime setup](../../../docs/environment_setup.en.md) · [Reproduction guide](../../../docs/reproduce.md)
 
 ```bash
 ./repro doctor kinetix

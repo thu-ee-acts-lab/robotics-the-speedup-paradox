@@ -1,6 +1,6 @@
 # 独立模型计时 / Per-case latency profiling
 
-在仓库根目录用 [`./repro profile`](../../environments/README.md) 选择实验环境。每个脚本只负责一个 case，可独立运行。计时默认随机初始化，只用于速度研究。评估动作质量或任务成功率仍需训练权重。
+在仓库根目录用 [`./repro profile`](../../docs/environment_setup.en.md) 选择实验环境。每个脚本只负责一个 case，可独立运行。计时默认随机初始化，只用于速度研究。评估动作质量或任务成功率仍需训练权重。
 
 Use the [forward latency recipe](../../configs/studies/hardware_latency.yaml) across devices. The individual scripts still accept `measure` and `merge`. Random initialization is for timing only. No simulator or trained weights are required for these measurements.
 
@@ -39,7 +39,7 @@ Select one case from the plan. Add `--dry-run` to inspect the generated command 
   --profile-id device_a --gpu 0
 ```
 
-For DynamicVLA, supply the same [DOM window and sidecar](../../docs/reproduce.md#dom-timing) on each device. Bind `python.inference` for Ψ₀ and πR², and `lingbot-source` for LingBot in the [launcher settings](../../environments/README.md). Change model options in a copy of the recipe.
+For DynamicVLA, supply the same [DOM window and sidecar](../../docs/reproduce.md#dom-timing) on each device. Bind `python.inference` for Ψ₀ and πR², and `lingbot-source` for LingBot in the [launcher settings](../../docs/environment_setup.en.md). Change model options in a copy of the recipe.
 
 ```bash
 ./repro study status hardware_latency --profile-id device_a

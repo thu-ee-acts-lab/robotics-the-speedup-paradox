@@ -10,7 +10,7 @@
 
 Yujin Wang, Junli Chen, Yixuan Li, Shunan Dong, Huazhong Yang, Yongpan Liu, Hongyang Jia
 
-[论文 PDF](https://arxiv.org/pdf/2606.28529) · [引用](#citation) · [环境配置](environments/README.md) · [Reproduction commands](docs/reproduce.md) · [实验实操](docs/hands-on.md) · [§4.5预测器](docs/kinetix-latency-study.md) · [贡献指南](CONTRIBUTING.md)
+[论文 PDF](https://arxiv.org/pdf/2606.28529) · [引用](#citation) · [环境配置](docs/environment_setup.en.md) · [Reproduction commands](docs/reproduce.md) · [实验实操](docs/hands-on.md) · [§4.5预测器](docs/kinetix-latency-study.md) · [贡献指南](CONTRIBUTING.md)
 
 这个项目提供论文使用的模型推理引擎、低精度算子和仿真实验脚本。你可以固定模型和任务，比较量化、异步执行和采样步数对推理时间、任务成功率及动作数量的影响。
 
@@ -99,7 +99,7 @@ Yujin Wang, Junli Chen, Yixuan Li, Shunan Dong, Huazhong Yang, Yongpan Liu, Hong
 
 ### 1. 安装并检查公共环境
 
-先安装 Python 3.10+ 和 uv，或使用 [Conda 启动环境](environments/README.md#1-bootstrap-on-linux-x86-64)。以下检查使用合成数据，无需 GPU 和模型权重。
+先安装 Python 3.10+ 和 uv，或使用 [Conda 启动环境](docs/environment_setup.en.md#bootstrap-on-linux-x86-64)。以下检查使用合成数据，无需 GPU 和模型权重。
 
 ```bash
 git clone https://github.com/thu-ee-acts-lab/robotics-the-speedup-paradox.git
@@ -114,7 +114,7 @@ cd robotics-the-speedup-paradox
 
 ### 2. 选择实验
 
-首次运行 `./repro init` 后，在 `.local/repro.json` 填写所选实验的路径。按[环境指南](environments/README.md#3-choose-a-case)准备对应的模型与模拟器。已有的 Conda 或 venv 解释器可以直接绑定。
+首次运行 `./repro init` 后，在 `.local/repro.json` 填写所选实验的路径。按[环境指南](docs/environment_setup.en.md#2-choose-a-runtime)准备对应的模型与模拟器。已有的 Conda 或 venv 解释器可以直接绑定。
 
 | 实验 | 环境命令 | 复现步骤 |
 | --- | --- | --- |
@@ -125,7 +125,7 @@ cd robotics-the-speedup-paradox
 | KINETIX | `./repro setup kinetix` | [`./repro run kinetix`](docs/reproduce.md#kinetix) |
 | DynamicVLA + DOM | `./repro setup dynamicvla_dom` | [`./repro run dynamicvla_dom`](docs/reproduce.md#dom) |
 
-从[统一任务清单](configs/tasks.yaml)选择任务，使用 [YAML 配方](configs/README.md) 规划和执行扫描。
+从[统一任务清单](configs/tasks.yaml)选择任务，使用 [YAML 配方](docs/reproduce.md#choose-a-study) 规划和执行扫描。
 
 ```bash
 ./repro study tasks

@@ -182,7 +182,7 @@ with optimize_psi0(model, opt_cfg) as report:
 
 ## 六、复现与验证命令
 
-Bind `python.inference` in [the launcher settings](../environments/README.md#additional-scripts) to the target device’s benchmark environment.
+Bind `python.inference` in [the launcher settings](environment_setup.en.md#additional-scripts) to the target device’s benchmark environment.
 
 ```bash
 # 1. 仅复现 original 与 lossless 协议计时及算子 profile（RTX / Ampere / Ada）

@@ -5,7 +5,7 @@
 <a id="environments-and-resources"></a>
 ## 运行
 
-[Runtime setup](../../../environments/README.md) · [DOM-CR walkthrough](../../../docs/reproduce.md#dom)
+[Runtime setup](../../../docs/environment_setup.en.md) · [DOM-CR walkthrough](../../../docs/reproduce.md#dom)
 
 ```bash
 ./repro doctor dynamicvla_dom

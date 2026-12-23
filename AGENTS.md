@@ -8,7 +8,7 @@ Cosmos＋RoboCasa使用三相机、H=32及独立robosuite1.5.1环境，reset后�
 
 ## 复现入口
 
-后续复现实验和面向用户的命令示例统一使用仓库根目录的 [`./repro`](environments/README.md)。先用 `./repro doctor <case>` 检查环境，解释器与资源路径保存在本地 `.local/repro.json`。批量实验以 [YAML 配方](configs/README.md)和 [任务清单](configs/tasks.yaml) 为准，使用 `./repro study`。单次实验用 `./repro run`、`./repro profile` 和对应研究子命令，辅助脚本用 `./repro python <runtime>`。安装第三方 SDK、开发检查和 CI 保留各自的命令。复现手册以 [docs/reproduce.md](docs/reproduce.md) 为准，用英文分步说明目标和输出，命令分成可复制的小段，避免依赖临时导出的环境变量。
+后续复现实验和面向用户的命令示例统一使用仓库根目录的 [`./repro`](docs/environment_setup.en.md)。先用 `./repro doctor <case>` 检查环境，解释器与资源路径保存在本地 `.local/repro.json`。批量实验以 [YAML 配方](docs/reproduce.md#choose-a-study)和 [任务清单](configs/tasks.yaml) 为准，使用 `./repro study`。单次实验用 `./repro run`、`./repro profile` 和对应研究子命令，辅助脚本用 `./repro python <runtime>`。安装第三方 SDK、开发检查和 CI 保留各自的命令。复现手册以 [docs/reproduce.md](docs/reproduce.md) 为准，用英文分步说明目标和输出，命令分成可复制的小段，避免依赖临时导出的环境变量。
 
 ## 开始工作
 

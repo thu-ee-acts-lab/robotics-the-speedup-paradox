@@ -18,7 +18,7 @@ Start with the [hands-on timing example](../../docs/hands-on.en.md#hardware) or 
 
 The model forward implementations live in `src/robotics_bench/models/`: PaliGemma/Gemma/SigLIP for PI0.5, policy/sampler/DiT for Cosmos and FastVLM/action expert for DynamicVLA. Install their loader, framework and VAE/attention dependencies in the model environment. The source directories list upstream files, adaptations and licenses.
 
-Use the [shared launcher](../../environments/README.md). Set the case paths in `.local/repro.json` and use `./repro prepare` for missing static assets.
+Use the [shared launcher](../../docs/environment_setup.en.md). Set the case paths in `.local/repro.json` and use `./repro prepare` for missing static assets.
 
 ```bash
 ./repro policy pi05_libero \
@@ -220,7 +220,7 @@ To measure end-to-end model latency and speedup across arbitrary CUDA GPUs (e.g.
 2. **`lossless`**: lossless optimizations only (BF16 fusions + CUDA Graph).
 3. **`lossy`**: tiered quantization (`INT8`, Cosmos progressive mixed `W4-T3/T6/T8`, `INT4`; or PI0.5 `INT8 text`, `INT8 text+expert`, `INT4 text`).
 
-Bind the [inference runtime](../../environments/README.md#additional-scripts) and check the [target build settings](../../docs/cross-device-inference-benchmarks.md). The [YAML recipe](../../configs/studies/cross_device_inference.yaml) holds the protocols and measurement parameters for each model.
+Bind the [inference runtime](../../docs/environment_setup.en.md#additional-scripts) and check the [target build settings](../../docs/cross-device-inference-benchmarks.md). The [YAML recipe](../../configs/studies/cross_device_inference.yaml) holds the protocols and measurement parameters for each model.
 
 ```bash
 ./repro study plan cross_device_inference

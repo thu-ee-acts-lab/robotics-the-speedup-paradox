@@ -34,7 +34,7 @@
 
 按架构设置 `TORCH_CUDA_ARCH_LIST`（A100=`8.0`、RTX 3090=`8.6`、AGX Orin=`8.7`、RTX 4090 / 6000 Ada=`8.9`；Jetson AGX 请先执行 `sudo nvpmodel -m 0 && sudo jetson_clocks`）：
 
-Bind `python.inference` in [the launcher settings](../environments/README.md#additional-scripts) to the target device’s benchmark environment.
+Bind `python.inference` in [the launcher settings](environment_setup.en.md#additional-scripts) to the target device’s benchmark environment.
 
 Use the [three-protocol YAML](../configs/studies/cross_device_inference.yaml) to compare devices. Its `auto` setting requests INT8 and INT4 on Ampere and Ada, FP8 and FP4 on Blackwell. Inspect `resolved_precisions` and each result in `summary.json`. The archive below retains the original settings for each measurement.
 

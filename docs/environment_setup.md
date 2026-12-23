@@ -2,12 +2,12 @@
 
 [English](environment_setup.en.md) · [实验上手指南](hands-on.md) · [§4.5 预测器](kinetix-latency-study.md) · [项目首页](../README.zh-CN.md)
 
-从仓库根目录使用[统一复现入口](../environments/README.md)。本页说明各 case 的模拟器依赖与资源准备。先选一个 case 完成预检，再扩大实验。
+从仓库根目录使用[统一复现入口](environment_setup.en.md)。本页说明各 case 的模拟器依赖与资源准备。先选一个 case 完成预检，再扩大实验。
 
 <a id="1-cpu工具环境"></a>
 ## 1. CPU工具与分析环境
 
-先安装 [Python 与 uv](../environments/README.md#1-bootstrap-on-linux-x86-64)。公共 CPU 环境包含统计、绘图和资源准备工具。以下检查使用合成数据。
+先安装 [Python 与 uv](environment_setup.en.md#bootstrap-on-linux-x86-64)。公共 CPU 环境包含统计、绘图和资源准备工具。以下检查使用合成数据。
 
 ```bash
 ./repro setup
@@ -46,12 +46,12 @@
 
 已有Cosmos环境在RTX 6000 Ada上使用Transformer Engine `2.2+cu128.torch27` 和NATTEN `0.21.0+cu128.torch27`。编译扩展需匹配Torch/CUDA；整数算子另需CUDA开发工具链，目标架构配置见 [算子说明](../src/robotics_kernels/README.md)。LIBERO与RoboCasa分别安装。
 
-复用已有 Conda 或 venv 时，在 [`python` 配置](../environments/README.md#reuse-a-conda-or-venv-interpreter)填写解释器路径。启动器保留原环境。
+复用已有 Conda 或 venv 时，在 [`python` 配置](environment_setup.en.md#reuse-a-conda-or-venv-interpreter)填写解释器路径。启动器保留原环境。
 
 <a id="kinetix动态实验环境"></a>
 ## 3. KINETIX：安装、绑定与验证
 
-GPU 运行栈使用 JAX 0.4.35、jaxlib 0.4.34、Flax 0.10.2 和 CUDA 12 插件。纯 CPU 运行见[示例](../environments/README.md#2-try-a-model-on-cpu)。
+GPU 运行栈使用 JAX 0.4.35、jaxlib 0.4.34、Flax 0.10.2 和 CUDA 12 插件。纯 CPU 运行见[示例](environment_setup.en.md#try-kinetix-on-cpu)。
 
 ```bash
 ./repro setup kinetix

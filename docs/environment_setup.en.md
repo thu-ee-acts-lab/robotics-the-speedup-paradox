@@ -2,12 +2,27 @@
 
 [中文](environment_setup.md) · [Hands-on experiments](hands-on.en.md) · [§4.5 predictor](kinetix-latency-study.en.md) · [Project overview](../README.md)
 
-Use the [reproduction launcher](../environments/README.md) from the repository root. This guide covers simulator prerequisites and asset preparation. Choose one case and complete its preflight before starting a sweep.
+Run `./repro` from the repository root. It selects the interpreter for each case, so you can work in one shell. Complete the setup for the case you want to run, then follow the [reproduction guide](reproduce.md).
 
 <a id="1-cpu-environment"></a>
 ## 1. CPU tools and analysis environment
 
-Install [Python and uv](../environments/README.md#1-bootstrap-on-linux-x86-64) first. The shared CPU environment includes analysis, plotting and resource preparation. The smoke check uses synthetic data.
+### Bootstrap on Linux x86-64
+
+If Python 3.10+ and `uv` are already on your path, go straight to `./repro setup`. Otherwise, create the [Conda environment](../environment.yml).
+
+```bash
+conda env create --solver libmamba -f environment.yml
+conda activate robotics-repro
+```
+
+With an existing Python installation you can also install uv directly.
+
+```bash
+python3 -m pip install uv==0.9.30
+```
+
+Install and check the shared CPU tools. The smoke test uses synthetic data and needs no GPU or checkpoint. Managed runtimes live in `.local/repro/`. Use `./repro setup --offline` to reuse cached packages.
 
 ```bash
 ./repro setup
@@ -15,7 +30,7 @@ Install [Python and uv](../environments/README.md#1-bootstrap-on-linux-x86-64) f
 ./repro smoke
 ```
 
-Create the [local bindings](../environments/local.example.json) once and edit `.local/repro.json` for the selected case. Explicit CLI paths override the file. Use the paths visible inside the process that runs the experiment.
+Run `init` once to copy the [settings template](../environments/local.example.json) to `.local/repro.json`. The file stays local. Existing settings are preserved.
 
 ```bash
 ./repro init
@@ -23,6 +38,8 @@ Create the [local bindings](../environments/local.example.json) once and edit `.
 
 <a id="2-separate-gpu-environments"></a>
 ## 2. Choose a runtime
+
+Edit only the entries for your case. The `python` section maps runtime names to executables. The `cases` section holds local resource paths. Relative paths start at the repository root. Use paths visible to the process, including inside containers. Explicit CLI paths take precedence. To select another file, put `--config path/to/file.json` before the command.
 
 | Case | Runtime | Local bindings |
 | --- | --- | --- |
@@ -46,16 +63,39 @@ The following combinations were used for existing static runs; use the upstream 
 
 The validated Cosmos extensions were Transformer Engine `2.2+cu128.torch27` and NATTEN `0.21.0+cu128.torch27` on RTX 6000 Ada. Match compiled extensions to Torch/CUDA. Integer operators additionally need a CUDA development toolkit; [operator setup](../src/robotics_kernels/README.md) describes architecture selection. Keep LIBERO and RoboCasa environments separate.
 
-To [reuse an existing runtime](../environments/README.md#reuse-a-conda-or-venv-interpreter), set its executable in the `python` section. The launcher leaves it unchanged.
+### Reuse a Conda or venv interpreter
+
+Set the executable under `python` to reuse an existing environment. Setup leaves explicitly bound interpreters unchanged. For example, add this entry to the `python` object for a local KINETIX installation.
+
+```json
+{"kinetix": "/path/to/conda/envs/kinetix/bin/python"}
+```
+
+Other interpreter keys include `core`, `kinetix-cpu`, `cosmos_libero`, `cosmos_robocasa`, `pi05_libero`, `dynamicvla`, `isaac`, `lingbot`, `robotwin` and [`inference`](#additional-scripts).
+
+Package pins cover [CPU tools](../environments/core.lock), [KINETIX CPU](../environments/kinetix-cpu.lock), [KINETIX CUDA](../environments/kinetix.lock) and [DynamicVLA](../environments/dynamicvla.lock). The CUDA lock extends the CPU lock. Record the driver, SDK and external source revisions separately.
 
 <a id="kinetix-dynamic-case"></a>
 ## 3. KINETIX: install, bind and validate
 
-The GPU runtime uses JAX 0.4.35, jaxlib 0.4.34, Flax 0.10.2 and the CUDA 12 plugin. For a CPU-only run, follow the [CPU example](../environments/README.md#2-try-a-model-on-cpu).
+The GPU runtime uses JAX 0.4.35, jaxlib 0.4.34, Flax 0.10.2 and the CUDA 12 plugin. For a CPU check, skip the GPU setup and use the [CPU example](#try-kinetix-on-cpu).
 
 ```bash
 ./repro setup kinetix
 ./repro doctor kinetix
+```
+
+### Try KINETIX on CPU
+
+Check the JAX forward pass with random weights before downloading a trained policy.
+
+```bash
+./repro setup kinetix-cpu
+./repro doctor kinetix-cpu
+```
+
+```bash
+./repro study run hardware_latency --select case=kinetix --cpu --profile-id cpu_check
 ```
 
 ### Prepare checkpoints
@@ -72,7 +112,7 @@ done
 
 ### Check one episode
 
-Replace `--dry-run` with `--gpu 0 --validate-native` to execute. Read `summary.md` and `episodes.jsonl` before the [predictor study](kinetix-latency-study.en.md).
+Replace `--dry-run` with `--gpu 0 --validate-native` or `--cpu` to execute with the trained policy. Read `summary.md` and `episodes.jsonl` before the [predictor study](kinetix-latency-study.en.md).
 
 ```bash
 ./repro run kinetix --levels grasp_easy --sampling-steps 5 --latencies-ms 0 \
@@ -209,7 +249,7 @@ Install the simulator add-ons in the Isaac environment. Set `python.isaac` to it
 | Prepared CLI flags | `~/.cache/robotics/reports/<case>.resources.json` |
 | Experiment results | Explicit new `--output-dir`, normally under `runs/` |
 
-Use `./repro prepare --root` for a custom cache or `--reuse` for existing files. Update the case’s `resources` path when moving its [resource report](../tools/RESOURCE_PREPARATION.md).
+Use `./repro prepare --root` for a custom cache or `--reuse` for existing files. Update the case’s `resources` path when moving its [resource report](../tools/RESOURCE_PREPARATION.md). To supply files directly, replace `resources` with explicit paths such as `checkpoint` and `vae-checkpoint`. Preview downloads with `./repro prepare --case cosmos_robocasa --dry-run`.
 
 <a id="6-logs-and-results"></a>
 ### Logs, video and summaries
@@ -219,9 +259,15 @@ Recording is off by default. The [video example](reproduce.md#video) uses a sepa
 <a id="5-preflight-and-launch"></a>
 ## 7. Readiness checks and troubleshooting
 
-1. **Imports:** the selected interpreter imports its framework and simulator dependencies.
-2. **Preflight:** `--dry-run` resolves model, source, task and asset paths.
-3. **One episode:** run the same command without `--dry-run`, selecting idle GPUs. Inspect completion, first observation, requests and summary before a larger batch.
+1. Run `./repro doctor CASE` to check executables and package versions. Check framework and simulator imports in the selected runtime.
+2. Use `./repro run CASE --dry-run` with the case arguments to check model, source, task and asset paths.
+3. Run one episode on idle devices. Inspect the first observation, requests and summary before starting a sweep.
+
+To preview the resolved command without launching the worker, put `--show` first.
+
+```bash
+./repro --show run kinetix --levels grasp_easy --gpu 0 --output-dir runs/repro/grasp
+```
 
 | Symptom | Next action |
 | --- | --- |
@@ -235,3 +281,15 @@ Recording is off by default. The [video example](reproduce.md#video) uses a sepa
 | EGL/video failure | Check selected device, EGL libraries, imageio and FFmpeg in the case environment |
 | `XML_SetReparseDeferralEnabled` import failure | Install matching Python/libexpat in the analysis environment |
 | Output directory already exists | Choose a new directory; resume managed predictor studies with their study commands |
+
+### Additional scripts
+
+Use `./repro python RUNTIME` to run helpers with the selected interpreter and the repository’s `src/` on the import path. Pass script arguments explicitly.
+
+```bash
+./repro python core tools/compare_speedups.py --input examples/speedups/synthetic.json
+```
+
+Use `core` for analysis and `dynamicvla` for the DOM model. Set `python.inference` to a compatible external PyTorch interpreter for standalone Ψ₀, πR² and kernel experiments.
+
+Use `./repro capture CASE` for initial observations, `./repro policy CASE` for a checkpoint-backed policy call and `./repro profile CASE measure` for model forward timing. The [benchmark guide](../benchmarks/inference/README.md) explains each timing scope.
