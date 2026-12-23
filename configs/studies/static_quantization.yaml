@@ -1,0 +1,19 @@
+# §4.2. The repository baseline is BF16. The paper reports FP16.
+case: cosmos_robocasa
+tasks: [PnPSinkToCounter, TurnOffMicrowave]
+fixed:
+  episodes: 50
+  seed: 195
+  env_seed: 0
+  layout_id: 1
+  style_id: 1
+  sampling_steps: 5
+  execute_horizon: 16
+  schedule: sync
+baseline:
+  precision: bf16
+sweep:
+  precision: int8
+  quant_scope: dit
+  integer_tactic: 1
+  quant_tier: [0, 1, 2, 3, 4, 5]

@@ -14,6 +14,7 @@ import sys
 import time
 
 from robotics_bench.case_run import write_json
+from robotics_bench.progress import follow
 from .protocol import observation_offsets, profile_latency, scale_object_speed
 from .results import lines as lines, read, summarize
 
@@ -101,7 +102,7 @@ def add_run_arguments(p):
     p.add_argument(
         "--on-demand-render",
         action="store_true",
-        help="Render only the required virtual sequential observations (requires --no-record-video)",
+        help="Render only the required virtual sequential observations (incompatible with --record-video)",
     )
     p.add_argument(
         "--rgb-only",
@@ -118,7 +119,10 @@ def add_run_arguments(p):
     p.add_argument("--img-port", type=int, default=3186)
     p.add_argument("--act-port", type=int, default=3188)
     p.add_argument(
-        "--record-video", action=argparse.BooleanOptionalAction, default=True
+        "--record-video",
+        action=argparse.BooleanOptionalAction,
+        default=False,
+        help="Save an MP4 for each episode (default: off)",
     )
     p.add_argument(
         "--timeout",
@@ -449,6 +453,16 @@ def execute(plan):
         signal.signal(signal.SIGTERM, previous_sigterm)
 
 
+def confirmed_count(plan):
+    """Count only episodes acknowledged by both workers in this session."""
+    try:
+        return read(Path(plan["output_dir"]) / "server-status.json")[
+            "completed_episodes"
+        ]
+    except FileNotFoundError:
+        return 0
+
+
 def main(argv=None):
     args = parser().parse_args(argv)
     try:
@@ -456,7 +470,11 @@ def main(argv=None):
         if args.dry_run:
             print(json.dumps(plan, indent=2))
         else:
-            execute(plan)
+            total = sum(
+                cell["options"]["episodes"] for cell in plan.get("conditions", [plan])
+            )
+            with follow("DynamicVLA DOM", total, lambda: confirmed_count(plan)):
+                execute(plan)
             print(f"Completed: {plan['output_dir']}")
         return 0
     except (ValueError, OSError, RuntimeError, KeyError) as error:

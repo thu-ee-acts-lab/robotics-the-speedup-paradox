@@ -4,9 +4,38 @@ import fcntl
 import json
 
 from robotics_bench.dynamic.dynamicvla_dom import runner
+from robotics_bench.progress import follow
 from .design import condition, session_plan, settings, source_velocity
 from .records import collect
 from .reporting import report
+
+
+def study(point, root, args, invoke):
+    """Dispatch a YAML study through the native DOM commands."""
+    from robotics_bench.study.points import flags
+
+    directory = root / "dom"
+    planned = (directory / "study.json").exists()
+    if args.command != "run":
+        if planned:
+            invoke("dom-study", args.command, "--study-dir", str(directory))
+        elif args.command == "report":
+            raise ValueError("No study results available")
+        else:
+            print("Native study has not started")
+        return
+    if not planned:
+        options = dict(point["params"])
+        if "scenes" in point:
+            options["env_cfg"] = [args.tests_dir / scene for scene in point["scenes"]]
+        else:
+            options["tests_dir"] = args.tests_dir
+        options.update(model_gpu=args.model_gpu, sim_gpu=args.sim_gpu)
+        if args.latency_profile:
+            options["latency_profile"] = args.latency_profile
+        options.update(record_video=args.record_video, output_dir=directory)
+        invoke("dom-study", "plan", *flags(options))
+    invoke("dom-study", "run", "--study-dir", str(directory))
 
 
 def batches(scene, grid, done):
@@ -61,13 +90,17 @@ def run(root, *, dry_run=False, report_only=False):
         sessions = list(pending_sessions(root, study, done))
         if dry_run:
             return dict(**status, sessions=[info for info, _ in sessions])
+
+        def completed():
+            return len(done) + sum(runner.confirmed_count(plan) for _, plan in sessions)
+
         try:
-            for index, (info, plan) in enumerate(sessions, start=1):
-                print(
-                    f"[{index}/{len(sessions)}] {info['task']} · {len(info['seeds'])} seeds × {len(info['conditions'])} conditions",
-                    flush=True,
-                )
-                runner.execute(plan)
+            with follow("DOM-CR", status["expected_episodes"], completed) as progress:
+                for index, (info, plan) in enumerate(sessions, start=1):
+                    progress.log(
+                        f"[{index}/{len(sessions)}] {info['task']} · {len(info['seeds'])} seeds × {len(info['conditions'])} conditions"
+                    )
+                    runner.execute(plan)
         finally:
             status = report(root, study)
         if status["pending_episodes"]:

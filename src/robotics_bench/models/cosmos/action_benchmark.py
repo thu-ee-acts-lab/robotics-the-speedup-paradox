@@ -131,10 +131,10 @@ class CosmosAction:
 
 def measure_steps(policy, args):
     """Include the VAE and DiT, then validate action readout outside the timer."""
-    from robotics_bench.measurement import cuda_forward, summarize_ms
+    from robotics_bench.measurement import cuda_forward, profile_steps, summarize_ms
 
     rows = []
-    for steps in args.sampling_steps:
+    for steps, progress in profile_steps(args.sampling_steps, args.repeats):
         policy.steps = steps
         samples = []
         for idx in range(args.warmup + args.repeats):
@@ -151,6 +151,7 @@ def measure_steps(policy, args):
                 first_ms = elapsed
             if idx >= args.warmup:
                 samples.append(elapsed)
+                progress.advance(f"s={steps}")
         rows.append(
             dict(sampling_steps=steps, first_call_ms=first_ms, **summarize_ms(samples))
         )

@@ -1,0 +1,12 @@
+# §4.3, Appendix B.2, Table 6. Each row follows sampling_steps order.
+case: kinetix
+workflow: grid
+fixed:
+  levels: [car_launch, catapult, catcher_v3, grasp_easy, hard_lunar_lander, mjc_half_cheetah]
+  sampling_steps: [1, 3, 5]
+  episodes: 128
+  seed: 0
+  mapping: coarse
+profiles_ms:
+  zero: [0, 0, 0]
+  agx15: [7.78, 33.75, 54.63]

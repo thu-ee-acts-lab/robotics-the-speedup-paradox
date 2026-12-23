@@ -11,9 +11,25 @@ import sys
 from time import perf_counter_ns
 
 from .case_run import utc_now, write_json
+from .progress import Progress
+from .summary import read_object
 
 
 SCOPE = "model_forward"
+TIMING = "perf_counter_ns_synchronized_wall"
+SYNTHETIC_MODELS = (
+    "cosmos_robocasa",
+    "cosmos_libero",
+    "cosmos_dit_robocasa",
+    "cosmos_dit_libero",
+    "pi05",
+    "psi0",
+    "psi0_sonic",
+    "pir2",
+    "pir2_dit_hit",
+    "dynamicvla",
+)
+SYNTHETIC_PROTOCOLS = ("original", "lossless", "lossy")
 
 
 def timed_call(fn, *args):
@@ -34,6 +50,23 @@ def cuda_forward(fn, *args):
     return result, (perf_counter_ns() - start) / 1e6
 
 
+def validate_counts(warmup, repeats, seed=0):
+    for name, value, minimum in (
+        ("warmup", warmup, 1),
+        ("repeats", repeats, 3),
+        ("seed", seed, 0),
+    ):
+        if type(value) is not int or not minimum <= value < 2**32:
+            raise ValueError(f"Use a uint32 {name} >= {minimum}")
+
+
+def _validate_samples(samples, count, source):
+    if len(samples) != count or not all(
+        type(x) in (int, float) and math.isfinite(x) and x > 0 for x in samples
+    ):
+        raise ValueError(f"Missing or invalid {source}")
+
+
 def summarize_ms(samples):
     return {
         "samples_ms": samples,
@@ -42,13 +75,20 @@ def summarize_ms(samples):
     }
 
 
+def profile_steps(steps, repeats):
+    """Advance only after a measured sample has passed output checks."""
+    with Progress("Forward", len(steps) * repeats) as progress:
+        for n in steps:
+            yield n, progress
+
+
 def cuda_sweep(args, forward, output_shape):
     """Measure one complete forward per call, keeping validation outside the interval."""
     import torch
 
     rows = []
     with torch.inference_mode():
-        for steps in args.sampling_steps:
+        for steps, progress in profile_steps(args.sampling_steps, args.repeats):
             samples = []
             for idx in range(args.warmup + args.repeats):
                 output, elapsed = cuda_forward(forward, steps)
@@ -63,6 +103,7 @@ def cuda_sweep(args, forward, output_shape):
                     first_ms = elapsed
                 if idx >= args.warmup:
                     samples.append(elapsed)
+                    progress.advance(f"s={steps}")
             rows.append(
                 dict(
                     sampling_steps=steps,
@@ -174,7 +215,7 @@ def save_profile(output, args, plan, device, rows):
             device=device,
             workload=plan,
             measured_at=utc_now(),
-            timing="perf_counter_ns_synchronized_wall",
+            timing=TIMING,
         ),
     )
     write_json(output / "measurements.json", rows)
@@ -185,22 +226,80 @@ def save_profile(output, args, plan, device, rows):
         )
 
 
+def _read_manifest(run, case_id):
+    meta = read_object(run / "manifest.json")
+    if meta.get("case_id", case_id) != case_id:
+        raise ValueError(f"{run} belongs to a different case")
+    if meta["workload"].get("scope") != SCOPE:
+        raise ValueError(
+            f"{run} is not a model-forward profile. Measure it again before merging."
+        )
+    return meta
+
+
+def read_samples(run, work):
+    """Validate each measured window and recompute statistics from raw samples."""
+    rows = json.loads((run / "measurements.json").read_text())
+    if [r["sampling_steps"] for r in rows] != work["sampling_steps"]:
+        raise ValueError(f"Incomplete sampling grid in {run}")
+    count = work["repeats"] * len(work["inputs"])
+    for row in rows:
+        samples = row["samples_ms"]
+        _validate_samples(samples, count, f"samples in {run}")
+        row.update(summarize_ms(samples))
+    return rows
+
+
+def profile_metrics(run, case_id, params, profile_id, power_mode):
+    meta = _read_manifest(run, case_id)
+    work = meta["workload"]
+    if (
+        meta.get("case_id") != case_id
+        or meta["profile_id"] != profile_id
+        or meta["device"]["power_mode"] != power_mode
+        or meta["timing"] != TIMING
+        or work["weights"] != "random_init_timing_only"
+        or not work["inputs"]
+    ):
+        raise ValueError(f"Unexpected timing workload in {run}")
+    for key, value in params.items():
+        if (
+            key == "attn_backend"
+            and value == "auto"
+            and work[key] in ("torch", "transformer_engine")
+        ):
+            continue
+        if work[key] != value:
+            raise ValueError(f"{run}: timing manifest disagrees on {key}")
+    rows = read_samples(run, work)
+    with (run / "latency.csv").open(newline="") as stream:
+        replay = [
+            (r["profile_id"], int(r["sampling_steps"]), float(r["latency_ms"]))
+            for r in csv.DictReader(stream)
+        ]
+    if replay != [(profile_id, r["sampling_steps"], r["median_ms"]) for r in rows]:
+        raise ValueError(f"Replay CSV disagrees with raw samples in {run}")
+    return [
+        dict(
+            sampling_steps=r["sampling_steps"],
+            samples=len(r["samples_ms"]),
+            median_ms=r["median_ms"],
+            p95_ms=r["p95_ms"],
+        )
+        for r in rows
+    ]
+
+
 def merge(args):
     """Recompute every replay value from the original samples, never from a CSV."""
     runs = [p.expanduser() for p in args.runs]
     profiles, sources = {}, []
     for run in runs:
-        meta = json.loads((run / "manifest.json").read_text())
-        if meta.get("case_id", args.case_id) != args.case_id:
-            raise ValueError(f"{run} belongs to a different case")
+        meta = _read_manifest(run, args.case_id)
         name = meta["profile_id"]
         if name in profiles:
             raise ValueError(f"Duplicate profile ID: {name}")
         work = meta["workload"]
-        if work.get("scope") != SCOPE:
-            raise ValueError(
-                f"{run} is not a model-forward profile. Measure it again before merging."
-            )
         if sources and work != sources[0]["workload"]:
             raise ValueError(f"Different workloads in {run} and {runs[0]}")
         if run != runs[0] and (runs[0] / "inputs").is_dir():
@@ -208,17 +307,7 @@ def merge(args):
                 relative = Path("inputs") / f"{i}.npz"
                 if (run / relative).read_bytes() != (runs[0] / relative).read_bytes():
                     raise ValueError(f"Different observation window {i} in {run}")
-        rows = json.loads((run / "measurements.json").read_text())
-        if [r["sampling_steps"] for r in rows] != work["sampling_steps"]:
-            raise ValueError(f"Incomplete sampling grid in {run}")
-        for row in rows:
-            samples = row["samples_ms"]
-            if len(samples) != work["repeats"] * len(work["inputs"]) or not all(
-                math.isfinite(x) and x > 0 for x in samples
-            ):
-                raise ValueError(f"Missing or invalid samples in {run}")
-            row.update(summarize_ms(samples))
-        profiles[name] = rows
+        profiles[name] = read_samples(run, work)
         sources.append(meta)
     output = args.output_dir.expanduser()
     output.mkdir(parents=True, exist_ok=False)
@@ -226,6 +315,29 @@ def merge(args):
     write_json(output / "measurements.json", profiles)
     write_table(output, profiles)
     print(f"Combined {len(profiles)} measured profiles in {output}")
+
+
+def synthetic_metrics(run, params):
+    data = read_object(run / "summary.json")
+    rows = data["results"]
+    if (
+        data["model"] != params["model"]
+        or data["weights"] != "random_init_timing_only"
+        or data["workload"] != params
+        or [r["id"] for r in rows] != data["variant_ids"]
+        or len(set(data["variant_ids"])) != len(rows)
+        or {r["protocol"] for r in rows} != set(params["protocols"])
+    ):
+        raise ValueError(f"Incomplete or mismatched synthetic benchmark in {run}")
+    results = []
+    for row in rows:
+        result = dict(id=row["id"], protocol=row["protocol"], samples=params["repeats"])
+        for domain in ("wall", "gpu"):
+            samples = row[f"{domain}_samples_ms"]
+            _validate_samples(samples, params["repeats"], f"{domain} samples in {run}")
+            result[f"{domain}_median_ms"] = median(samples)
+        results.append(result)
+    return results
 
 
 def run_cli(parser, measure, case_id, argv):
@@ -238,8 +350,7 @@ def run_cli(parser, measure, case_id, argv):
         steps = args.sampling_steps
         if min(steps) < 1 or len(set(steps)) != len(steps):
             raise ValueError("Use distinct positive sampling steps")
-        if args.warmup < 1 or args.repeats < 3 or not 0 <= args.seed < 2**32:
-            raise ValueError("Use warmup >= 1, repeats >= 3 and a uint32 seed")
+        validate_counts(args.warmup, args.repeats, args.seed)
         if not args.profile_id.strip():
             raise ValueError("Provide a nonempty --profile-id")
         measure(args)

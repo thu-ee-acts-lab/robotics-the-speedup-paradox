@@ -7,7 +7,7 @@ from pathlib import Path
 import sys
 from time import perf_counter_ns
 
-from robotics_bench.measurement import summarize_ms
+from robotics_bench.measurement import profile_steps, summarize_ms
 from robotics_bench.optimizations.patching import Patches
 
 
@@ -205,7 +205,7 @@ def benchmark(args, workload, output):
         prompt, negative = torch.randn(
             2, 1, 512, 4096, device=server.device, dtype=server.dtype
         )
-        for n in args.sampling_steps:
+        for n, progress in profile_steps(args.sampling_steps, args.repeats):
             cfg.action_num_inference_steps = n
             samples = []
             for i in range(args.warmup + args.repeats):
@@ -215,6 +215,7 @@ def benchmark(args, workload, output):
                     first_ms = elapsed
                 if i >= args.warmup:
                     samples.append(elapsed)
+                    progress.advance(f"s={n}")
             rows.append(
                 dict(
                     sampling_steps=n,

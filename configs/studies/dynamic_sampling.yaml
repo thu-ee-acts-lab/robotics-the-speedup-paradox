@@ -1,0 +1,7 @@
+# §4.3–4.4. Five consecutive seeds per scene and condition.
+case: dynamicvla_dom
+workflow: dom
+fixed:
+  episodes: 5
+  sampling_steps: [1, 2, 5, 10]
+  object_speed_scale: [1, 1.25]

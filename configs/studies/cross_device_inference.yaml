@@ -1,0 +1,20 @@
+# Three-protocol benchmark. Select a model and use the same recipe on each GPU.
+workflow: synthetic
+fixed:
+  warmup: 3
+  repeats: 10
+  protocols: [original, lossless, lossy]
+  precisions: [auto]
+  tiers: [3, 6, 8]
+  attn_backend: auto
+models:
+  cosmos_robocasa: {steps: 5, tactics: [0, 1], profile: false}
+  cosmos_libero: {steps: 5, tactics: [0, 1], profile: false}
+  cosmos_dit_robocasa: {steps: 5, tactics: [0, 1], profile: false}
+  cosmos_dit_libero: {steps: 5, tactics: [0, 1], profile: false}
+  pi05: {steps: 10, tactics: [0], profile: false}
+  psi0: {steps: 10, tactics: [2], profile: true}
+  psi0_sonic: {steps: 10, tactics: [2], profile: true}
+  pir2: {steps: 1, tactics: [2], profile: true}
+  pir2_dit_hit: {steps: 1, tactics: [2], profile: true}
+  dynamicvla: {steps: 10, tactics: [0], profile: false}

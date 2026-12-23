@@ -20,6 +20,7 @@ from robotics_bench.dynamic.kinetix.protocol import (  # noqa: E402
     LEVELS,
     delay_plan,
 )
+from robotics_bench.progress import Progress  # noqa: E402
 from robotics_bench.case_run import append_json, run_context, write_json  # noqa: E402
 
 # Dynamic delay control protocol switch (--mapping):
@@ -287,6 +288,7 @@ def execute(plan: dict) -> None:
         run_context(plan, overrides) as manifest,
         (output / "episodes.jsonl").open("x") as ledger,
         (output / "requests.jsonl").open("x") as events,
+        Progress("KINETIX", len(plan["cells"]) * options["episodes"]) as progress,
     ):
         manifest["completed_episodes"] = 0
         for cell_index, cell in enumerate(plan["cells"]):
@@ -295,15 +297,15 @@ def execute(plan: dict) -> None:
                 loaded[task] = load_task(manifest, task)
             env, policy = loaded[task]
             for seed in range(options["seed"], options["seed"] + options["episodes"]):
-                print(
+                progress.log(
                     f"Cell {cell_index + 1}/{len(plan['cells'])} {task} s={cell['sampling_steps']} "
-                    f"delay_ms={cell['requested_latency_ms']:g} mapping={options['mapping']} seed={seed}",
-                    flush=True,
+                    f"delay_ms={cell['requested_latency_ms']:g} mapping={options['mapping']} seed={seed}"
                 )
                 row = evaluate_trial(plan, env, policy, cell_index, seed, events)
                 append_json(ledger, row)
                 rows.append(row)
                 manifest["completed_episodes"] = len(rows)
+                progress.update(len(rows), f"{task} s={cell['sampling_steps']}")
             write_summary(output, rows, complete=cell_index + 1 == len(plan["cells"]))
         print((output / "summary.md").read_text(), flush=True)
 

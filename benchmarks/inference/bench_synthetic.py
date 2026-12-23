@@ -35,6 +35,12 @@ ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT / "src") not in sys.path:
     sys.path.insert(0, str(ROOT / "src"))
 
+from robotics_bench.measurement import (  # noqa: E402
+    SYNTHETIC_MODELS as MODEL_CHOICES,
+    SYNTHETIC_PROTOCOLS as PROTOCOL_CHOICES,
+    validate_counts,
+)
+from robotics_bench.progress import Progress  # noqa: E402
 from robotics_bench.models.cosmos.standalone import build_cosmos_net  # noqa: E402
 from robotics_bench.optimizations.config import OptimizationConfig, TACTIC_IDS  # noqa: E402
 from robotics_bench.optimizations.cosmos import optimize_cosmos  # noqa: E402
@@ -44,23 +50,9 @@ from robotics_bench.optimizations.pir2 import optimize_pir2  # noqa: E402
 from robotics_bench.optimizations.psi0 import optimize_psi0  # noqa: E402
 
 
-MODEL_CHOICES = (
-    "cosmos_robocasa",
-    "cosmos_libero",
-    "cosmos_dit_robocasa",
-    "cosmos_dit_libero",
-    "pi05",
-    "psi0",
-    "psi0_sonic",
-    "pir2",
-    "pir2_dit_hit",
-    "dynamicvla",
-)
 COSMOS_FULL_MODELS = ("cosmos_robocasa", "cosmos_libero")
 PSI0_MODELS = ("psi0", "psi0_sonic")
 PIR2_MODELS = ("pir2", "pir2_dit_hit")
-PROTOCOL_CHOICES = ("original", "lossless", "lossy")
-
 PROFILE_CATEGORIES = (
     "gemm_bf16",
     "gemm_int",
@@ -903,10 +895,16 @@ def build_parser():
     return p
 
 
+def _variants(plan):
+    with Progress("Variants", len(plan)) as progress:
+        for item in plan:
+            yield item
+            progress.advance(item["id"])
+
+
 def main(argv=None):
     args = build_parser().parse_args(argv)
-    if args.warmup < 1 or args.repeats < 3:
-        raise ValueError("Require --warmup >= 1 and --repeats >= 3")
+    validate_counts(args.warmup, args.repeats)
     os.environ["CUDA_VISIBLE_DEVICES"] = str(args.gpu)
     if args.steps is not None and args.steps < 1:
         raise ValueError("Use positive sampling steps")
@@ -970,7 +968,7 @@ def main(argv=None):
     rows = []
     profile_rows = []
     orig_wall = orig_gpu = lossless_wall = lossless_gpu = None
-    for item in plan:
+    for item in _variants(plan):
         vid = item["id"]
         opt_cfg = item["config"]
         if opt_cfg is None:
@@ -1035,6 +1033,22 @@ def main(argv=None):
         "weights": "random_init_timing_only",
         "model": args.model,
         **model_meta,
+        "workload": {
+            "model": args.model,
+            "steps": steps,
+            "warmup": args.warmup,
+            "repeats": args.repeats,
+            "protocols": args.protocols,
+            "precisions": args.precisions,
+            "tactics": args.tactics,
+            "tiers": args.tiers,
+            "attn_backend": args.attn_backend,
+            "profile": args.profile,
+        },
+        "resolved_precisions": list(precisions)
+        if precisions is not None
+        else [f"int{b}" for b in args.bits],
+        "variant_ids": [item["id"] for item in plan],
         "gpu": torch.cuda.get_device_name(0),
         "compute_capability": f"{props.major}.{props.minor}",
         "sm_count": props.multi_processor_count,

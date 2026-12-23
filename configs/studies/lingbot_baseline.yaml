@@ -1,0 +1,11 @@
+# Closed-loop baseline. KV pruning is a separate CPU example.
+case: lingbot_robotwin
+tasks: [stack_bowls_three]
+fixed:
+  episodes: 50
+  seed: 0
+  env_seed: 10000
+  task_config: demo_clean
+baseline:
+  schedule: sync
+  overlap_actions: 0

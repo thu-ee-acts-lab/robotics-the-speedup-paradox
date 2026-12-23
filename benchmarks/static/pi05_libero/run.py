@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import argparse
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
 import importlib
+import inspect
 import json
 import os
 from pathlib import Path
@@ -26,6 +27,7 @@ from robotics_bench.static.paper_async import (  # noqa: E402
     schedule_options,
 )
 from robotics_bench.case_run import run_context  # noqa: E402
+from robotics_bench.progress import LedgerCounts, Progress, follow  # noqa: E402
 from robotics_bench.static.lifecycle import static_environment  # noqa: E402
 from robotics_bench.static.simulators.libero import LIBERO_SUITES as SUITES  # noqa: E402
 from robotics_bench.static.simulators.libero_lerobot import (  # noqa: E402
@@ -146,6 +148,40 @@ def execute(plan: dict) -> None:
         )
 
 
+@contextmanager
+def evaluator_progress(evaluator, output, episodes):
+    """Count only active vector slots. The evaluator excludes padded episodes."""
+    from unittest.mock import patch
+
+    if not sys.stderr.isatty():
+        yield
+        return
+    evaluate = getattr(evaluator, "eval_policy", None)
+    signature = inspect.signature(evaluate) if evaluate is not None else None
+    if signature is None or "progress_callback" not in signature.parameters:
+        rows = LedgerCounts()
+        with follow("pi0.5 LIBERO", episodes, lambda: rows(output / "episodes.jsonl")):
+            yield
+        return
+
+    with Progress("pi0.5 LIBERO", episodes) as bar:
+
+        def track(*args, **kwargs):
+            call = signature.bind(*args, **kwargs)
+            previous = call.arguments.get("progress_callback")
+
+            def completed(n, *rest, **details):
+                bar.update(bar.completed + n)
+                if previous is not None:
+                    return previous(n, *rest, **details)
+
+            call.arguments["progress_callback"] = completed
+            return evaluate(*call.args, **call.kwargs)
+
+        with patch.object(evaluator, "eval_policy", track):
+            yield
+
+
 def _evaluate(output, options, resources, arguments):
     from unittest.mock import patch
 
@@ -172,6 +208,7 @@ def _evaluate(output, options, resources, arguments):
                     create=True,
                 ),
                 factory as reports,
+                evaluator_progress(evaluator, output, options["episodes"]),
             ):
                 evaluator.main()
             return reports
