@@ -6,14 +6,57 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import sys
 import threading
 import time
 
 from robotics_bench.case_run import utc_now, write_json
-from .design import ROOT
+from robotics_bench.progress import LedgerCounts, follow
+from .design import QUALITY_STEPS, ROOT
 from .records import job_cells
 
 RUN_SCRIPT = Path(__file__).resolve().parents[1] / "run.py"
+
+
+def study(point, root, args, invoke):
+    """Use the paired sweep and native predictor phases for a YAML study."""
+    from robotics_bench.study.points import flags
+
+    from .flow_quality import ensure_sweep, sweep_status
+
+    directory = root / "predictor"
+    if args.command != "run":
+        if (directory / "status.json").is_file():
+            if args.command == "status":
+                invoke("predictor", "status", "--study-dir", str(directory))
+            else:
+                analyzer = Path(__file__).with_name("analyze_latency_study.py")
+                invoke(
+                    "python",
+                    "core",
+                    str(analyzer.relative_to(ROOT)),
+                    "report",
+                    "--study-dir",
+                    str(directory),
+                )
+        elif args.command == "report":
+            raise ValueError("No study results available")
+        else:
+            print(sweep_status(root))
+        return
+    if not (directory / "study.json").exists():
+        params = point["params"]
+        options = dict(
+            quality_run=args.quality_run
+            or ensure_sweep(root, params, args.gpus, invoke),
+            tasks=",".join(params["levels"]),
+            calibration_json=json.dumps(point["calibration"], separators=(",", ":")),
+            episodes=params["episodes"],
+            start_seed=params["seed"],
+            output_dir=directory,
+        )
+        invoke("predictor", "plan", *flags(options))
+    invoke("predictor", "finish", "--study-dir", str(directory), "--gpus", args.gpus)
 
 
 def interpreter_path(path):
@@ -47,7 +90,7 @@ def job_command(study, job, directory, *, python, gpu, output):
     if job["phase"] == "verification":
         return command + [
             "--sampling-steps",
-            "1,2,3,4,5",
+            ",".join(map(str, study.get("quality_steps", QUALITY_STEPS))),
             "--latencies-ms",
             "0",
             "--validate-native",
@@ -170,6 +213,31 @@ def wait_for_existing(study, jobs, records, save):
         save()
 
 
+def phase_progress(study, jobs, records, phase):
+    # Count unique executions, not logical conditions that reuse identical runs.
+    totals = {
+        job["id"]: 2 * len(study.get("quality_steps", QUALITY_STEPS))
+        if phase == "verification"
+        else len(job["execution_ids"]) * study["episodes_per_cell"]
+        for job in jobs
+    }
+    rows = LedgerCounts()
+
+    def completed():
+        count = 0
+        for name, total in totals.items():
+            record = records.get(name)
+            if not record:
+                continue
+            if record["status"] == "completed":
+                count += total
+            elif record["status"] in ("running", "external_running"):
+                count += rows(Path(record["output"]) / "episodes.jsonl")
+        return count
+
+    return follow(f"KINETIX {phase}", sum(totals.values()), completed)
+
+
 def run_phase(args):
     directory = args.study_dir.expanduser().resolve()
     args.python = interpreter_path(args.python)
@@ -202,8 +270,9 @@ def run_phase(args):
         status["phases"][args.phase] = "running"
         save()
         try:
-            launch_jobs(args, directory, study, gpus, pending, status["jobs"], save)
-            wait_for_existing(study, jobs, status["jobs"], save)
+            with phase_progress(study, jobs, status["jobs"], args.phase):
+                launch_jobs(args, directory, study, gpus, pending, status["jobs"], save)
+                wait_for_existing(study, jobs, status["jobs"], save)
         except BaseException:
             status["phases"][args.phase] = "failed"
             raise
@@ -259,7 +328,8 @@ def launch_jobs(args, directory, study, gpus, pending, records, save):
                     started_at=utc_now(),
                 )
                 save()
-            print(f"Started {name} on GPU {gpu}", flush=True)
+            if not sys.stderr.isatty():
+                print(f"Started {name} on GPU {gpu}", flush=True)
             try:
                 if process.wait():
                     raise RuntimeError(f"Worker failed. See {log_path}")
@@ -273,7 +343,8 @@ def launch_jobs(args, directory, study, gpus, pending, records, save):
             with mutex:
                 record.update(status="completed", finished_at=utc_now())
                 save()
-            print(f"Completed {name}", flush=True)
+            if not sys.stderr.isatty():
+                print(f"Completed {name}", flush=True)
 
     with ThreadPoolExecutor(max_workers=len(gpus)) as pool:
         futures = [pool.submit(worker, lane, gpu) for lane, gpu in enumerate(gpus)]

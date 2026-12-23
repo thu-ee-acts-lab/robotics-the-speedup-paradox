@@ -27,21 +27,23 @@ def write_csv(path, rows):
 
 def write_calibration(output, models):
     lines = [
-        "# KINETIX delay calibration",
+        "# KINETIX quality and delay calibration",
         "",
-        "All calibration cells are complete. Hardware-mapped outcomes were not used in fitting.",
+        "Fits use zero-delay and fixed-policy calibration counts. All platforms share the same Ada quality curve.",
         "",
-        "| Task | Mode | Delay model | Calibration RMSE | Review flag |",
-        "| --- | --- | --- | ---: | --- |",
+        "| Task | Quality model | Quality RMSE | Fitted G(5) | Mode | Delay model | Delay RMSE | Delay review flag |",
+        "| --- | --- | ---: | ---: | --- | --- | ---: | --- |",
     ]
     for task, model in models.items():
+        quality = model["quality_model"]
         for mode, delay in model["delay_models"].items():
             lines.append(
-                f"| {task} | {mode} | {delay['kind']} | {delay['calibration_rmse']:.4f} | {delay['requires_review']} |"
+                f"| {task} | {quality['kind']} | {quality['calibration_rmse']:.4f} | {quality['anchor']:.4f} | "
+                f"{mode} | {delay['kind']} | {delay['calibration_rmse']:.4f} | {delay['requires_review']} |"
             )
     lines += [
         "",
-        "The review flag is a descriptive fit diagnostic, not a statistical acceptance test. Zero-delay quality may be non-monotonic. Coarse grid cells are calibration lookups, not independent fit validation.",
+        "RMSE is in probability units. The review flag describes delay fit error or upward changes in the observations. The optional coarse comparison normalizes the observed delay grid by zero-delay success.",
         "",
     ]
     (output / "report.md").write_text("\n".join(lines))
@@ -87,7 +89,7 @@ def write_report(output, study, result):
         )
     lines += [
         "",
-        "Physics remains dt=1/60 s, frame_skip=2, 30 Hz control, horizon8/execute4 and budget256. Seeds vary policy/action noise on the fixed task initialization. Fine uses time-averaged processed commands within a native physics slot; coarse rounds to native control intervals.",
+        "Physics remains dt=1/60 s, frame_skip=2, 30 Hz control, horizon8/execute4 and budget256. Seeds vary policy/action noise on the fixed task initialization. Fine uses time-averaged processed commands within a native physics slot. The optional coarse comparison rounds to native control intervals.",
         "",
     ]
     (output / "report.md").write_text("\n".join(lines))

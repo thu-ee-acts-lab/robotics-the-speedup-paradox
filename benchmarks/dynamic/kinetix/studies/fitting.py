@@ -1,120 +1,210 @@
-"""Fit zero-delay quality G(s), delay response H(D), and their product."""
+"""Predictive TISED response families and binomial calibration (Appendix B.2)."""
 
-import math
+from itertools import product
+
+import numpy as np
+from scipy.optimize import minimize, minimize_scalar
+from scipy.special import expit
 
 from robotics_bench.dynamic.kinetix.protocol import normalize_mapping
 
 
-def fit_task_model(cells):
-    """Only quality/calibration cells enter fitting, even if other rows are passed."""
-    import numpy as np
-    from scipy.optimize import minimize
+# Fixed before calibration. Hardware validation outcomes never select a family.
+LOGISTIC_QUALITY_TASKS = {"catapult", "trampoline", "mjc_half_cheetah", "mjc_walker"}
 
-    quality = sorted(
-        (row for row in cells if row["role"] == "quality"),
-        key=lambda r: r["sampling_steps"],
+
+def _nll(probabilities, wins, trials):
+    p = np.clip(probabilities, 1e-12, 1 - 1e-12)
+    return float(-np.sum(wins * np.log(p) + (trials - wins) * np.log1p(-p)))
+
+
+def _multistart(objective, starts, bounds):
+    fits = (
+        minimize(
+            objective,
+            start,
+            method="L-BFGS-B",
+            bounds=bounds,
+            options={"maxiter": 2000, "ftol": 1e-12},
+        )
+        for start in starts
     )
-    if [row["sampling_steps"] for row in quality] != list(range(1, 6)):
+    fit = min(
+        (f for f in fits if f.success and np.isfinite(f.fun)),
+        key=lambda f: f.fun,
+        default=None,
+    )
+    if fit is None:
+        raise RuntimeError("Binomial calibration did not converge")
+    return fit.x.tolist()
+
+
+def _quality(alpha, model):
+    if model["kind"] == "constant":
+        return np.full_like(alpha, model["anchor"], dtype=float)
+    return model["saturation_probability"] * expit(
+        model["steepness"] * (alpha - model["midpoint"])
+    )
+
+
+def _fit_quality(task, alpha, wins, trials):
+    if task not in LOGISTIC_QUALITY_TASKS:
+        return {"kind": "constant", "anchor": float(wins.sum() / trials.sum())}
+
+    def objective(parameters):
+        ceiling, k, center = parameters
+        return _nll(ceiling * expit(k * (alpha - center)), wins, trials)
+
+    ceiling, k, center = _multistart(
+        objective,
+        product([max(wins / trials)], (1, 5, 15, 30, 60), (-0.2, 0, 0.2, 0.4, 0.8)),
+        [(1e-6, 1), (0.01, 100), (-2, 2)],
+    )
+    return {
+        "kind": "logistic",
+        "saturation_probability": ceiling,
+        "steepness": k,
+        "midpoint": center,
+        "anchor": float(ceiling * expit(k * (1 - center))),
+    }
+
+
+def _logistic_delay(delays, anchor, floor, k, center):
+    # Normalize the sigmoid so the fitted success probability at D=0 is Q(1).
+    return floor + (anchor - floor) * expit(k * (center - delays)) / expit(k * center)
+
+
+def _fit_fine_delay(task, delays, wins, trials, anchor):
+    if task == "grasp_easy":
+        floor, k, center = _multistart(
+            lambda p: _nll(_logistic_delay(delays, anchor, *p), wins, trials),
+            product((0.1, 0.2, 0.3), (0.05, 0.1, 0.2, 0.5), (5, 15, 30, 60)),
+            [(0, max(0, anchor - 1e-6)), (1e-4, 2), (0, 2 * delays[-1])],
+        )
+        return {
+            "kind": "logistic",
+            "floor_probability": floor,
+            "steepness_per_ms": k,
+            "midpoint_ms": center,
+        }
+
+    # Bound the endpoint probability, allowing either sign for the slope.
+    def objective(end):
+        return _nll(anchor + (end - anchor) * delays / delays[-1], wins, trials)
+
+    bounds = (1e-9, 1 - 1e-9)
+    fit = minimize_scalar(
+        objective, bounds=bounds, method="bounded", options={"xatol": 1e-12}
+    )
+    if not fit.success:
+        raise RuntimeError("Linear delay calibration did not converge")
+    end = min(*bounds, fit.x, key=objective)
+    return {"kind": "linear", "slope_per_ms": float((end / anchor - 1) / delays[-1])}
+
+
+def _retention(delay, model):
+    anchor = model["anchor_probability"]
+    if model["kind"] == "linear":
+        return 1 + model["slope_per_ms"] * delay
+    if model["kind"] == "logistic":
+        return (
+            _logistic_delay(
+                delay,
+                anchor,
+                model["floor_probability"],
+                model["steepness_per_ms"],
+                model["midpoint_ms"],
+            )
+            / anchor
+        )
+    if model["kind"] == "effective_delay_grid":
+        return (
+            np.interp(delay, model["delays_ms"], model["observed_probabilities"])
+            / anchor
+        )
+    raise ValueError(f"Unknown delay model: {model['kind']}")
+
+
+def _counts(rows):
+    return (
+        np.array([r["successes"] for r in rows]),
+        np.array([r["episodes"] for r in rows]),
+    )
+
+
+def fit_task_model(cells, *, task, ada_latencies, modes=("fine",)):
+    """Fit quality on the shared Ada axis, then freeze its s=5 anchor for fine delay."""
+    quality = sorted(
+        (r for r in cells if r["role"] == "quality"), key=lambda r: r["sampling_steps"]
+    )
+    if [r["sampling_steps"] for r in quality] != list(range(1, 6)) or any(
+        r["effective_latency_ms"] != 0 for r in quality
+    ):
         raise ValueError("Calibration requires one complete zero-delay s=1..5 grid")
-    probabilities = [row["successes"] / row["episodes"] for row in quality]
-    anchor = probabilities[-1]
-    if anchor <= 0:
+    ada = np.asarray(ada_latencies, dtype=float)
+    if (
+        ada.shape != (5,)
+        or not np.isfinite(ada).all()
+        or np.any(ada < 0)
+        or ada[-1] <= 0
+    ):
+        raise ValueError(
+            "Ada reference requires five latencies and a positive s=5 time"
+        )
+    alpha = ada / ada[-1]
+    wins, trials = _counts(quality)
+    if wins[-1] == 0:
         raise ValueError(
             "Delay response is unidentifiable with zero s=5 baseline success"
         )
+    observed = wins / trials
+    quality_model = _fit_quality(task, alpha, wins, trials)
+    quality_model["calibration_rmse"] = float(
+        np.sqrt(np.mean((_quality(alpha, quality_model) - observed) ** 2))
+    )
     delay_models = {}
-    for mode in ("fine", "coarse"):
+    for mode in modes:
         calibration = sorted(
-            (
-                row
-                for row in cells
-                if row["role"] == "calibration" and row["mode"] == mode
-            ),
+            (r for r in cells if r["role"] == "calibration" and r["mode"] == mode),
             key=lambda r: r["effective_latency_ms"],
         )
         delays = np.array([r["effective_latency_ms"] for r in calibration], dtype=float)
-        successes = np.array([r["successes"] for r in calibration], dtype=float)
-        trials = np.array([r["episodes"] for r in calibration], dtype=float)
         if len(delays) < 3 or delays[0] != 0 or len(set(delays)) != len(delays):
             raise ValueError("Calibration requires distinct delays including zero")
-        rates = successes / trials
-        if rates[0] != anchor or trials[0] != quality[-1]["episodes"]:
+        if any(r["sampling_steps"] != 5 for r in calibration):
+            raise ValueError("Delay calibration requires fixed s=5")
+        successes, counts = _counts(calibration)
+        if successes[0] != wins[-1] or counts[0] != trials[-1]:
             raise ValueError("Zero-delay calibration anchor differs from quality data")
-        model = {
-            "delays_ms": delays.tolist(),
-            "observed_probabilities": rates.tolist(),
-            "anchor_probability": anchor,
-            "largest_upward_change": float(max(0.0, np.diff(rates).max())),
-        }
-        if mode == "coarse":
-            model.update(kind="effective_delay_grid", calibration_rmse=0.0)
+        rates = successes / counts
+        if mode == "fine":
+            anchor = quality_model["anchor"]
+            model = _fit_fine_delay(task, delays, successes, counts, anchor)
         else:
-
-            def nll(predicted):
-                predicted = np.clip(predicted, 1e-10, 1 - 1e-10)
-                return float(
-                    -np.sum(
-                        successes * np.log(predicted)
-                        + (trials - successes) * np.log1p(-predicted)
-                    )
-                )
-
-            def objective(log_parameters):
-                tau, power = np.exp(log_parameters)
-                return nll(anchor / (1 + (delays / tau) ** power))
-
-            candidates = [
-                minimize(
-                    objective,
-                    np.log([30.0, power]),
-                    method="L-BFGS-B",
-                    bounds=[
-                        (math.log(0.01), math.log(10000)),
-                        (math.log(0.05), math.log(10)),
-                    ],
-                )
-                for power in (0.5, 1.0, 2.0, 4.0)
-            ]
-            successful = [
-                result
-                for result in candidates
-                if result.success and math.isfinite(result.fun)
-            ]
-            if not successful:
-                raise RuntimeError("Delay model fitting did not converge")
-            fit = min(successful, key=lambda result: result.fun)
-            constant_aic, hill_aic = (
-                2 * nll(np.full_like(rates, anchor)),
-                2 * float(fit.fun) + 4,
-            )
-            if hill_aic + 2 < constant_aic:
-                tau, power = np.exp(fit.x)
-                predicted = anchor / (1 + (delays / tau) ** power)
-                model.update(kind="hill", tau_ms=float(tau), exponent=float(power))
-            else:
-                predicted = np.full_like(rates, anchor)
-                model.update(kind="constant")
-            model.update(
-                constant_aic=constant_aic,
-                hill_aic=hill_aic,
-                calibration_rmse=float(np.sqrt(np.mean((predicted - rates) ** 2))),
-            )
+            anchor = float(observed[-1])
+            model = {"kind": "effective_delay_grid"}
+        model.update(
+            delays_ms=delays.tolist(),
+            observed_probabilities=rates.tolist(),
+            anchor_probability=anchor,
+            largest_upward_change=float(max(0.0, np.diff(rates).max())),
+        )
+        predicted = anchor * _retention(delays, model)
+        model["calibration_rmse"] = float(np.sqrt(np.mean((predicted - rates) ** 2)))
         model["requires_review"] = (
             model["calibration_rmse"] > 0.1 or model["largest_upward_change"] > 0.1
         )
         delay_models[mode] = model
     return {
         "quality_steps": list(range(1, 6)),
-        "quality_probabilities": probabilities,
-        "quality_interpolation": "shape-preserving PCHIP; no monotonicity constraint",
+        "quality_probabilities": observed.tolist(),
+        "reference_alpha": alpha.tolist(),
+        "quality_model": quality_model,
         "delay_models": delay_models,
     }
 
 
 def predict_success(model, mode, sampling_steps, latency_ms):
-    import numpy as np
-    from scipy.interpolate import PchipInterpolator
-
     mode = normalize_mapping(mode)
     sampling_steps = np.asarray(sampling_steps, dtype=float)
     latency = np.asarray(latency_ms, dtype=float)
@@ -128,26 +218,15 @@ def predict_success(model, mode, sampling_steps, latency_ms):
     )
     if np.any(effective > max(delay["delays_ms"]) + 1e-8):
         raise ValueError("Prediction would extrapolate beyond delay calibration")
-    quality = PchipInterpolator(model["quality_steps"], model["quality_probabilities"])(
-        sampling_steps
-    )
-    if delay["kind"] == "hill":
-        factor = 1 / (1 + (effective / delay["tau_ms"]) ** delay["exponent"])
-    elif delay["kind"] == "effective_delay_grid":
-        factor = (
-            np.interp(effective, delay["delays_ms"], delay["observed_probabilities"])
-            / delay["anchor_probability"]
-        )
-    else:
-        factor = np.ones_like(effective)
-    result = np.clip(quality * factor, 0, 1)
+    # Interpolate the hardware coordinate only for fractional plotting points.
+    alpha = np.interp(sampling_steps, model["quality_steps"], model["reference_alpha"])
+    quality = _quality(alpha, model["quality_model"])
+    result = np.clip(quality * _retention(effective, delay), 0, 1)
     return float(result) if result.ndim == 0 else result
 
 
 def build_plot_data(study, models):
     """Freeze every plotted prediction, including non-integer visualization points."""
-    import numpy as np
-
     sampling_steps = np.linspace(1, 5, 801)
     data = {}
     for task, model in models.items():
@@ -158,7 +237,7 @@ def build_plot_data(study, models):
             ).tolist(),
             "modes": {},
         }
-        for mode in ("fine", "coarse"):
+        for mode in model["delay_models"]:
             delays = np.linspace(0, max(model["delay_models"][mode]["delays_ms"]), 801)
             curves = {
                 "requested_delays_ms": delays.tolist(),

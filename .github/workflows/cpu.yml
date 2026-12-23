@@ -40,6 +40,7 @@ jobs:
       - name: Check study recipes
         run: |
           python tools/study.py list
+          python tools/study.py plan predictive_tised --json
           python tools/study.py plan hardware_latency --json
           python tools/study.py plan cross_device_inference --json
           python tools/study.py run hardware_latency --select case=kinetix --profile-id cpu_check --cpu --dry-run

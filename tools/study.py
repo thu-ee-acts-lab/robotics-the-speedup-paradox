@@ -77,6 +77,12 @@ def parser():
                 "--input", type=Path, nargs="+", help="Recorded DOM observation windows"
             )
             p.add_argument("--record-video", action="store_true")
+            p.add_argument("--gpus", help="Predictor GPU list")
+            p.add_argument(
+                "--quality-run",
+                type=Path,
+                help="Existing paired predictor quality sweep",
+            )
             p.add_argument("--model-gpu", help="DOM model GPU")
             p.add_argument("--sim-gpu", help="DOM simulator GPU")
             p.add_argument("--tests-dir", type=Path, help="DOM scene directory")
@@ -91,6 +97,7 @@ def check_runtime(kind, args, selected):
         "grid": {"cpu", "gpu", "record_video"},
         "profile": {"gpu", "cpu", "profile_id", "power_mode", "input"},
         "synthetic": {"gpu", "profile_id"},
+        "predictor": {"gpus", "quality_run"},
         "dom": {"tests_dir", "latency_profile", "model_gpu", "sim_gpu", "record_video"},
     }
     for key in set.union(*valid.values()) - valid[kind]:
@@ -99,6 +106,9 @@ def check_runtime(kind, args, selected):
     if kind == "dom":
         if not args.tests_dir or not args.model_gpu or not args.sim_gpu:
             raise ValueError("DOM requires --tests-dir, --model-gpu and --sim-gpu")
+    elif kind == "predictor":
+        if not args.gpus:
+            raise ValueError("Predictor requires --gpus")
     elif bool(args.gpu) == args.cpu:
         raise ValueError("Select --gpu, or --cpu for KINETIX")
     if kind in ("profile", "synthetic") and not args.profile_id:
@@ -109,6 +119,23 @@ def check_runtime(kind, args, selected):
             raise ValueError("--cpu requires --select case=kinetix")
         if bool(args.input) != ("dynamicvla_dom" in cases):
             raise ValueError("Supply --input exactly when profiling dynamicvla_dom")
+
+
+def predictor_counts(point):
+    from studies.design import (
+        DEFAULT_ARCHIVE,
+        make_matrix,
+        read_profiles,
+    )
+
+    f = point["params"]
+    matrix = make_matrix(
+        f["levels"], read_profiles(DEFAULT_ARCHIVE), calibration=point["calibration"]
+    )
+    counts = {"quality": point["quality_episodes"], "calibration": 0, "validation": 0}
+    for item in matrix["executions"]:
+        counts[item["phase"]] += f["episodes"]
+    return counts
 
 
 def preview(plan, selected, as_json):
@@ -131,6 +158,17 @@ def preview(plan, selected, as_json):
             selected[0]["episodes_per_scene_per_profile"],
             "episodes per scene and profile",
         )
+    elif plan["workflow"] == "predictor":
+        grid = selected[0]["calibration"]
+        print(f"Calibration s={grid['sampling_steps']} fine (ms):", grid["fine_ms"])
+        if grid["include_coarse"]:
+            print("Coarse (ms):", grid["coarse_ms"])
+        print(
+            " ".join(
+                f"{key}={value}" for key, value in plan["episodes_by_phase"].items()
+            )
+        )
+        print(plan["episodes"], "episodes excluding parity checks")
     elif plan["workflow"] in ("profile", "synthetic"):
         print("Reported samples exclude warmup calls.")
     else:
@@ -216,6 +254,13 @@ def main(argv=None):
 
     selected = spec.select_points(plan, getattr(args, "select", []))
     kind = plan["workflow"]
+    if kind == "predictor":
+        sys.path.insert(0, str(ROOT / "benchmarks/dynamic/kinetix"))
+        from studies import orchestration as native
+
+        if not inspecting:
+            counts = predictor_counts(selected[0])
+            plan.update(episodes_by_phase=counts, episodes=sum(counts.values()))
     if inspecting and profile_id and plan.get("profile_id") != profile_id:
         raise ValueError("Saved study has a different profile ID")
     if args.command == "plan":
@@ -285,7 +330,7 @@ def main(argv=None):
     }
     if kind == "synthetic":
         inputs["gpu"] = args.gpu
-    for field in ("tests_dir", "latency_profile"):
+    for field in ("quality_run", "tests_dir", "latency_profile"):
         if value := getattr(args, field):
             inputs[field] = str(value.expanduser().absolute())
     with saved_plan(root, plan, inputs):

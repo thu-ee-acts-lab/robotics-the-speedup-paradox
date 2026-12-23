@@ -6,10 +6,14 @@ from pathlib import Path
 import struct
 
 from robotics_bench.dynamic.kinetix.protocol import LEVELS, delay_plan
+from robotics_bench.study.spec import load_plan, validate_calibration
 
 ROOT = Path(__file__).resolve().parents[4]
 DEFAULT_ARCHIVE = ROOT / "docs/data/kinetix-hardware-latencies-20260811.csv"
-DEFAULT_TASKS = ("mjc_walker", "catapult", "trampoline", "mjc_half_cheetah")
+DEFAULT_POINT = load_plan(ROOT / "configs/studies/predictive_tised.yaml")["points"][0]
+DEFAULT_TASKS = tuple(DEFAULT_POINT["params"]["levels"])
+DEFAULT_EPISODES = DEFAULT_POINT["params"]["episodes"]
+QUALITY_STEPS = tuple(DEFAULT_POINT["params"]["sampling_steps"])
 HARDWARE = ("local_ada", "rtx3090", "agx15", "agx30")
 
 
@@ -29,8 +33,10 @@ def read_profiles(path):
             if not math.isfinite(latency) or latency < 0:
                 raise ValueError("Profile latency must be finite and nonnegative")
             profiles[hardware][sampling_steps] = latency
-    if any(set(values) != set(range(1, 6)) for values in profiles.values()):
+    if any(set(values) != set(QUALITY_STEPS) for values in profiles.values()):
         raise ValueError("Each hardware profile must contain exactly s=1..5")
+    if profiles["local_ada"][5] <= 0:
+        raise ValueError("Ada reference latency at s=5 must be positive")
     return profiles
 
 
@@ -46,9 +52,28 @@ def cell_key(task, sampling_steps, plan):
     return task, sampling_steps, struct.pack("8f", *weights)
 
 
-def make_matrix(tasks, profiles):
+def make_matrix(tasks, profiles, *, calibration=None, include_coarse=None):
+    grid = validate_calibration(
+        DEFAULT_POINT["calibration"] if calibration is None else calibration
+    )
+    if include_coarse is not None:
+        grid = {**grid, "include_coarse": include_coarse}
+    modes = ["fine", "coarse"] if grid["include_coarse"] else ["fine"]
     if not tasks or len(set(tasks)) != len(tasks) or set(tasks) - set(LEVELS):
         raise ValueError("Select distinct supported tasks")
+    for mode in modes:
+        delays = [study_delay(ms, mode) for ms in grid[f"{mode}_ms"]]
+        if len(
+            {cell_key(tasks[0], grid["sampling_steps"], delay) for delay in delays}
+        ) != len(delays):
+            raise ValueError(f"Duplicate effective {mode} calibration delays")
+        limit = delays[-1]["effective_latency_ms"]
+        for values in profiles.values():
+            for ms in values.values():
+                if study_delay(ms, mode)["effective_latency_ms"] > limit + 1e-8:
+                    raise ValueError(
+                        f"{mode} calibration does not cover hardware delays"
+                    )
     conditions, executions, jobs, sources = [], {}, {}, {}
 
     def add(task, role, mode, sampling_steps, latency, hardware="none"):
@@ -60,7 +85,9 @@ def make_matrix(tasks, profiles):
             else:
                 execution_id = f"e{len(executions):04d}"
                 if role == "calibration":
-                    group = f"{task}/delay"
+                    group = (
+                        f"{task}/delay" if mode == "fine" else f"{task}/delay-coarse"
+                    )
                 elif mode == "fine":
                     group = f"{task}/hardware-{hardware}"
                 else:
@@ -112,17 +139,19 @@ def make_matrix(tasks, profiles):
         )
 
     for task in tasks:
-        for sampling_steps in range(1, 6):
+        for sampling_steps in QUALITY_STEPS:
             add(task, "quality", "fine", sampling_steps, 0.0, "zero_delay")
-        for k in range(9):
-            add(task, "calibration", "fine", 5, k * (1000 / 120))
-        for k in range(3):
-            add(task, "calibration", "coarse", 5, k * (1000 / 30))
-        for mode in ("fine", "coarse"):
+        for mode in modes:
+            for ms in grid[f"{mode}_ms"]:
+                add(task, "calibration", mode, grid["sampling_steps"], ms)
+        for mode in modes:
             for hardware, values in profiles.items():
                 for sampling_steps, latency in values.items():
                     add(task, "validation", mode, sampling_steps, latency, hardware)
     return {
+        "calibration": grid,
+        "quality_steps": list(QUALITY_STEPS),
+        "modes": modes,
         "conditions": conditions,
         "executions": list(executions.values()),
         "jobs": list(jobs.values()),

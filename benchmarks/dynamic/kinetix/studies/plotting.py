@@ -70,7 +70,7 @@ def make_plots(output, study, frozen, cells):
                 ),
                 key=lambda r: r["sampling_steps"],
             )
-            for mode in ("fine", "coarse"):
+            for mode in plot_data["modes"]:
                 fig, panels = plt.subplots(2, 2, figsize=(12, 8), layout="constrained")
                 latency_ax, quality_ax, delay_ax, mapped_ax = panels.flat
                 for hardware, values in study["hardware_profiles"].items():
@@ -102,7 +102,9 @@ def make_plots(output, study, frozen, cells):
                     fine_grid,
                     100 * np.asarray(plot_data["quality_success"]),
                     color="#333333",
-                    label="Quality interpolation",
+                    label=model.get("quality_model", {}).get(
+                        "kind", "Quality interpolation"
+                    ),
                 )
                 quality_ax.set(
                     title="(1b) Zero-delay quality",
