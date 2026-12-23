@@ -38,6 +38,7 @@ if str(ROOT / "src") not in sys.path:
 from robotics_bench.measurement import (  # noqa: E402
     SYNTHETIC_MODELS as MODEL_CHOICES,
     SYNTHETIC_PROTOCOLS as PROTOCOL_CHOICES,
+    validate_counts,
 )
 from robotics_bench.progress import Progress  # noqa: E402
 from robotics_bench.models.cosmos.standalone import build_cosmos_net  # noqa: E402
@@ -903,8 +904,7 @@ def _variants(plan):
 
 def main(argv=None):
     args = build_parser().parse_args(argv)
-    if args.warmup < 1 or args.repeats < 3:
-        raise ValueError("Require --warmup >= 1 and --repeats >= 3")
+    validate_counts(args.warmup, args.repeats)
     os.environ["CUDA_VISIBLE_DEVICES"] = str(args.gpu)
     if args.steps is not None and args.steps < 1:
         raise ValueError("Use positive sampling steps")

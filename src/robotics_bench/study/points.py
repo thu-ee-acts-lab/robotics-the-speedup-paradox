@@ -3,11 +3,11 @@
 import csv
 import json
 
+from robotics_bench import measurement
 from robotics_bench.case_run import utc_now, write_json
 from robotics_bench.dynamic.kinetix.results import summarize as grid_summary
 from robotics_bench.statistics import summarize_episodes
 from robotics_bench.summary import completion_status, read_ledger, read_object
-from . import timing
 
 
 def flags(parameters):
@@ -51,9 +51,11 @@ def audit(plan, point, output, reference=None):
     """Count genuine episodes only. A failed process never becomes a failed trial."""
     kind = plan["workflow"]
     if kind == "profile":
-        return timing.audit_profile(plan, point, output)
+        return measurement.profile_metrics(
+            output, point["id"], point["params"], plan["profile_id"], plan["power_mode"]
+        )
     if kind == "synthetic":
-        return timing.audit_synthetic(point, output)
+        return measurement.synthetic_metrics(output, point["params"])
     manifest = read_object(
         output / ("manifest.json" if kind == "pilot" else "case-manifest.json")
     )
@@ -117,6 +119,21 @@ def audit(plan, point, output, reference=None):
     return summarize_episodes(rows, max_steps=options.get("max_steps"))["overall"]
 
 
+def _label(point, *, include_steps=False):
+    fields = (
+        "task",
+        "suite",
+        "task_id",
+        "precision",
+        "quant_tier",
+        "schedule",
+        "overlap_actions",
+    )
+    if include_steps:
+        fields += ("sampling_steps", "steps", "protocols")
+    return " ".join(f"{k}={v}" for k, v in point["params"].items() if k in fields)
+
+
 def profile_args(point, args):
     params = dict(point["params"], profile_id=args.profile_id)
     if args.power_mode is not None:
@@ -140,23 +157,7 @@ def run_points(plan, points, root, args, invoke, *, bindings=None):
             raise ValueError(
                 f"Timing inputs changed for {key}. Choose a new --output-dir."
             )
-        label = " ".join(
-            f"{name}={value}"
-            for name, value in point["params"].items()
-            if name
-            in (
-                "task",
-                "suite",
-                "sampling_steps",
-                "steps",
-                "protocols",
-                "schedule",
-                "overlap_actions",
-                "precision",
-                "quant_tier",
-                "task_id",
-            )
-        )
+        label = _label(point, include_steps=True)
         print(f"[{i}/{len(points)}] {key} {label}", flush=True)
         if prior.get("status") == "completed":
             output = root / prior["output"]
@@ -186,7 +187,7 @@ def run_points(plan, points, root, args, invoke, *, bindings=None):
             params["reference_run"] = ref
         if kind == "profile":
             action = ["profile", key]
-            command = profile_args(point, args)
+            command = [] if bindings else profile_args(point, args)
         else:
             action = ["pilot"] if kind == "pilot" else ["run", plan["case"]]
             if kind == "synthetic":
@@ -273,20 +274,7 @@ def point_report(plan, points, root, *, report):
         results.append(result)
         if not report:
             continue
-        label = " ".join(
-            f"{k}={v}"
-            for k, v in point["params"].items()
-            if k
-            in (
-                "task",
-                "suite",
-                "task_id",
-                "precision",
-                "quant_tier",
-                "schedule",
-                "overlap_actions",
-            )
-        )
+        label = _label(point)
         if status != "completed":
             lines.append(_score_line(key, label or "—", status))
             continue
