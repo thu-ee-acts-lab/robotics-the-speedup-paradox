@@ -148,15 +148,18 @@ def saved_plan(root, plan, inputs):
         path = root / "plan.json"
         expected = {"plan": plan, "inputs": inputs}
         if path.exists():
-            if read_object(path) != expected:
+            saved = read_object(path)
+            if saved != expected:
                 raise ValueError(
                     "Study parameters or bindings changed. Choose a new --output-dir."
                 )
+            # Preserve the original option order for runs with saved command lines.
+            plan = saved["plan"]
         elif any(p.name != ".study.lock" for p in root.iterdir()):
             raise ValueError(f"Existing directory has no study plan: {root}")
         else:
             write_json(path, expected)
-        yield
+        yield plan
 
 
 def main(argv=None):
@@ -231,9 +234,12 @@ def main(argv=None):
             case, *params = params
         if action == "pilot":
             case = "cosmos_libero"
-        subprocess.run(
-            repro.launch(config, action, case, list(params)), cwd=ROOT, check=True
+        command = (
+            [*profiles[case], *params]
+            if action == "profile"
+            else repro.launch(config, action, case, list(params))
         )
+        subprocess.run(command, cwd=ROOT, check=True)
 
     if inspecting:
         if kind == "dom":
@@ -256,14 +262,14 @@ def main(argv=None):
         return
     if kind == "profile":
         # A device can collect cases incrementally, each with its own runtime.
-        bindings = {
-            point["id"]: repro.launch(
-                config, "profile", point["id"], points.profile_args(point, args)
-            )
-            for point in selected
-        }
-        with saved_plan(root, plan, {"gpu": args.gpu, "cpu": args.cpu}):
-            execute(bindings)
+        with saved_plan(root, plan, {"gpu": args.gpu, "cpu": args.cpu}) as saved:
+            profiles = {
+                p["id"]: repro.launch(
+                    config, "profile", p["id"], points.profile_args(p, args)
+                )
+                for p in spec.select_points(saved, args.select)
+            }
+            execute(profiles)
         return
     inputs = {
         "paths": {} if kind == "synthetic" else repro.bindings(config, plan["case"]),

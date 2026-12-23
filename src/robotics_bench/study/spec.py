@@ -8,7 +8,7 @@ import re
 import yaml
 
 from robotics_bench.dynamic.kinetix.protocol import LEVELS
-from robotics_bench.measurement import SYNTHETIC_MODELS, SYNTHETIC_PROTOCOLS
+from robotics_bench import measurement
 from robotics_bench.static.simulators.libero import SUITE_STEP_LIMITS
 from robotics_kernels.ampere_ada.tactics import TACTIC_IDS
 from . import catalog
@@ -284,12 +284,10 @@ def _synthetic_points(doc):
     fixed = doc["fixed"]
     fields = {"warmup", "repeats", "protocols", "precisions", "tiers", "attn_backend"}
     _keys(fixed, fields, fields)
+    measurement.validate_counts(fixed["warmup"], fixed["repeats"])
     _check(
-        _integer(fixed["warmup"]) and _integer(fixed["repeats"], 3),
-        "Use warmup >= 1 and repeats >= 3",
-    )
-    _check(
-        set(_axis(fixed["protocols"], "protocols")) <= set(SYNTHETIC_PROTOCOLS),
+        set(_axis(fixed["protocols"], "protocols"))
+        <= set(measurement.SYNTHETIC_PROTOCOLS),
         "Unsupported timing protocol",
     )
     precisions = _axis(fixed["precisions"], "precisions")
@@ -302,7 +300,7 @@ def _synthetic_points(doc):
         and all(_integer(t, 0, 10) for t in _axis(fixed["tiers"], "tiers")),
         "Invalid Cosmos attention backend or tiers",
     )
-    _keys(doc["models"], SYNTHETIC_MODELS)
+    _keys(doc["models"], measurement.SYNTHETIC_MODELS)
     _check(doc["models"], "Select at least one model")
     points = []
     for name, params in doc["models"].items():
@@ -327,12 +325,7 @@ def _profile_points(doc):
     fixed = doc["fixed"]
     fields = {"seed", "warmup", "repeats"}
     _keys(fixed, fields, fields)
-    _check(
-        _integer(fixed["seed"], 0)
-        and _integer(fixed["warmup"])
-        and _integer(fixed["repeats"], 3),
-        "Use a uint32 seed, warmup >= 1 and repeats >= 3",
-    )
+    measurement.validate_counts(**fixed)
     options = {
         "cosmos_libero": {"attn_backend"},
         "cosmos_robocasa": {"attn_backend"},
