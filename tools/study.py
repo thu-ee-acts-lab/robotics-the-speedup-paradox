@@ -16,9 +16,9 @@ import repro
 
 ROOT = Path(__file__).resolve().parents[1]
 RECIPES = ROOT / "configs/studies"
-sys.path[:0] = [str(ROOT / "src"), str(ROOT / "benchmarks/dynamic/kinetix")]
+sys.path[:0] = [str(ROOT / "src"), str(ROOT / "benchmarks/dynamic")]
 from robotics_bench.case_run import write_json  # noqa: E402
-from robotics_bench.study import catalog, native, points, spec  # noqa: E402
+from robotics_bench.study import points, spec  # noqa: E402
 from robotics_bench.summary import read_object  # noqa: E402
 
 
@@ -203,7 +203,7 @@ def saved_plan(root, plan, inputs):
 def main(argv=None):
     args = parser().parse_args(argv)
     if args.command == "tasks":
-        entries = list(catalog.entries(args.case))
+        entries = list(spec.task_entries(args.case))
         if args.json:
             print(json.dumps(entries, indent=2))
         else:
@@ -248,11 +248,19 @@ def main(argv=None):
         if inspecting
         else spec.load_plan(path, all_tasks=args.all_tasks)
     )
+    native = None
+    if plan["workflow"] == "dom":
+        from dynamicvla_dom.studies import orchestration as native
+
     selected = spec.select_points(plan, getattr(args, "select", []))
     kind = plan["workflow"]
-    if kind == "predictor" and not inspecting:
-        counts = predictor_counts(selected[0])
-        plan.update(episodes_by_phase=counts, episodes=sum(counts.values()))
+    if kind == "predictor":
+        sys.path.insert(0, str(ROOT / "benchmarks/dynamic/kinetix"))
+        from studies import orchestration as native
+
+        if not inspecting:
+            counts = predictor_counts(selected[0])
+            plan.update(episodes_by_phase=counts, episodes=sum(counts.values()))
     if inspecting and profile_id and plan.get("profile_id") != profile_id:
         raise ValueError("Saved study has a different profile ID")
     if args.command == "plan":
@@ -282,23 +290,20 @@ def main(argv=None):
         )
         subprocess.run(command, cwd=ROOT, check=True)
 
-    if inspecting:
-        if kind in ("predictor", "dom"):
-            native.inspect_native(kind, root, args.command, invoke)
-        else:
+    def execute(bindings=None):
+        if native:
+            native.study(selected[0], root, args, invoke)
+        elif inspecting:
             points.point_report(plan, selected, root, report=args.command == "report")
+        else:
+            points.run_points(plan, selected, root, args, invoke, bindings=bindings)
+
+    if inspecting:
+        execute()
         return
     check_runtime(kind, args, selected)
     if kind in ("profile", "synthetic"):
         plan.update(profile_id=profile_id, power_mode=args.power_mode)
-
-    def execute(bindings=None):
-        if kind == "predictor":
-            native.predictor(plan, root, args, invoke)
-        elif kind == "dom":
-            native.dom(plan, root, args, invoke)
-        else:
-            points.run_points(plan, selected, root, args, invoke, bindings=bindings)
 
     if dry:
         execute()
