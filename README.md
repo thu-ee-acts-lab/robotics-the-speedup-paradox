@@ -11,7 +11,7 @@
 Yujin Wang, Junli Chen, Yixuan Li, Shunan Dong, Huazhong Yang, Yongpan Liu, Hongyang Jia
 
 
-[Paper PDF](https://arxiv.org/pdf/2606.28529) · [Citation](#citation) · [Environment setup](docs/environment_setup.en.md) · [Hands-on](docs/hands-on.en.md) · [§4.5 predictor](docs/kinetix-latency-study.en.md) · [Contributing](CONTRIBUTING.md)
+[Paper PDF](https://arxiv.org/pdf/2606.28529) · [Citation](#citation) · [Environment setup](docs/environment_setup.en.md) · [Reproduction commands](docs/reproduce.md) · [Hands-on](docs/hands-on.en.md) · [§4.5 predictor](docs/kinetix-latency-study.en.md) · [Contributing](CONTRIBUTING.md)
 
 Run embodied policies in simulation and compare inference optimizations. The project includes model engines, low-precision operators and experiment scripts for the paper above. Keep the model and task fixed, then compare how quantization, asynchronous execution and sampling steps affect inference time, task success and action count.
 
@@ -85,7 +85,7 @@ The codebase maps each major experimental module in the paper to a dedicated, de
 - **Coarse vs fine delay protocols** ([`protocol.py`](src/robotics_bench/dynamic/kinetix/protocol.py) & [`environment.py`](src/robotics_bench/dynamic/kinetix/environment.py)):
   - `--mapping coarse`: rounds virtual delay to integer control periods (`33.33 ms`) and executes unmodified native `step_env`.
   - `--mapping fine` (default): keeps continuous latency on the same native grid by blending processed actuator commands on at most one transition physics slot with shared control noise.
-- **§4.5 Predictive TISED workflow**: [`benchmarks/dynamic/kinetix/studies/latency_study.py`](benchmarks/dynamic/kinetix/studies/latency_study.py) and [`analyze_latency_study.py`](benchmarks/dynamic/kinetix/studies/analyze_latency_study.py) run the paired-seed (`512` seeds/cell) verification → calibration → freeze → holdout verification pipeline across four hardware profiles (`local_ada`, `rtx3090`, `agx15`, `agx30`; see [hardware latency archive](docs/kinetix-hardware-latencies.md) and [§4.5 study guide](docs/kinetix-latency-study.en.md)).
+- **§4.5 Predictive TISED workflow**: [`benchmarks/dynamic/kinetix/studies/latency_study.py`](benchmarks/dynamic/kinetix/studies/latency_study.py) and [`analyze_latency_study.py`](benchmarks/dynamic/kinetix/studies/analyze_latency_study.py) run the paired-seed (`1024` seeds/cell, `fine` mapping) verification → calibration → freeze → holdout verification pipeline across four hardware profiles (`local_ada`, `rtx3090`, `agx15`, `agx30`; see [hardware latency archive](docs/kinetix-hardware-latencies.md) and [§4.5 study guide](docs/kinetix-latency-study.en.md)).
 
 ### 4. DynamicVLA + DOM
 
@@ -98,129 +98,52 @@ The codebase maps each major experimental module in the paper to a dedicated, de
 
 ## Quick start
 
-### 1. Install the CPU tools
+### 1. Set up the shared tools
 
-Python 3.11 or 3.12 is recommended. These tools require no GPU, checkpoint or simulator:
+Use Python 3.10+ and uv, or follow the [Conda setup](docs/environment_setup.en.md#bootstrap-on-linux-x86-64). The CPU smoke check uses synthetic data and needs no GPU or checkpoint.
 
 ```bash
 git clone https://github.com/thu-ee-acts-lab/robotics-the-speedup-paradox.git
 cd robotics-the-speedup-paradox
-python -m venv .venv
-source .venv/bin/activate
-python -m pip install -r requirements-dev.txt
-
-python tools/compare_speedups.py --input examples/speedups/synthetic.json --markdown
 ```
-
-This example uses synthetic data. Optionally install the repository's Python package with `python -m pip install -e .`; model and simulator stacks require separate installation.
-
-### 2. Core paper experiments: environment setup & runnable commands
-
-Each case binds its own Python/simulator environment and local resource paths via explicit CLI flags. Run `--dry-run` first to preflight paths without touching the GPU, then remove `--dry-run` and pass `--gpu <id>`. Full container/asset installation is in [Environment setup](docs/environment_setup.en.md).
-
-| Core experiment | Runtime stack & dependencies | Resource prep | Launcher |
-| --- | --- | --- | --- |
-| **Cosmos + LIBERO** (static async + quant) | Upstream Cosmos container + LIBERO (`robosuite`/MuJoCo) | `python tools/prepare_resources.py --case cosmos_libero`; pass resource paths via CLI flags | `benchmarks/static/cosmos_libero/run.sh` |
-| **Cosmos + RoboCasa** (static async + quant, 3-cam `H=32`) | Upstream Cosmos container + RoboCasa fork (`robosuite 1.5.1`) | `python tools/prepare_resources.py --case cosmos_robocasa` + kitchen assets; pass resource paths via CLI flags | `benchmarks/static/cosmos_robocasa/run.sh` |
-| **π0.5 + LIBERO** (static async) | LeRobot / VLASH evaluator env + LIBERO assets | `python tools/prepare_resources.py --case pi05_libero`; pass resource paths via CLI flags | `benchmarks/static/pi05_libero/run.sh` |
-| **LingBot-VA + RoboTwin** (static async + KV/VAE history) | Separate LingBot model worker env + RoboTwin dual-arm simulator env | Local checkpoint & RoboTwin assets; pass resource paths via CLI flags | `benchmarks/static/lingbot_robotwin/run.sh` |
-| **KINETIX** (dynamic quality–latency & §4.5 predictor) | **Zero external simulator deps** (owned JAX/Flax, KINETIX & Jax2D in `src/robotics_bench/dynamic/kinetix/`); install JAX GPU stack | RTC checkpoint; pass `--policy-dir` via CLI | `benchmarks/dynamic/kinetix/run.sh` |
-| **DynamicVLA + DOM** (dynamic native streaming) | Separate DynamicVLA model env + Isaac Sim / Isaac Lab (`python.sh`) | Checkpoint + DOM USD scenes/objects; pass resource paths via CLI | `benchmarks/dynamic/dynamicvla_dom/run.sh` |
-
-Use `sampling_steps` (s) per inference, `execute_horizon` (n) actions per chunk and `overlap_actions` (n′) for the observation offset. The episode ledger records generated chunks as `chunk_count` (N). See the [field mapping](docs/protocols/speedup-metrics.md).
-
-#### A. Static async + quantization (Cosmos + LIBERO / RoboCasa)
-
-Compare `sync` vs `paper_async` (`n′=2`) with progressive DiT quantization (`--precision int8` / `int4`, `--quant-tier 0..10`; T0 = all W8A8, T5 = 46 W4A4, T10 = all 280 W4A4). All paths are passed via explicit CLI flags (run `tools/prepare_resources.py --case cosmos_libero` first to obtain local paths):
 
 ```bash
-# Sync BF16 baseline (add --dry-run first for CPU preflight)
-bash benchmarks/static/cosmos_libero/run.sh \
-  --cosmos-source /path/to/cosmos-policy \
-  --checkpoint /path/to/Cosmos-Policy-LIBERO-Predict2-2B.pt \
-  --vae-checkpoint /path/to/tokenizer.pth \
-  --suite libero_object --task-ids 0 --episodes 2 \
-  --seed 195 --env-seed 0 --execute-horizon 16 --sampling-steps 5 \
-  --schedule sync --gpu 0 --output-dir runs/static/cosmos_libero/sync-bf16
-
-# Combined paper_async (n'=2) + progressive tier T5 quantization
-bash benchmarks/static/cosmos_libero/run.sh \
-  --cosmos-source /path/to/cosmos-policy \
-  --checkpoint /path/to/Cosmos-Policy-LIBERO-Predict2-2B.pt \
-  --vae-checkpoint /path/to/tokenizer.pth \
-  --suite libero_object --task-ids 0 --episodes 2 \
-  --seed 195 --env-seed 0 --execute-horizon 16 --sampling-steps 5 \
-  --precision int8 --quant-scope dit --quant-tier 5 --integer-tactic 1 \
-  --schedule paper_async --overlap-actions 2 --gpu 0 \
-  --output-dir runs/static/cosmos_libero/async-n2-t5
+./repro setup
+./repro doctor
+./repro smoke
 ```
 
-For three-camera kitchen tasks (`H=32`), use `benchmarks/static/cosmos_robocasa/run.sh` with `--robocasa-source`, `--controller-config`, `--task TurnOffMicrowave --layout-id 1 --style-id 1 --schedule paper_async --overlap-actions 2 --reference-run <sync-dir>` (same `--precision` / `--quant-tier` flags).
+### 2. Choose an experiment
 
-#### B. Static async (π0.5 + LIBERO)
+Run `./repro init` once and edit the paths for your case in `.local/repro.json`. Follow the [runtime guide](docs/environment_setup.en.md#2-choose-a-runtime) for model dependencies, simulator assets and existing Conda or venv interpreters.
 
-Compare synchronous execution against `paper_async` (`n′=2`, default `n=5`):
+| Experiment | Setup or check | Run guide |
+| --- | --- | --- |
+| Cosmos + LIBERO | `./repro setup cosmos_libero` | [`./repro run cosmos_libero`](docs/reproduce.md#cosmos-libero) |
+| Cosmos + RoboCasa | `./repro setup cosmos_robocasa` | [`./repro run cosmos_robocasa`](docs/reproduce.md#robocasa) |
+| π0.5 + LIBERO | `./repro doctor pi05_libero` | [`./repro run pi05_libero`](docs/reproduce.md#pi05) |
+| LingBot + RoboTwin | `./repro doctor lingbot_robotwin` | [`./repro run lingbot_robotwin`](docs/reproduce.md#lingbot) |
+| KINETIX | `./repro setup kinetix` | [`./repro run kinetix`](docs/reproduce.md#kinetix) |
+| DynamicVLA + DOM | `./repro setup dynamicvla_dom` | [`./repro run dynamicvla_dom`](docs/reproduce.md#dom) |
+
+Choose from the [task catalog](configs/tasks.yaml) and use [YAML studies](docs/reproduce.md#choose-a-study) to plan or resume a sweep.
 
 ```bash
-# Sync baseline
-bash benchmarks/static/pi05_libero/run.sh \
-  --sim-source /path/to/vlash-sim \
-  --checkpoint /path/to/pi05_libero_finetuned_v044 \
-  --tokenizer /path/to/paligemma-3b-pt-224 \
-  --suite libero_object --episodes 10 --batch-size 1 --seed 42 \
-  --execute-horizon 5 --sampling-steps 10 \
-  --schedule sync --gpu 0 --output-dir runs/static/pi05_libero/sync
-
-# Paper async (n'=2)
-bash benchmarks/static/pi05_libero/run.sh \
-  --sim-source /path/to/vlash-sim \
-  --checkpoint /path/to/pi05_libero_finetuned_v044 \
-  --tokenizer /path/to/paligemma-3b-pt-224 \
-  --suite libero_object --episodes 10 --batch-size 1 --seed 42 \
-  --execute-horizon 5 --sampling-steps 10 \
-  --schedule paper_async --overlap-actions 2 --gpu 0 \
-  --output-dir runs/static/pi05_libero/async-n2
+./repro study tasks
+./repro study plan static_quantization
 ```
 
-#### C. Dynamic quality–latency & §4.5 Predictive TISED (KINETIX)
+### 3. Preview a run
 
-Self-contained JAX/Jax2D execution — run a single-GPU `sampling steps × latency` grid, then run the §4.5 predictor workflow:
+Check one KINETIX episode first. Replace `--dry-run` with `--gpu 0` to run it. The launch terminal shows progress and ETA. Video defaults to off.
 
 ```bash
-# Single-GPU quality–latency grid (fine fractional-delay mapping on native physics grid)
-bash benchmarks/dynamic/kinetix/run.sh \
-  --policy-dir /path/to/rtc-policies \
-  --levels catapult --sampling-steps 1,3,5 --latencies-ms 0,25,50 \
-  --mapping fine --episodes 16 --seed 0 --gpu 0 \
-  --output-dir runs/dynamic/kinetix/grid
-
-# Generate zero-delay s=1..5 trials for every task, then verify, calibrate, freeze and validate.
-tasks=catapult,trampoline,mjc_half_cheetah,mjc_walker
-python benchmarks/dynamic/kinetix/studies/flow_quality.py \
-  --policy-dir /path/to/rtc-policies --levels "$tasks" \
-  --python /path/to/kinetix-env/bin/python --gpus 0 \
-  --episodes 512 --seed 0 --output-dir runs/dynamic/kinetix/quality-0ms
-python benchmarks/dynamic/kinetix/studies/latency_study.py plan \
-  --quality-run runs/dynamic/kinetix/quality-0ms \
-  --policy-dir /path/to/rtc-policies --tasks "$tasks" \
-  --episodes 512 --start-seed 0 --output-dir runs/dynamic/kinetix/study
-python benchmarks/dynamic/kinetix/studies/latency_study.py finish \
-  --study-dir runs/dynamic/kinetix/study --gpus 0 \
-  --python /path/to/kinetix-env/bin/python --analysis-python /path/to/analysis-env/bin/python
+./repro doctor kinetix
+./repro run kinetix --levels grasp_easy --episodes 1 --dry-run \
+  --output-dir runs/first-grasp
 ```
 
-#### D. Zero-checkpoint cross-device inference timing (Ada / Orin / Thor)
-
-Benchmark `original`, `lossless`, and `lossy` protocols (auto-selecting `int8`/`int4` on Ampere/Ada or `fp8`/`fp4` on Blackwell/Thor) without downloading checkpoints or simulators:
-
-```bash
-python benchmarks/inference/bench_synthetic.py \
-  --model psi0 --protocols original lossless lossy --precisions auto \
-  --gpu 0 --warmup 3 --repeats 10 --profile \
-  --output-dir runs/hw-bench/psi0
-```
-
-For DynamicVLA + DOM two-process streaming and full multi-step walkthroughs, see [DynamicVLA + DOM](benchmarks/dynamic/dynamicvla_dom/README.md), [Hands-on](docs/hands-on.en.md), and [§4.5 Predictive TISED](docs/kinetix-latency-study.en.md).
+[Static quantization and overlap](docs/hands-on.en.md#static) · [Dynamic quality and delay](docs/hands-on.en.md#dynamic) · [Cross-device timing](docs/reproduce.md#latency) · [§4.5 predictor](docs/kinetix-latency-study.en.md) · [Metric definitions](docs/protocols/speedup-metrics.md)
 
 <a id="architecture"></a>
 
@@ -270,7 +193,7 @@ The diagram groups the case bindings listed above. The [architecture guide](docs
 
 ## Metrics and experiment outputs
 
-Each entry point saves configuration and resource identities, episode records, request traces, logs and optional videos. Video defaults off for static entry points and KINETIX, and on for DOM. See each case's output table for fields and timing scopes.
+Each entry point saves configuration and resource identities, episode records, request traces, logs and optional videos. Episode recording defaults to off. Add `--record-video` to a case launcher to save videos. See each case's output table for fields and timing scopes.
 
 | Metric | Definition |
 | --- | --- |
@@ -284,7 +207,7 @@ Each entry point saves configuration and resource identities, episode records, r
 Recompute statistics for an existing static experiment without loading a model:
 
 ```bash
-python tools/summarize_experiment.py \
+./repro summary \
   --input runs/static/cosmos_robocasa/demo-001 --per-task
 ```
 

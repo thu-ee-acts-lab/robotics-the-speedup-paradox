@@ -6,13 +6,14 @@
 
 ## 运行
 
-在激活 Cosmos/LIBERO Python 环境后，通过命令行传入资源路径：
+[Runtime setup](../../../docs/environment_setup.en.md) · [Reproduction guide](../../../docs/reproduce.md)
 
 ```bash
-bash benchmarks/static/cosmos_libero/run.sh \
-  --cosmos-source /path/to/cosmos-policy \
-  --checkpoint /path/to/Cosmos-Policy-LIBERO-Predict2-2B \
-  --vae-checkpoint /path/to/tokenizer.pth \
+./repro doctor cosmos_libero
+```
+
+```bash
+./repro run cosmos_libero \
   --suite libero_object \
   --episodes 1 \
   --gpu 0 \

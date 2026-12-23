@@ -18,11 +18,10 @@ Start with the [hands-on timing example](../../docs/hands-on.en.md#hardware) or 
 
 The model forward implementations live in `src/robotics_bench/models/`: PaliGemma/Gemma/SigLIP for PI0.5, policy/sampler/DiT for Cosmos and FastVLM/action expert for DynamicVLA. Install their loader, framework and VAE/attention dependencies in the model environment. The source directories list upstream files, adaptations and licenses.
 
-Activate the matching model environment and prepare missing weights with `tools/prepare_resources.py`; pass local resource paths via CLI flags.
+Use the [shared launcher](../../docs/environment_setup.en.md). Set the case paths in `.local/repro.json` and use `./repro prepare` for missing static assets.
 
 ```bash
-python benchmarks/inference/run.py \
-  --case pi05_libero \
+./repro policy pi05_libero \
   --input /path/to/prepared-observation.npz \
   --task 'pick up the alphabet soup and place it in the basket' \
   --gpu 0 --output-dir runs/optimization/pi05/trial-001 \
@@ -49,8 +48,7 @@ Integer formats use signed INT8/packed INT4, dynamic per-row activation scale, p
 Complete a [DOM episode](../dynamic/dynamicvla_dom/README.md) and use the same checkpoint and model environment. This command measures the loaded policy at its native precision.
 
 ```bash
-OMP_NUM_THREADS=1 python benchmarks/inference/run.py \
-  --case dynamicvla_dom --checkpoint /path/to/dynamicvla_checkpoint \
+OMP_NUM_THREADS=1 ./repro policy dynamicvla_dom \
   --input runs/dynamic/dynamicvla_dom/demo/observations/000000-window.npz \
   --gpu 0 --dom-native --sampling-steps 10 --profile-id gpu_native \
   --warmup 5 --repeats 21 --output-dir runs/inference/dom-native
@@ -66,7 +64,7 @@ Omit `--dom-native` for the BF16 optimization benchmark. The VLM, expert and pre
 
 ## Cosmos options
 
-Cosmos uses `--case cosmos_libero` or `cosmos_robocasa`, matching resource variables and `--quant-scope dit`. Shared switches include `modulation`, `gated_residual`, `cuda_graph`; integer preparation adds `shared_quant`/`activation_quant_fusion`.
+Cosmos uses `./repro policy cosmos_libero` or `./repro policy cosmos_robocasa` with the corresponding resource report and `--quant-scope dit`. Shared switches include `modulation`, `gated_residual`, `cuda_graph`; integer preparation adds `shared_quant`/`activation_quant_fusion`.
 
 `norm_modulation_quant` requires `modulation`, `modulation_quant`, INT4/INT8 and `dit`. It fuses non-affine LayerNorm, AdaLN and packing where all consumers are integer projections; other boundaries retain native normalization. BF16 intermediate rounding is retained, but FP32 reduction order can change actions. The shared LIBERO/RoboCasa adapter records same-precision drift. Remove this default-off switch to restore native LayerNorm.
 
@@ -90,8 +88,7 @@ Use one model instance for serialized calls and keep its weights fixed while a g
 Capture several real initial observations using the matching case environment:
 
 ```bash
-python benchmarks/inference/capture/capture_libero.py \
-  --case pi05_libero --suite libero_object --task-id 0 \
+./repro capture pi05_libero --suite libero_object --task-id 0 \
   --initial-states 0,1,2 --gpu 0 \
   --output-dir runs/optimization/inputs/pi05-object
 ```
@@ -125,7 +122,7 @@ To compare several configurations with one loaded model, pass `--variants FILE`.
 Measure individual shapes separately from complete policy latency:
 
 ```bash
-python benchmarks/inference/microbench/bench_integer.py --case both --gpu 0 \
+./repro python cosmos_libero benchmarks/inference/microbench/bench_integer.py --case both --gpu 0 \
   --pack-reuse --output-dir runs/optimization/integer/round-001
 ```
 
@@ -147,17 +144,19 @@ Cosmos `modulation_quant` requires integer precision and `modulation`. It keeps 
 
 ## RoboCasa and remaining Cosmos hotspots
 
-RoboCasa uses its own Python environment, `ROBOTICS_COSMOS_ROBOCASA_*` resources, three cameras and H=32; LIBERO uses H=16.
+RoboCasa uses its own Python environment, the `cases.cosmos_robocasa` bindings, three cameras and H=32; LIBERO uses H=16.
 
 Capture a real reset observation and read its actual instruction from the
 generated manifest before starting replay:
 
 ```bash
-python benchmarks/inference/capture/capture_robocasa.py \
+./repro capture cosmos_robocasa \
   --task TurnOffMicrowave --layout-id 1 --style-id 1 --env-seeds 0 1 2 \
   --gpu 0 --output-dir runs/optimization/inputs/robocasa-001
+```
 
-python benchmarks/inference/run.py --case cosmos_robocasa \
+```bash
+./repro policy cosmos_robocasa \
   --input runs/optimization/inputs/robocasa-001/observation-000.npz \
   --task 'press the stop button on the microwave' --gpu 0 --steps 5 \
   --precision int4 --quant-scope dit --integer-tactic 1 \
@@ -188,7 +187,7 @@ Set `--cudnn-benchmark` before loading the model in a fresh process; changing it
 `src/robotics_kernels/ampere_ada/convolution.py` defines the 8 explicit tactics (tile/warp/stages) and layout handling.
 
 ```bash
-python benchmarks/inference/microbench/bench_convolution.py \
+./repro python cosmos_robocasa benchmarks/inference/microbench/bench_convolution.py \
   --trace runs/optimization/robocasa/int4-001/candidate-trace.json \
   --gpu 0 --limit 12 --warmup-ms 500 \
   --output-dir runs/optimization/robocasa/conv-tactics-001
@@ -221,13 +220,19 @@ To measure end-to-end model latency and speedup across arbitrary CUDA GPUs (e.g.
 2. **`lossless`**: lossless optimizations only (BF16 fusions + CUDA Graph).
 3. **`lossy`**: tiered quantization (`INT8`, Cosmos progressive mixed `W4-T3/T6/T8`, `INT4`; or PI0.5 `INT8 text`, `INT8 text+expert`, `INT4 text`).
 
+Bind the [inference runtime](../../docs/environment_setup.en.md#additional-scripts) and check the [target build settings](../../docs/cross-device-inference-benchmarks.md). The [YAML recipe](../../configs/studies/cross_device_inference.yaml) holds the protocols and measurement parameters for each model.
+
 ```bash
-# Example (set TORCH_CUDA_ARCH_LIST for the target GPU; on AGX lock clocks first via nvpmodel/jetson_clocks)
-TORCH_CUDA_ARCH_LIST=8.7 MAX_JOBS=4 \
-PYTHONPATH=src python benchmarks/inference/bench_synthetic.py \
-  --model cosmos_dit_robocasa --gpu 0 --tactics 0 1 --tiers 3 6 8 \
-  --protocols original lossless lossy \
-  --warmup 3 --repeats 10 --output-dir runs/hw-bench/agx-orin-cosmos-dit
+./repro study plan cross_device_inference
+```
+
+```bash
+./repro study run cross_device_inference --select model=cosmos_dit_robocasa \
+  --profile-id agx_orin --gpu 0
+```
+
+```bash
+./repro study report cross_device_inference --profile-id agx_orin
 ```
 
 ### Choosing a workload for a new device

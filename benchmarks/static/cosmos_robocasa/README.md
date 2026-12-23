@@ -6,15 +6,14 @@
 
 ## 运行
 
-在激活 Cosmos/RoboCasa（robosuite 1.5.1）环境后，通过命令行传入资源路径：
+[Runtime setup](../../../docs/environment_setup.en.md) · [Reproduction guide](../../../docs/reproduce.md)
 
 ```bash
-bash benchmarks/static/cosmos_robocasa/run.sh \
-  --cosmos-source /path/to/cosmos-policy \
-  --robocasa-source /path/to/robocasa \
-  --checkpoint /path/to/Cosmos-Policy-RoboCasa-Predict2-2B \
-  --vae-checkpoint /path/to/tokenizer.pth \
-  --controller-config /path/to/controller_config.pkl \
+./repro doctor cosmos_robocasa
+```
+
+```bash
+./repro run cosmos_robocasa \
   --task TurnOffMicrowave \
   --episodes 1 \
   --gpu 0 \

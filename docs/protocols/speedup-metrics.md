@@ -140,8 +140,8 @@ $$
 在仓库根目录：
 
 ```bash
-python tools/compare_speedups.py --input examples/speedups/synthetic.json
-python tools/compare_speedups.py --input examples/speedups/synthetic.json --markdown
+./repro python core tools/compare_speedups.py --input examples/speedups/synthetic.json
+./repro python core tools/compare_speedups.py --input examples/speedups/synthetic.json --markdown
 ```
 
 输入采用 [examples/speedups](../../examples/speedups)中的独立摘要格式，与 run-manifest v1 分开。CPU 工具使用调用方提供的时延与 N，由试验数/成功数计算 SR，再输出加速比。
@@ -194,15 +194,15 @@ python tools/compare_speedups.py --input examples/speedups/synthetic.json --mark
 
 ```bash
 # 新运行：读取目录中的ledger与完成/预算元数据，展开任务明细
-python tools/summarize_experiment.py --input runs/static/pi05_libero/sync-001 --per-task
+./repro summary --input runs/static/pi05_libero/sync-001 --per-task
 
 # 旧LIBERO object结果：显式声明280步预算；两次运行分别汇总
-python tools/summarize_experiment.py \
+./repro summary \
   --input runs/static/pi05_libero/sync-001 runs/static/pi05_libero/paper-async-001 \
   --max-steps 280 --per-task --output results/episode-comparison.csv
 
 # 独立ledger：任务名须与记录一致；可重复传入任务预算
-python tools/summarize_experiment.py --input PATH/TO/episodes.jsonl \
+./repro summary --input PATH/TO/episodes.jsonl \
   --max-steps 280 --task-max-steps TASK_NAME=320 --format json
 ```
 

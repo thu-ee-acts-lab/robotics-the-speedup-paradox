@@ -6,14 +6,14 @@
 
 ## 运行
 
-在激活 RoboTwin 仿真环境后，通过命令行传入本地源码、checkpoint 和独立模型 Python 路径：
+[Runtime setup](../../../docs/environment_setup.en.md) · [Reproduction guide](../../../docs/reproduce.md)
 
 ```bash
-bash benchmarks/static/lingbot_robotwin/run.sh \
-  --lingbot-source /path/to/lingbot-va \
-  --robotwin-source /path/to/RoboTwin \
-  --checkpoint /path/to/lingbot_checkpoint \
-  --model-python /path/to/lingbot-env/bin/python \
+./repro doctor lingbot_robotwin
+```
+
+```bash
+./repro run lingbot_robotwin \
   --task adjust_bottle \
   --task-config demo_clean \
   --episodes 1 \

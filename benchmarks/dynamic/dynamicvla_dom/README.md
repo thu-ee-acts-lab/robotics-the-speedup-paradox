@@ -5,25 +5,20 @@
 <a id="environments-and-resources"></a>
 ## 运行
 
-按[环境指南](../../../docs/environment_setup.md)准备模型、仿真环境和 DOM 场景 JSON。在仓库根目录用 Bash 指定路径。
+[Runtime setup](../../../docs/environment_setup.en.md) · [DOM-CR walkthrough](../../../docs/reproduce.md#dom)
 
 ```bash
-dom_resources=(
-  --model-python /path/to/dynamicvla-env/bin/python
-  --sim-python /path/to/isaacsim/python.sh
-  --checkpoint /path/to/dynamicvla_checkpoint
-  --scene-dir /path/to/dom_scenes --object-dir /path/to/dom_objects
-  --franka-usd /path/to/franka.usd
-  --model-gpu 0 --sim-gpu 1
-)
-dom=("${dom_resources[@]}" --env-cfg /path/to/scene.json --seed 42 --episode-seed-mode)
-bash benchmarks/dynamic/dynamicvla_dom/run.sh "${dom[@]}" \
+./repro doctor dynamicvla_dom
+```
+
+```bash
+./repro run dynamicvla_dom --env-cfg /path/to/scene.json --seed 42 --episode-seed-mode \
   --streaming --sampling-steps 10 --object-speed-scale 1.25 --episodes 2 \
   --latency-profile benchmarks/dynamic/dynamicvla_dom/latency.synthetic.csv \
   --hardware synthetic_slow --output-dir runs/dynamic/dynamicvla_dom/demo --dry-run
 ```
 
-`--dry-run` 打印解析后的速度、时延和启动命令。正式执行时去掉该参数，使用新的输出目录。`--no-record-video` 关闭录像。
+`--dry-run` 打印解析后的速度、时延和启动命令。正式执行时去掉该参数，使用新的输出目录。默认关闭录像。加 `--record-video` 保存每回合的 MP4，也可以用 `--no-record-video` 显式关闭录像。
 
 - `--object-speed-scale` 默认为 1。只缩放 `scene.object.init_state.lin_vel` 的三个分量，保持方向、初始角速度和其他物体不变。0 表示零初速度。后续运动由物理引擎决定。
 - `--sampling-steps`（兼容 `--num-steps`）对应 s，默认沿用 checkpoint。`--episode-seed-mode` 使模型与仿真在每回合使用 `seed + episode_id`，默认模型沿用连续随机流。
@@ -62,10 +57,10 @@ bash benchmarks/dynamic/dynamicvla_dom/run.sh "${dom[@]}" \
 
 ## 在同一场景批量运行
 
-同一个场景可以复用 Isaac Sim、模型和通信连接。以下命令沿用上面的 `dom` 参数，在两档初速度下各跑 4 种采样步数。每组一个回合，默认顺序控制，等待期间保持上一条指令。保持 40 ms 物理步长，保留三视角录像。
+同一个场景可以复用 Isaac Sim、模型和通信连接。以下命令使用同一场景和配置，在两档初速度下各跑 4 种采样步数。每组一个回合，默认顺序控制，等待期间保持上一条指令。保持 40 ms 物理步长。
 
 ```bash
-bash benchmarks/dynamic/dynamicvla_dom/run.sh "${dom[@]}" \
+./repro run dynamicvla_dom --env-cfg /path/to/scene.json --seed 42 --episode-seed-mode \
   --sampling-steps 1 2 5 10 --object-speed-scale 1 1.25 \
   --parallel-start --rgb-only --fast-cache --episodes 1 \
   --output-dir runs/dynamic/dynamicvla_dom/dom-cr-batch
@@ -78,15 +73,15 @@ bash benchmarks/dynamic/dynamicvla_dom/run.sh "${dom[@]}" \
 | 开关 | 生效范围 |
 | --- | --- |
 | `--parallel-start` | 模型加载期间创建场景，双方就绪后开始预热。 |
-| `--rgb-only` | 创建相机时关闭语义分割，只传输和保存 checkpoint 要求的 RGB 视角。录像保留全部场景相机，加 `--no-record-video` 时只创建策略相机。 |
+| `--rgb-only` | 创建相机时关闭语义分割，只传输和保存 checkpoint 要求的 RGB 视角。默认只创建策略相机。启用录像时保留全部场景相机。 |
 | `--fast-cache` | 仅实时顺序控制。保留原始观测历史，缓存命中时跳过图像预处理，生成新块时按原时间索引组装输入。流式及虚拟回放请省略。 |
 
 批量根目录的 `sweep-manifest.json` 记录整批起止时间。各组目录如 `s2-v125/` 独立保存配置、回合、观测、日志和汇总。子目录的时间不含共享启动和退出，`effective-config.json` 中的 `scene_setup_s` 和 `model_wait_s` 是整批共享的建场与等候模型时间。每组首回合在 `episodes.jsonl` 中单列 `warmup_s`。比较整批墙钟耗时请使用根目录记录，比较每步耗时请使用 `wall_duration_s / primitive_steps`。
 
-录像完成后可用[配对回放](../../../frontend/README.md#dom-cr)检查两档物速下的动作和时间轴。
+需要配对视频时，在上方批量命令中加 `--record-video`。录像完成后可用[配对回放](../../../frontend/README.md#dom-cr)检查两档物速下的动作和时间轴。
 
 ```bash
-python frontend/build_dom_cr.py runs/dynamic/dynamicvla_dom/dom-cr-batch
+./repro python core frontend/build_dom_cr.py runs/dynamic/dynamicvla_dom/dom-cr-batch
 ```
 
 <a id="profile-latency"></a>
@@ -94,26 +89,27 @@ python frontend/build_dom_cr.py runs/dynamic/dynamicvla_dom/dom-cr-batch
 
 [profile_latency.py](profile_latency.py) 默认从 [DOM 网络配置](architecture/config.json) 随机初始化，保留 2 台相机、2 帧历史、时序注意力和 20 条动作。用已经录制的同一份 `*-window.npz` 和同名 JSON 在各设备上计时。每台设备需模型环境及本地 SmolLM2-360M 的配置与分词器，计时无需复制训练权重、Isaac Sim 或场景资产。需要测训练权重时显式添加 `--checkpoint DIR`。
 
-Run on each CUDA device with the same recorded window, sidecar and cached SmolLM2-360M configuration and tokenizer. Random initialization is the timing default. Only `--checkpoint DIR` loads trained weights. Simulation and task success evaluation continue to require the checkpoint.
+Run on each CUDA device with the same recorded window, sidecar and cached SmolLM2-360M configuration and tokenizer. Random initialization is the timing default. To time trained weights, use the standalone `./repro profile dynamicvla_dom measure` command with `--checkpoint DIR`. Simulation and task success evaluation continue to require the checkpoint.
 
 ```bash
-profile=benchmarks/dynamic/dynamicvla_dom/profile_latency.py
-window=/path/to/observations/000000-window.npz
-device=agx_orin_maxn_random
-python "$profile" measure --input "$window" --profile-id "$device" --gpu 0 \
-  --power-mode MAXN --sampling-steps 1 2 5 10 --warmup 5 --repeats 21 \
-  --output-dir "runs/dom-latency/$device"
+./repro study run hardware_latency --select case=dynamicvla_dom \
+  --input /path/to/observations/000000-window.npz \
+  --profile-id agx_orin_maxn_random --gpu 0 --power-mode MAXN
 ```
 
-- `--dry-run` 检查相机与历史帧索引。没有完整历史的单帧录制不能用于该入口。`--input` 可列出多个窗口，每一轮按输入顺序各计一次。选择实际空闲的 GPU，按设备和功耗模式分别命名。`--power-mode` 记录操作者提供的设置，不切换设备功耗。
+Study `--dry-run` prints the generated command. Use the standalone profiler’s `measure --dry-run` to validate camera names and frame indices.
+
+- 没有完整历史的单帧录制不能用于该入口。`--input` 可列出多个窗口，每一轮按输入顺序各计一次。选择实际空闲的 GPU，按设备和功耗模式分别命名。`--power-mode` 记录操作者提供的设置，不切换设备功耗。
 - 每档先预热，再按轮次和窗口配对噪声种子。图像处理、状态归一化、分词和噪声生成在计时前完成。同步墙钟覆盖 `VLAFlowMatching.sample_actions` 的视觉语言编码和全部去噪步，停在设备端输出就绪。动作裁剪、反归一化、绝对位姿转换和 CPU 回传均在计时外。
 - 本地目录保留 `inputs/`、`manifest.json`、`measurements.json` 和 `latency.csv`。逐次样本、P95 和中位数均以毫秒为单位。随机初始化结果只用于速度比较。采集场景质量时始终使用训练权重。
 
 将各设备的完整结果目录放在同一台机器上合并。下面两个名称仅作示例，需与实际生成的目录一致。
 
 ```bash
-python "$profile" merge --runs runs/dom-latency/agx_orin_maxn_random \
-  runs/dom-latency/agx_thor_maxn_random --output-dir runs/dom-latency/combined
+./repro profile dynamicvla_dom merge \
+  --runs runs/studies/hardware_latency/agx_orin_maxn_random/dynamicvla_dom/attempt-001 \
+         runs/studies/hardware_latency/agx_thor_maxn_random/dynamicvla_dom/attempt-001 \
+  --output-dir runs/dom-latency/combined
 ```
 
 合并仅接受 `model_forward`，核对计时配置、窗口和原始样本数，从样本重新计算每档中位数。在下方实验的 `plan` 命令中加 `--latency-profile runs/dom-latency/combined/latency.csv` 即可回放。实际控制按 40 ms 边界取用，详见[时延选项](#delay-options)。
@@ -123,20 +119,25 @@ Time the complete model forward on prepared device inputs. Preprocessing, output
 <a id="dom-study"></a>
 ## DOM-CR 跨场景实验 / Multi-scene studies
 
-[实验入口](studies/dom_cr.py)复用上面的 `dom_resources`。默认按顺序控制评估 `--tests-dir` 下的 `1-1_*.json`。每个场景从其 JSON 的 seed 起取 5 个连续种子，交叉 1、2、5、10 步与 1×、1.25× 初速度。完整 10 场景共 400 回合，默认使用本机实时时钟。
+[实验入口](studies/dom_cr.py)使用 `.local/repro.json` 中的 DOM 资源。默认按顺序控制评估 `--tests-dir` 下的 `1-1_*.json`。每个场景从其 JSON 的 seed 起取 5 个连续种子，交叉 1、2、5、10 步与 1×、1.25× 初速度。完整 10 场景共 400 回合，默认使用本机实时时钟。
 
-Use the resource array above. With 10 scenes, the default sequential study runs 400 trials across five seeds per scene, four step counts and two speeds.
+在 `plan` 时加 `--record-video` 可为整批开启录像。恢复实验时沿用 `study.json` 中的录像设置。
+
+Recording defaults to off. Add `--record-video` to `plan` to enable it. Resumed studies keep the setting saved in `study.json`.
+
+Use the same local DOM bindings. With 10 scenes, the default sequential study runs 400 trials across five seeds per scene, four step counts and two speeds.
 
 ```bash
-study=benchmarks/dynamic/dynamicvla_dom/studies/dom_cr.py
-out=runs/dynamic/dynamicvla_dom/dom-cr-study
-python "$study" plan "${dom_resources[@]}" --tests-dir /path/to/dom_tests \
+./repro dom-study plan --tests-dir /path/to/dom_tests \
   --sampling-steps 1 2 5 10 --object-speed-scale 1 1.25 --episodes 5 \
-  --output-dir "$out"
-python "$study" run --study-dir "$out" --dry-run
-python "$study" run --study-dir "$out"
-python "$study" status --study-dir "$out"
-python "$study" report --study-dir "$out"
+  --output-dir runs/dynamic/dynamicvla_dom/dom-cr-study
+```
+
+```bash
+./repro dom-study run --study-dir runs/dynamic/dynamicvla_dom/dom-cr-study --dry-run
+./repro dom-study run --study-dir runs/dynamic/dynamicvla_dom/dom-cr-study
+./repro dom-study status --study-dir runs/dynamic/dynamicvla_dom/dom-cr-study
+./repro dom-study report --study-dir runs/dynamic/dynamicvla_dom/dom-cr-study
 ```
 
 - `plan` 向新目录写入 `study.json`。可用 `--env-cfg a.json b.json` 代替目录，或用 `--seeds 42 47 53` 代替 `--episodes` 和 `--seed`。加 `--dry-run` 只打印计划。
@@ -152,15 +153,15 @@ Repeat `run` to resume. Use `status` or the [study dashboard](../../../frontend/
 
 `--rendering-mode` 选择 Isaac Lab 的 `balanced`（默认）或 `performance`。预设在建场时生效，每个预设单独启动。显式指定时，服务端在 `effective-config.json` 中记录运行时的 `rendering_mode` 和 `rtx_settings`，可核对 DLSS、采样光照及反射降噪。更换预设可能改变策略输入和动作。
 
-以下命令复用上面的 `dom` 参数。固定双相机 RGB、场景和种子，分别比较原生实时控制和 95 ms 虚拟回放。每条命令运行两种采样步数与两档物速的组合。
+固定双相机 RGB、场景和种子，分别比较原生实时控制和 95 ms 虚拟回放。每条命令运行两种采样步数与两档物速的组合。
 
 ```bash
 for mode in balanced performance; do
-  common=("${dom[@]}" --rendering-mode "$mode" --parallel-start --rgb-only
+  common=(--env-cfg /path/to/scene.json --seed 42 --episode-seed-mode --rendering-mode "$mode" --parallel-start --rgb-only
           --no-record-video --sampling-steps 2 10 --object-speed-scale 1 1.25)
-  bash benchmarks/dynamic/dynamicvla_dom/run.sh "${common[@]}" \
+  ./repro run dynamicvla_dom "${common[@]}" \
     --fast-cache --output-dir "runs/dynamic/dynamicvla_dom/real-$mode"
-  bash benchmarks/dynamic/dynamicvla_dom/run.sh "${common[@]}" \
+  ./repro run dynamicvla_dom "${common[@]}" \
     --virtual-latency-ms 95 --output-dir "runs/dynamic/dynamicvla_dom/virtual-$mode"
 done
 ```
@@ -171,17 +172,17 @@ done
 
 ## 虚拟顺序控制下按需渲染
 
-`--on-demand-render` 默认关闭。启用时需要 `--no-record-video` 和虚拟延迟（固定值或时延表），仅用于顺序控制。实时控制、流式控制和完整录像仍使用逐帧路径。
+`--on-demand-render` 默认关闭。启用时需要关闭录像并使用虚拟延迟（固定值或时延表），仅用于顺序控制。实时控制、流式控制和完整录像仍使用逐帧路径。
 
 以下两次运行使用同一场景、种子和预设。每个采样步数与物速组合各跑两个回合。
 
 ```bash
-paired=("${dom[@]}" --rendering-mode balanced --parallel-start --rgb-only
+paired=(--env-cfg /path/to/scene.json --seed 42 --episode-seed-mode --rendering-mode balanced --parallel-start --rgb-only
         --virtual-latency-ms 95 --no-record-video --episodes 2
         --sampling-steps 2 10 --object-speed-scale 1 1.25)
-bash benchmarks/dynamic/dynamicvla_dom/run.sh "${paired[@]}" \
+./repro run dynamicvla_dom "${paired[@]}" \
   --output-dir runs/dynamic/dynamicvla_dom/full
-bash benchmarks/dynamic/dynamicvla_dom/run.sh "${paired[@]}" --on-demand-render \
+./repro run dynamicvla_dom "${paired[@]}" --on-demand-render \
   --output-dir runs/dynamic/dynamicvla_dom/demand
 ```
 

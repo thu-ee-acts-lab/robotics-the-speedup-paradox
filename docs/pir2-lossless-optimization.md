@@ -34,14 +34,16 @@
 
 ### 3.1 Ampere / Ada（`SM8.0–8.9`，`INT8 / INT4`）
 
+Bind `python.inference` in [the launcher settings](environment_setup.en.md#additional-scripts) to the target device’s benchmark environment.
+
 ```bash
 # 完整 1-VLM + 1-DiT（三协议 + 算子 breakdown）
-TORCH_CUDA_ARCH_LIST=8.9 MAX_JOBS=4 PYTHONPATH=src python benchmarks/inference/bench_synthetic.py \
+TORCH_CUDA_ARCH_LIST=8.9 MAX_JOBS=4 ./repro python inference benchmarks/inference/bench_synthetic.py \
   --model pir2 --gpu 0 --protocols original lossless lossy --bits 8 4 --tactics 2 \
   --warmup 3 --repeats 10 --profile --output-dir runs/hw-bench/ada-pir2
 
 # 解耦稳态 DiT Cache-HIT 控制拍（三协议 + 算子 breakdown）
-TORCH_CUDA_ARCH_LIST=8.9 MAX_JOBS=4 PYTHONPATH=src python benchmarks/inference/bench_synthetic.py \
+TORCH_CUDA_ARCH_LIST=8.9 MAX_JOBS=4 ./repro python inference benchmarks/inference/bench_synthetic.py \
   --model pir2_dit_hit --gpu 0 --protocols original lossless lossy --bits 8 4 --tactics 2 \
   --warmup 3 --repeats 10 --profile --output-dir runs/hw-bench/ada-pir2-dit-hit
 ```
@@ -52,21 +54,21 @@ TORCH_CUDA_ARCH_LIST=8.9 MAX_JOBS=4 PYTHONPATH=src python benchmarks/inference/b
 
 ```bash
 # 仅测无损 BF16（零 C++ 扩展依赖，直接跑便携 Triton 核）
-PYTHONPATH=src python benchmarks/inference/bench_synthetic.py \
+./repro python inference benchmarks/inference/bench_synthetic.py \
   --model pir2 --protocols original lossless --warmup 3 --repeats 10 --profile \
   --output-dir runs/hw-bench/thor-pir2-lossless
 
 # 完整三协议：原版 BF16 vs 无损 BF16 vs FP8/NVFP4（完整 1V+1D 与 DiT Cache-HIT）
-PYTHONPATH=src python benchmarks/inference/bench_synthetic.py \
+./repro python inference benchmarks/inference/bench_synthetic.py \
   --model pir2 --protocols original lossless lossy --precisions fp8 fp4 \
   --warmup 3 --repeats 10 --profile --output-dir runs/hw-bench/thor-pir2
 
-PYTHONPATH=src python benchmarks/inference/bench_synthetic.py \
+./repro python inference benchmarks/inference/bench_synthetic.py \
   --model pir2_dit_hit --protocols original lossless lossy --precisions fp8 fp4 \
   --warmup 3 --repeats 10 --profile --output-dir runs/hw-bench/thor-pir2-dit-hit
 
 # 单遍 MXFP8 消融（需先完成 --backend core 构建）
-ROBOTICS_FP8_PREFILL_MXFP8_ROLES=all PYTHONPATH=src python benchmarks/inference/bench_synthetic.py \
+ROBOTICS_FP8_PREFILL_MXFP8_ROLES=all ./repro python inference benchmarks/inference/bench_synthetic.py \
   --model pir2 --protocols lossy --precisions fp8 \
   --warmup 3 --repeats 10 --profile --output-dir runs/hw-bench/thor-pir2-mxfp8
 ```

@@ -34,7 +34,7 @@ R_t = Recent_W_lat(valid latent slots) ∪ Recent_W_act(valid action slots)
 选择器分别处理视觉和动作预算，优先选取 generation 较新的 slot；generation 相同时，先选编号较小的 slot。预算0表示不设上限。`unknown` 和 `current` 始终保留，因此输出数量可能超过预算。返回的 slot 按编号升序排列，输入和缓存不会被修改；`base` 则保留全部有效 slot。
 
 ```bash
-python benchmarks/static/lingbot_robotwin/kv_read_window.py \
+./repro kv-window \
   --input benchmarks/static/lingbot_robotwin/kv_read_window.synthetic.json
 ```
 

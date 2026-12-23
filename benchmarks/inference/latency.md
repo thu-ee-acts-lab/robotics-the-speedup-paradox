@@ -1,8 +1,8 @@
 # 独立模型计时 / Per-case latency profiling
 
-在仓库根目录选择对应的 `profile_latency.py`，用该模型的 Python 环境运行。每个脚本只负责一个 case，可独立运行。计时默认随机初始化，只用于速度研究。评估动作质量或任务成功率仍需训练权重。
+在仓库根目录用 [`./repro profile`](../../docs/environment_setup.en.md) 选择实验环境。每个脚本只负责一个 case，可独立运行。计时默认随机初始化，只用于速度研究。评估动作质量或任务成功率仍需训练权重。
 
-Choose the script for your case and use its Python environment. All scripts accept `measure` and `merge`. Random initialization is for timing only. No simulator or trained weights are required for these measurements.
+Use the [forward latency recipe](../../configs/studies/hardware_latency.yaml) across devices. The individual scripts still accept `measure` and `merge`. Random initialization is for timing only. No simulator or trained weights are required for these measurements.
 
 **统一计时范围为模型前向**（`workload.scope = model_forward`）。计时前准备设备端输入并同步。每次样本覆盖一次完整采样调用，包含该次调用内的全部去噪迭代。设备端模型输出就绪即停表。单位为同步墙钟毫秒。加载、输入传输、外部预处理、单独的历史缓存更新、动作后处理及回传均在计时外。
 
@@ -21,39 +21,32 @@ Each sample covers one model forward including the requested sampling loop, from
 
 ## 测量 / Measure
 
-以下示例共用参数名。先选择空闲设备，将 `--profile-id` 换成区分硬件和功耗设置的标签。`--power-mode` 只记录设置。`--gpu` 选择设备，不指定时使用第一张可见 GPU。`--dry-run` 打印计划，不加载模型、不写文件。
-
-Use a new output directory for each run. Supply the same step counts, seed, warmup and repeat counts on the devices you want to compare. Add `--dry-run` to check the plan first.
+Use the same YAML on each device. The recipe sets the seed, warmup, repeats and per-case sampling counts. Choose a distinct `--profile-id` for each device and power mode. Optional `--power-mode` records the setting. It does not change device power.
 
 ```bash
-python benchmarks/static/cosmos_libero/profile_latency.py measure \
-  --profile-id device_a --gpu 0 --sampling-steps 1 5 \
-  --warmup 5 --repeats 21 --output-dir runs/latency/cosmos_libero/device_a
-
-python benchmarks/static/cosmos_robocasa/profile_latency.py measure \
-  --profile-id device_a --gpu 0 --sampling-steps 1 5 \
-  --warmup 5 --repeats 21 --output-dir runs/latency/cosmos_robocasa/device_a
-
-python benchmarks/static/lingbot_robotwin/profile_latency.py measure \
-  --lingbot-source /path/to/lingbot-va --profile-id device_a --gpu 0 \
-  --sampling-steps 50 --video-steps 25 --warmup 5 --repeats 21 \
-  --output-dir runs/latency/lingbot_robotwin/device_a
-
-python benchmarks/dynamic/kinetix/profile_latency.py measure \
-  --profile-id device_a --gpu 0 --sampling-steps 1 2 3 4 5 \
-  --warmup 5 --repeats 21 --output-dir runs/latency/kinetix/device_a
-python benchmarks/static/pi05_libero/profile_latency.py measure \
-  --profile-id device_a --gpu 0 --sampling-steps 1 10 \
-  --warmup 5 --repeats 21 --output-dir runs/latency/pi05/device_a
-
-python benchmarks/inference/psi0/profile_latency.py measure \
-  --profile-id device_a --gpu 0 --variant wbc --sampling-steps 1 10 \
-  --warmup 5 --repeats 21 --output-dir runs/latency/psi0/device_a
-
-python benchmarks/inference/pir2/profile_latency.py measure \
-  --profile-id device_a --gpu 0 --sampling-steps 1 \
-  --warmup 5 --repeats 21 --output-dir runs/latency/pir2/device_a
+./repro study plan hardware_latency
 ```
+
+Select one case from the plan. Add `--dry-run` to inspect the generated command without reading assets.
+
+```bash
+./repro study run hardware_latency --select case=cosmos_robocasa \
+  --profile-id device_a --gpu 0
+```
+
+```bash
+./repro study run hardware_latency --select case=kinetix \
+  --profile-id device_a --gpu 0
+```
+
+For DynamicVLA, supply the same [DOM window and sidecar](../../docs/reproduce.md#dom-timing) on each device. Bind `python.inference` for Ψ₀ and πR², and `lingbot-source` for LingBot in the [launcher settings](../../docs/environment_setup.en.md). Change model options in a copy of the recipe.
+
+```bash
+./repro study status hardware_latency --profile-id device_a
+./repro study report hardware_latency --profile-id device_a
+```
+
+The report recomputes medians and P95 from raw samples. Use the completed attempt directories shown by `status` when merging. For a one-off override, use `./repro profile CASE measure` with the native options below.
 
 ### π0.5、Ψ₀、πR²
 
@@ -92,7 +85,8 @@ This is a native JAX measurement. Keep it separate from the [historical PyTorch 
 Merge only model-forward runs from the same case and workload. Re-measure historical end-to-end profiles before comparing them. The script recomputes medians from raw samples, writes source manifests to `sources.json` and groups the measurements by device label.
 
 ```bash
-python benchmarks/dynamic/kinetix/profile_latency.py merge \
-  --runs runs/latency/kinetix/device_a runs/latency/kinetix/device_b \
+./repro profile kinetix merge \
+  --runs runs/studies/hardware_latency/device_a/kinetix/attempt-001 \
+         runs/studies/hardware_latency/device_b/kinetix/attempt-001 \
   --output-dir runs/latency/kinetix/combined
 ```
