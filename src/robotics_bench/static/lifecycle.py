@@ -6,6 +6,7 @@ from pathlib import Path
 import time
 
 from robotics_bench import case_run, summary
+from robotics_bench.progress import Progress
 from .video_recorder import make_imageio_recorder
 
 
@@ -31,6 +32,7 @@ class StaticRun:
         self.manifest = manifest
         self.options = manifest["options"]
         self.output = Path(manifest["output_dir"])
+        self.progress = Progress(manifest["case_id"], self.options["episodes"])
         self.ledger = ledger
         self.requests = requests
         self.rows = []
@@ -76,11 +78,11 @@ class StaticRun:
         if self.video:
             self.video.finish([row])
         self.coverage("running")
-        print(
+        self.progress.log(
             f"Episode {len(self.rows)}/{self.options['episodes']} {row['task']} "
-            f"init={row['init_state_id']} success={row['success']} steps={row['primitive_steps']}",
-            flush=True,
+            f"init={row['init_state_id']} success={row['success']} steps={row['primitive_steps']}"
         )
+        self.progress.update(len(self.rows), str(row["task"]))
         self.elapsed = time.perf_counter() - self.started
 
     def finish(self):
@@ -117,7 +119,8 @@ def static_run(plan, *, egl=False):
     ):
         run = StaticRun(manifest, ledger, requests)
         try:
-            yield run
+            with run.progress:
+                yield run
             run.finish()
         except BaseException as error:
             run.coverage("failed", f"{type(error).__name__}: {error}")

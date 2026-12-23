@@ -67,7 +67,7 @@ def measure(args):
         return jax.block_until_ready(infer(state, key, obs, n))
 
     rows = []
-    for n in args.sampling_steps:
+    for n, progress in timing.profile_steps(args.sampling_steps, args.repeats):
         samples = []
         for i, (key, obs) in enumerate(zip(keys, observations, strict=True)):
             result, elapsed = timing.timed_call(call, key, obs, n)
@@ -82,6 +82,7 @@ def measure(args):
                 first_ms = elapsed
             if i >= args.warmup:
                 samples.append(elapsed)
+                progress.advance(f"s={n}")
         row = dict(
             sampling_steps=n, first_call_ms=first_ms, **timing.summarize_ms(samples)
         )

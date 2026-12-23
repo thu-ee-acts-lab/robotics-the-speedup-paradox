@@ -11,9 +11,23 @@ import sys
 from time import perf_counter_ns
 
 from .case_run import utc_now, write_json
+from .progress import Progress
 
 
 SCOPE = "model_forward"
+SYNTHETIC_MODELS = (
+    "cosmos_robocasa",
+    "cosmos_libero",
+    "cosmos_dit_robocasa",
+    "cosmos_dit_libero",
+    "pi05",
+    "psi0",
+    "psi0_sonic",
+    "pir2",
+    "pir2_dit_hit",
+    "dynamicvla",
+)
+SYNTHETIC_PROTOCOLS = ("original", "lossless", "lossy")
 
 
 def timed_call(fn, *args):
@@ -42,13 +56,20 @@ def summarize_ms(samples):
     }
 
 
+def profile_steps(steps, repeats):
+    """Advance only after a measured sample has passed output checks."""
+    with Progress("Forward", len(steps) * repeats) as progress:
+        for n in steps:
+            yield n, progress
+
+
 def cuda_sweep(args, forward, output_shape):
     """Measure one complete forward per call, keeping validation outside the interval."""
     import torch
 
     rows = []
     with torch.inference_mode():
-        for steps in args.sampling_steps:
+        for steps, progress in profile_steps(args.sampling_steps, args.repeats):
             samples = []
             for idx in range(args.warmup + args.repeats):
                 output, elapsed = cuda_forward(forward, steps)
@@ -63,6 +84,7 @@ def cuda_sweep(args, forward, output_shape):
                     first_ms = elapsed
                 if idx >= args.warmup:
                     samples.append(elapsed)
+                    progress.advance(f"s={steps}")
             rows.append(
                 dict(
                     sampling_steps=steps,
@@ -185,6 +207,21 @@ def save_profile(output, args, plan, device, rows):
         )
 
 
+def read_samples(run, work):
+    """Validate each measured window and recompute statistics from raw samples."""
+    rows = json.loads((run / "measurements.json").read_text())
+    if [r["sampling_steps"] for r in rows] != work["sampling_steps"]:
+        raise ValueError(f"Incomplete sampling grid in {run}")
+    for row in rows:
+        samples = row["samples_ms"]
+        if len(samples) != work["repeats"] * len(work["inputs"]) or not all(
+            type(x) in (int, float) and math.isfinite(x) and x > 0 for x in samples
+        ):
+            raise ValueError(f"Missing or invalid samples in {run}")
+        row.update(summarize_ms(samples))
+    return rows
+
+
 def merge(args):
     """Recompute every replay value from the original samples, never from a CSV."""
     runs = [p.expanduser() for p in args.runs]
@@ -208,17 +245,7 @@ def merge(args):
                 relative = Path("inputs") / f"{i}.npz"
                 if (run / relative).read_bytes() != (runs[0] / relative).read_bytes():
                     raise ValueError(f"Different observation window {i} in {run}")
-        rows = json.loads((run / "measurements.json").read_text())
-        if [r["sampling_steps"] for r in rows] != work["sampling_steps"]:
-            raise ValueError(f"Incomplete sampling grid in {run}")
-        for row in rows:
-            samples = row["samples_ms"]
-            if len(samples) != work["repeats"] * len(work["inputs"]) or not all(
-                math.isfinite(x) and x > 0 for x in samples
-            ):
-                raise ValueError(f"Missing or invalid samples in {run}")
-            row.update(summarize_ms(samples))
-        profiles[name] = rows
+        profiles[name] = read_samples(run, work)
         sources.append(meta)
     output = args.output_dir.expanduser()
     output.mkdir(parents=True, exist_ok=False)

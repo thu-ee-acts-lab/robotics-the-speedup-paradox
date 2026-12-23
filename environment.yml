@@ -1,0 +1,9 @@
+name: robotics-repro
+channels:
+  - conda-forge
+  - nodefaults
+dependencies:
+  - python=3.11.14
+  - pip
+  - pip:
+      - uv==0.9.30

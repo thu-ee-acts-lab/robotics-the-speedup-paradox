@@ -4,6 +4,7 @@ import fcntl
 import json
 
 from robotics_bench.dynamic.dynamicvla_dom import runner
+from robotics_bench.progress import follow
 from .design import condition, session_plan, settings, source_velocity
 from .records import collect
 from .reporting import report
@@ -61,13 +62,17 @@ def run(root, *, dry_run=False, report_only=False):
         sessions = list(pending_sessions(root, study, done))
         if dry_run:
             return dict(**status, sessions=[info for info, _ in sessions])
+
+        def completed():
+            return len(done) + sum(runner.confirmed_count(plan) for _, plan in sessions)
+
         try:
-            for index, (info, plan) in enumerate(sessions, start=1):
-                print(
-                    f"[{index}/{len(sessions)}] {info['task']} · {len(info['seeds'])} seeds × {len(info['conditions'])} conditions",
-                    flush=True,
-                )
-                runner.execute(plan)
+            with follow("DOM-CR", status["expected_episodes"], completed) as progress:
+                for index, (info, plan) in enumerate(sessions, start=1):
+                    progress.log(
+                        f"[{index}/{len(sessions)}] {info['task']} · {len(info['seeds'])} seeds × {len(info['conditions'])} conditions"
+                    )
+                    runner.execute(plan)
         finally:
             status = report(root, study)
         if status["pending_episodes"]:

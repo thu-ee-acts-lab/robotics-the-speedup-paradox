@@ -1,0 +1,38 @@
+{
+  "python": {
+    "pi05_libero": "/path/to/pi05-env/bin/python",
+    "lingbot": "/path/to/lingbot-env/bin/python",
+    "robotwin": "/path/to/robotwin-env/bin/python",
+    "isaac": "/path/to/isaacsim/python.sh"
+  },
+  "cases": {
+    "kinetix": {
+      "policy-dir": "~/.cache/robotics/rtc-policies"
+    },
+    "cosmos_robocasa": {
+      "cosmos-source": ".local/external/cosmos-policy",
+      "robocasa-source": ".local/external/robocasa-cosmos-policy",
+      "controller-config": "/path/to/controller_config.pkl",
+      "resources": "~/.cache/robotics/reports/cosmos_robocasa.resources.json"
+    },
+    "cosmos_libero": {
+      "cosmos-source": ".local/external/cosmos-policy",
+      "resources": "~/.cache/robotics/reports/cosmos_libero.resources.json"
+    },
+    "pi05_libero": {
+      "sim-source": "/path/to/vlash-sim",
+      "resources": "~/.cache/robotics/reports/pi05_libero.resources.json"
+    },
+    "lingbot_robotwin": {
+      "lingbot-source": "/path/to/lingbot-va",
+      "robotwin-source": "/path/to/RoboTwin",
+      "checkpoint": "/path/to/lingbot-checkpoint"
+    },
+    "dynamicvla_dom": {
+      "checkpoint": "/path/to/dynamicvla-checkpoint",
+      "scene-dir": "/path/to/dom_scenes",
+      "object-dir": "/path/to/dom_objects",
+      "franka-usd": "/path/to/franka.usd"
+    }
+  }
+}

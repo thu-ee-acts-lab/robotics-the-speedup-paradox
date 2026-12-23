@@ -554,6 +554,10 @@ def run(args, app):
             for count, _ in enumerate(trials, start=1):
                 completed += 1
                 # run_episodes yields only after both ledgers are flushed and ACKed.
+                write_json(
+                    output / "server-status.json",
+                    {"status": "running", "completed_episodes": completed},
+                )
                 if args.sweep and count < case.episodes:
                     case.manifest["completed_episodes"] = count
                     write_json(active_manifest, case.manifest)

@@ -1,0 +1,15 @@
+# Synchronized model forward on prepared inputs, with random weights.
+workflow: profile
+fixed:
+  seed: 42
+  warmup: 5
+  repeats: 21
+cases:
+  cosmos_libero: {sampling_steps: [5], attn_backend: torch}
+  cosmos_robocasa: {sampling_steps: [5], attn_backend: torch}
+  pi05_libero: {sampling_steps: [10]}
+  lingbot_robotwin: {sampling_steps: [50], video_steps: 25, cpu_offload: false}
+  kinetix: {sampling_steps: [1, 2, 3, 4, 5]}
+  dynamicvla_dom: {sampling_steps: [1, 2, 5, 10], rotation: euler}
+  psi0: {sampling_steps: [10], variant: wbc}
+  pir2: {sampling_steps: [1]}

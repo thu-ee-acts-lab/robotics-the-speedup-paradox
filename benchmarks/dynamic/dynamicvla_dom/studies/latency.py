@@ -1,6 +1,6 @@
 """Prepare DOM inputs and time only the model sampling call."""
 
-from robotics_bench.measurement import cuda_forward, summarize_ms
+from robotics_bench.measurement import cuda_forward, profile_steps, summarize_ms
 from robotics_bench.dynamic.dynamicvla_dom.observations import load_observations
 from robotics_bench.dynamic.dynamicvla_dom.protocol import observation_offsets
 from robotics_bench.dynamic.dynamicvla_dom.results import read
@@ -81,7 +81,7 @@ def measure_steps(engine, windows, steps, *, warmup, repeats, seed):
     rows = []
     with torch.inference_mode():
         inputs = [prepare_forward(engine, frames) for frames in windows]
-        for n in steps:
+        for n, progress in profile_steps(steps, repeats * len(inputs)):
             policy.config.num_steps = n
             samples = []
             for repeat in range(-warmup, repeats):
@@ -102,6 +102,7 @@ def measure_steps(engine, windows, steps, *, warmup, repeats, seed):
                         first_ms = elapsed
                     if repeat >= 0:
                         samples.append(elapsed)
+                        progress.advance(f"s={n}")
             rows.append(
                 dict(sampling_steps=n, first_call_ms=first_ms, **summarize_ms(samples))
             )

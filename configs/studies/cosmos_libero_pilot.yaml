@@ -1,0 +1,15 @@
+# Compare original and optimized BF16 with the selected DiT tiers.
+case: cosmos_libero
+workflow: pilot
+fixed:
+  suite: libero_object
+  task_id: 0
+  initial_states: [0, 1]
+  seed: 195
+  env_seed: 0
+  sampling_steps: 5
+  execute_horizon: 16
+  action_time_ms: 50
+  tiers: [0, 5, 10]
+  integer_tactic: 1
+  repeats: 9

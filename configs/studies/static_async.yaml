@@ -1,0 +1,16 @@
+# §4.2. LIBERO object suite only.
+case: pi05_libero
+fixed:
+  suite: libero_object
+  episodes: 500
+  batch_size: 10
+  seed: 42
+  env_seed: 0
+  sampling_steps: 10
+  execute_horizon: 5
+baseline:
+  schedule: sync
+  overlap_actions: 0
+sweep:
+  schedule: paper_async
+  overlap_actions: [1, 2, 3, 4]

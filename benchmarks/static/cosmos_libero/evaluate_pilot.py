@@ -22,6 +22,7 @@ for _path in (str(ROOT / "src"), str(CASE_DIR)):
         sys.path.insert(0, _path)
 
 from robotics_bench.case_run import run_context, write_json  # noqa: E402
+from robotics_bench.progress import Progress  # noqa: E402
 from robotics_bench.static.lifecycle import static_environment  # noqa: E402
 from robotics_bench.optimizations.config import (  # noqa: E402
     TACTIC_IDS,
@@ -199,6 +200,9 @@ def evaluate(args, assets, manifest):
         clocked_sim = _ClockedSimulator(simulator)
         clocked_engine = _ClockedEngine(engine)
 
+        progress = resources.enter_context(
+            Progress("Cosmos pilot", len(configurations) * len(args.initial_states))
+        )
         for name, configuration in configurations:
             destination = output / name
             destination.mkdir()
@@ -264,7 +268,7 @@ def evaluate(args, assets, manifest):
                         rows.append(row)
                         ledger.write(json.dumps(row, allow_nan=False) + "\n")
                         ledger.flush()
-                        print(
+                        progress.log(
                             json.dumps(
                                 {
                                     "configuration": name,
@@ -272,9 +276,9 @@ def evaluate(args, assets, manifest):
                                     "success": row["success"],
                                     "steps": row["primitive_steps"],
                                 }
-                            ),
-                            flush=True,
+                            )
                         )
+                        progress.advance(name)
                 runs.append(
                     {
                         "id": name,
