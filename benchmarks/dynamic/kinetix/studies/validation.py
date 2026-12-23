@@ -49,7 +49,7 @@ def evaluate(study, cells, rows, *, bootstrap, bootstrap_seed):
             study["episodes_per_cell"],
             size=(bootstrap, study["episodes_per_cell"]),
         )
-        for mode in ("fine", "coarse"):
+        for mode in study.get("modes", ("fine", "coarse")):
             for hardware in HARDWARE:
                 group = sorted(
                     (

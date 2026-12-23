@@ -16,6 +16,14 @@ ROOT = Path(__file__).resolve().parents[4]
 RUN_SCRIPT = Path(__file__).resolve().parents[1] / "run.py"
 if str(ROOT / "src") not in sys.path:
     sys.path.insert(0, str(ROOT / "src"))
+sys.path.insert(0, str(RUN_SCRIPT.parent))
+from studies.design import (  # noqa: E402
+    DEFAULT_EPISODES,
+    DEFAULT_POINT,
+    DEFAULT_TASKS,
+    QUALITY_STEPS,
+)
+from robotics_bench.progress import LedgerCounts, follow  # noqa: E402
 from robotics_bench.case_run import utc_now, write_json  # noqa: E402
 from robotics_bench.dynamic.kinetix.protocol import LEVELS  # noqa: E402
 
@@ -90,10 +98,25 @@ def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--policy-dir", type=Path, required=True)
     p.add_argument("--python", type=Path, default=Path(sys.executable))
-    p.add_argument("--levels", default="all")
-    p.add_argument("--sampling-steps", "--flow-steps", default="1,2,3,4,5")
-    p.add_argument("--episodes", type=int, default=128)
-    p.add_argument("--seed", "--start-seed", type=int, default=0)
+    p.add_argument(
+        "--levels",
+        default=",".join(DEFAULT_TASKS),
+        help="Comma-separated levels or all (default: %(default)s)",
+    )
+    p.add_argument(
+        "--sampling-steps",
+        "--flow-steps",
+        default=",".join(map(str, QUALITY_STEPS)),
+    )
+    p.add_argument(
+        "--episodes",
+        type=int,
+        default=DEFAULT_EPISODES,
+        help="Paired seeds per cell (default: %(default)s)",
+    )
+    p.add_argument(
+        "--seed", "--start-seed", type=int, default=DEFAULT_POINT["params"]["seed"]
+    )
     p.add_argument("--gpus", default="1,2,3")
     p.add_argument("--output-dir", type=Path, required=True)
     p.add_argument("--dry-run", action="store_true")
@@ -157,7 +180,7 @@ def main():
             with lock:
                 job.update(status="running", gpu=gpu, command=command)
                 save()
-            print(f"Starting {job['task']} on GPU {gpu}", flush=True)
+            progress.log(f"Starting {job['task']} on GPU {gpu}")
             try:
                 with (output / "logs" / f"{job['task']}.log").open("x") as log:
                     result = subprocess.run(
@@ -193,13 +216,21 @@ def main():
                 if error:
                     job["error"] = error
                 save()
-            print(
-                f"Finished {job['task']}: status={job['status']} wall_seconds={job['host_seconds']:.3f}",
-                flush=True,
+            progress.log(
+                f"Finished {job['task']}: status={job['status']} wall_seconds={job['host_seconds']:.3f}"
             )
             pending.task_done()
 
-    with ThreadPoolExecutor(max_workers=len(gpus)) as pool:
+    rows = LedgerCounts()
+    ledgers = [Path(job["output_dir"]) / "episodes.jsonl" for job in jobs]
+    with (
+        follow(
+            "KINETIX quality",
+            plan["expected_episodes"],
+            lambda: sum(map(rows, ledgers)),
+        ) as progress,
+        ThreadPoolExecutor(max_workers=len(gpus)) as pool,
+    ):
         futures = [pool.submit(worker, gpu) for gpu in gpus]
         for future in futures:
             future.result()

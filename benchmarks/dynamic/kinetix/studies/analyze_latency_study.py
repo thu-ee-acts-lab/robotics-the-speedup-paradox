@@ -31,8 +31,16 @@ def freeze(args):
     ):
         raise ValueError("Freeze after calibration and before validation begins")
     study, cells, _, sources = collect(directory, {"quality", "calibration"})
+    ada = study["hardware_profiles"]["local_ada"]
+    # Plans written before mode selection always included both grids.
+    modes = study.get("modes", ("fine", "coarse"))
     models = {
-        task: fit_task_model([row for row in cells if row["task"] == task])
+        task: fit_task_model(
+            [row for row in cells if row["task"] == task],
+            task=task,
+            modes=modes,
+            ada_latencies=[ada[str(s)] for s in range(1, 6)],
+        )
         for task in study["tasks"]
     }
     predictions = []
@@ -51,14 +59,15 @@ def freeze(args):
             }
         )
     result = {
-        "format": "kinetix-frozen-latency-model-v2",
+        "format": "kinetix-frozen-latency-model-v3",
         "frozen_at": utc_now(),
         "calibration_sources": sources,
         "task_models": models,
         "plot_data": build_plot_data(study, models),
         "predictions": predictions,
         "prediction_scope": "Condition holdout with shared paired seeds; no claim of seed or scene generalization.",
-        "calibration_method": "Empirical zero-delay quality with PCHIP interpolation; binomial Hill/no-effect fine delay; effective-bin lookup for coarse delay.",
+        "calibration_method": "Appendix B.2 binomial MLE with fixed task families. Shared Ada quality (logistic or constant), anchored fine delay (logistic or linear)."
+        + (" Coarse delay uses effective-bin lookup." if "coarse" in modes else ""),
     }
     output.mkdir()
     write_csv(output / "cells.csv", cells)

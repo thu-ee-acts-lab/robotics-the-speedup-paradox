@@ -184,6 +184,26 @@ def _static(doc, offset):
     return points
 
 
+def validate_calibration(grid):
+    fields = {"fine_ms", "coarse_ms", "include_coarse", "sampling_steps"}
+    _keys(grid, fields, fields)
+    _check(
+        _integer(grid["sampling_steps"]) and grid["sampling_steps"] == 5,
+        "Delay calibration requires the s=5 quality anchor",
+    )
+    _check(type(grid["include_coarse"]) is bool, "include_coarse must be boolean")
+    for name in ("fine_ms", "coarse_ms"):
+        values = _axis(grid[name], name)
+        _check(
+            len(values) >= 3
+            and all(_nonnegative(v) for v in values)
+            and values[0] == 0
+            and values == sorted(values),
+            f"{name} needs at least three increasing finite delays starting at zero",
+        )
+    return grid
+
+
 def _dynamic(doc, kind):
     f = doc["fixed"]
     fields = {"episodes", "seed", "levels", "sampling_steps"}
@@ -203,12 +223,14 @@ def _dynamic(doc, kind):
             "repeats",
             "tiers",
         }
-    elif kind == "grid":
+    elif kind == "grid" or kind == "predictor":
         fields.add("mapping")
     _keys(f, fields, fields)
     top = {"case", "fixed", "workflow"}
     if kind == "grid":
         top.add("profiles_ms")
+    if kind == "predictor":
+        top.add("calibration")
     _keys(doc, top | ({"tasks"} if kind == "dom" else set()), top)
     if kind == "pilot":
         _check(
@@ -261,6 +283,13 @@ def _dynamic(doc, kind):
         "Invalid KINETIX level or mapping",
     )
     n = f["episodes"] * len(levels) * len(steps)
+    if kind == "predictor":
+        _check(
+            f["episodes"] >= 2 and steps == [1, 2, 3, 4, 5] and f["mapping"] == "fine",
+            "Predictive TISED requires fine, s=1..5 and at least two seeds",
+        )
+        grid = validate_calibration(doc["calibration"])
+        return [dict(id="predictor", params=f, quality_episodes=n, calibration=grid)]
     profiles = doc["profiles_ms"]
     _check(isinstance(profiles, dict) and profiles, "Missing latency profiles")
     points = []
@@ -394,6 +423,7 @@ def load_plan(path: Path, *, all_tasks=False):
             "lingbot_robotwin",
         ),
         "grid": ("kinetix",),
+        "predictor": ("kinetix",),
         "dom": ("dynamicvla_dom",),
         "pilot": ("cosmos_libero",),
     }

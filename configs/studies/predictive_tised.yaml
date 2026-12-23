@@ -1,0 +1,17 @@
+# §4.5. Zero delay reuses the matching quality cell.
+case: kinetix
+workflow: predictor
+fixed:
+  levels: [grasp_easy, mjc_half_cheetah, mjc_walker]
+  sampling_steps: [1, 2, 3, 4, 5]
+  episodes: 1024
+  seed: 0
+  mapping: fine
+calibration:
+  sampling_steps: 5
+  include_coarse: false
+  fine_ms: [
+    0.0, 8.333333333333334, 16.666666666666668, 25.0, 33.333333333333336,
+    41.66666666666667, 50.0, 58.333333333333336, 66.66666666666667
+  ]
+  coarse_ms: [0.0, 33.333333333333336, 66.66666666666667]
