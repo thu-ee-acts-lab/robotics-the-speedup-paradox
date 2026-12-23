@@ -2,14 +2,14 @@
 
 [环境配置](../../docs/environment_setup.md) · [分步实验](../../docs/hands-on.md#static)
 
-本目录包含 4 个静态评估 case，统一采用纯命令行入口（`run.sh` / `run.py`），不依赖 `paths.env` 或 `ROBOTICS_*` 环境变量。
+在仓库根目录用 [`./repro`](../../environments/README.md) 启动实验。解释器与资产路径使用 `.local/repro.json`，显式命令行参数优先。
 
 | case | 模型与模拟器 | 入口 |
 | --- | --- | --- |
-| [cosmos_libero](cosmos_libero/README.md) | Cosmos-Policy + LIBERO（H=16） | `benchmarks/static/cosmos_libero/run.sh` |
-| [cosmos_robocasa](cosmos_robocasa/README.md) | Cosmos-Policy + RoboCasa（H=32，三相机） | `benchmarks/static/cosmos_robocasa/run.sh` |
-| [pi05_libero](pi05_libero/README.md) | LeRobot π0.5 + LIBERO | `benchmarks/static/pi05_libero/run.sh` |
-| [lingbot_robotwin](lingbot_robotwin/README.md) | LingBot-VA + RoboTwin（aloha-agilex） | `benchmarks/static/lingbot_robotwin/run.sh` |
+| [cosmos_libero](cosmos_libero/README.md) | Cosmos-Policy + LIBERO（H=16） | `./repro run cosmos_libero` |
+| [cosmos_robocasa](cosmos_robocasa/README.md) | Cosmos-Policy + RoboCasa（H=32，三相机） | `./repro run cosmos_robocasa` |
+| [pi05_libero](pi05_libero/README.md) | LeRobot π0.5 + LIBERO | `./repro run pi05_libero` |
+| [lingbot_robotwin](lingbot_robotwin/README.md) | LingBot-VA + RoboTwin（aloha-agilex） | `./repro run lingbot_robotwin` |
 
 ## 论文参数
 

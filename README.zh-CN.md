@@ -10,7 +10,7 @@
 
 Yujin Wang, Junli Chen, Yixuan Li, Shunan Dong, Huazhong Yang, Yongpan Liu, Hongyang Jia
 
-[论文 PDF](https://arxiv.org/pdf/2606.28529) · [引用](#citation) · [环境配置](docs/environment_setup.md) · [实验实操](docs/hands-on.md) · [§4.5预测器](docs/kinetix-latency-study.md) · [贡献指南](CONTRIBUTING.md)
+[论文 PDF](https://arxiv.org/pdf/2606.28529) · [引用](#citation) · [环境配置](environments/README.md) · [Reproduction commands](docs/reproduce.md) · [实验实操](docs/hands-on.md) · [§4.5预测器](docs/kinetix-latency-study.md) · [贡献指南](CONTRIBUTING.md)
 
 这个项目提供论文使用的模型推理引擎、低精度算子和仿真实验脚本。你可以固定模型和任务，比较量化、异步执行和采样步数对推理时间、任务成功率及动作数量的影响。
 
@@ -84,7 +84,7 @@ Yujin Wang, Junli Chen, Yixuan Li, Shunan Dong, Huazhong Yang, Yongpan Liu, Hong
 - **粗粒度 vs 细粒度延迟协议**（[`protocol.py`](src/robotics_bench/dynamic/kinetix/protocol.py) 与 [`environment.py`](src/robotics_bench/dynamic/kinetix/environment.py)）：
   - `--mapping coarse`：将延迟四舍五入至整控制步（`33.33 ms`），全程走原生 `step_env` 无混合。
   - `--mapping fine`（默认）：保留连续分数延迟，在最多一个过渡物理步上按处理后执行器指令混合新旧动作，新旧候选共享同源控制噪声。
-- **§4.5 Predictive TISED 流程**：[`benchmarks/dynamic/kinetix/studies/latency_study.py`](benchmarks/dynamic/kinetix/studies/latency_study.py) 与 [`analyze_latency_study.py`](benchmarks/dynamic/kinetix/studies/analyze_latency_study.py) 执行 512 配对 seed 的“规划 → 核对 → 校准 → 冻结预测 → 留出验证 → 留出验证”闭环，覆盖 4 档硬件延迟档案（`local_ada`、`rtx3090`、`agx15`、`agx30`，见[硬件延迟档案](docs/kinetix-hardware-latencies.md)与[§4.5 研究指南](docs/kinetix-latency-study.md)）。
+- **§4.5 Predictive TISED 流程**：[`benchmarks/dynamic/kinetix/studies/latency_study.py`](benchmarks/dynamic/kinetix/studies/latency_study.py) 与 [`analyze_latency_study.py`](benchmarks/dynamic/kinetix/studies/analyze_latency_study.py) 默认采用 `fine` 映射，以每个条件 1,024 个配对 seed 完成“规划 → 核对 → 校准 → 冻结预测 → 留出验证”闭环，覆盖 4 档硬件延迟档案（`local_ada`、`rtx3090`、`agx15`、`agx30`，见[硬件延迟档案](docs/kinetix-hardware-latencies.md)与[§4.5 研究指南](docs/kinetix-latency-study.md)）。
 
 ### 4. DynamicVLA＋DOM
 
@@ -97,129 +97,52 @@ Yujin Wang, Junli Chen, Yixuan Li, Shunan Dong, Huazhong Yang, Yongpan Liu, Hong
 
 ## 快速开始
 
-### 1. 安装 CPU 工具
+### 1. 安装并检查公共环境
 
-推荐 Python 3.11 或 3.12；这些工具无需 GPU、checkpoint 或模拟器：
+先安装 Python 3.10+ 和 uv，或使用 [Conda 启动环境](environments/README.md#1-bootstrap-on-linux-x86-64)。以下检查使用合成数据，无需 GPU 和模型权重。
 
 ```bash
 git clone https://github.com/thu-ee-acts-lab/robotics-the-speedup-paradox.git
 cd robotics-the-speedup-paradox
-python -m venv .venv
-source .venv/bin/activate
-python -m pip install -r requirements-dev.txt
-
-python tools/compare_speedups.py --input examples/speedups/synthetic.json --markdown
 ```
-
-以上示例使用合成数据。可选 `python -m pip install -e .` 安装本仓 Python 包；各模型和模拟器运行栈需另行安装。
-
-### 2. 论文核心实验：环境配置与最小运行命令
-
-每个 case 通过纯命令行参数绑定本机模型、资产与仿真器路径。首次运行建议先加 `--dry-run` 做无 GPU 预检，通过后去掉 `--dry-run` 并指定 `--gpu <id>`。完整容器构建与资产安装见 [环境配置](docs/environment_setup.md)。
-
-| 核心实验 | 运行栈与依赖 | 资源准备 | 启动入口 |
-| --- | --- | --- | --- |
-| **Cosmos＋LIBERO**（静态异步 + 量化） | 上游 Cosmos 容器 + LIBERO（`robosuite`/MuJoCo） | `python tools/prepare_resources.py --case cosmos_libero`，通过命令行传入资源路径 | `benchmarks/static/cosmos_libero/run.sh` |
-| **Cosmos＋RoboCasa**（静态异步 + 量化，三相机 `H=32`） | 上游 Cosmos 容器 + RoboCasa fork（`robosuite 1.5.1`） | `python tools/prepare_resources.py --case cosmos_robocasa` + 厨房资产，通过命令行传入路径 | `benchmarks/static/cosmos_robocasa/run.sh` |
-| **π0.5＋LIBERO**（静态异步） | LeRobot / VLASH evaluator 环境 + LIBERO 资产 | `python tools/prepare_resources.py --case pi05_libero`，通过命令行传入资源路径 | `benchmarks/static/pi05_libero/run.sh` |
-| **LingBot-VA＋RoboTwin**（静态异步 + KV/VAE 历史） | 独立 LingBot 模型 worker 环境 + RoboTwin 双臂仿真环境 | 本地 checkpoint 与 RoboTwin 资产，通过命令行传入路径 | `benchmarks/static/lingbot_robotwin/run.sh` |
-| **KINETIX**（动态质量–延迟 & §4.5 预测器） | **零外部仿真依赖**（JAX/Flax 模型、KINETIX 与 Jax2D 均在 `src/robotics_bench/dynamic/kinetix/` 维护）；仅需安装 JAX GPU 栈 | RTC checkpoint，命令行传 `--policy-dir` | `benchmarks/dynamic/kinetix/run.sh` |
-| **DynamicVLA＋DOM**（动态原生流式） | 独立 DynamicVLA 模型环境 + Isaac Sim / Isaac Lab（`python.sh`） | checkpoint 与 DOM USD 场景/物体资产，通过命令行传入路径 | `benchmarks/dynamic/dynamicvla_dom/run.sh` |
-
-每次推理采样 `sampling_steps`（s）步，每块执行 `execute_horizon`（n）条指令，历史偏移为 `overlap_actions`（n′）。`chunk_count`（N）记录回合中实际生成的动作块数。[新旧字段对照](docs/protocols/speedup-metrics.md)
-
-#### A. 静态异步 + 量化（Cosmos＋LIBERO / RoboCasa）
-
-对比 `sync` 与 `paper_async`（`n′=2`）及渐进 DiT 量化（`--precision int8` / `int4`，`--quant-tier 0..10`；T0 全部 W8A8，T5 为 46 层 W4A4，T10 全部 280 层 W4A4）。所有路径均通过显式命令行参数传入（可先运行 `tools/prepare_resources.py --case cosmos_libero` 获取本机路径）：
 
 ```bash
-# 同步 BF16 基线（首次可先加 --dry-run 预检）
-bash benchmarks/static/cosmos_libero/run.sh \
-  --cosmos-source /path/to/cosmos-policy \
-  --checkpoint /path/to/Cosmos-Policy-LIBERO-Predict2-2B.pt \
-  --vae-checkpoint /path/to/tokenizer.pth \
-  --suite libero_object --task-ids 0 --episodes 2 \
-  --seed 195 --env-seed 0 --execute-horizon 16 --sampling-steps 5 \
-  --schedule sync --gpu 0 --output-dir runs/static/cosmos_libero/sync-bf16
-
-# 组合 paper_async (n'=2) + 渐进 T5 量化
-bash benchmarks/static/cosmos_libero/run.sh \
-  --cosmos-source /path/to/cosmos-policy \
-  --checkpoint /path/to/Cosmos-Policy-LIBERO-Predict2-2B.pt \
-  --vae-checkpoint /path/to/tokenizer.pth \
-  --suite libero_object --task-ids 0 --episodes 2 \
-  --seed 195 --env-seed 0 --execute-horizon 16 --sampling-steps 5 \
-  --precision int8 --quant-scope dit --quant-tier 5 --integer-tactic 1 \
-  --schedule paper_async --overlap-actions 2 --gpu 0 \
-  --output-dir runs/static/cosmos_libero/async-n2-t5
+./repro setup
+./repro doctor
+./repro smoke
 ```
 
-三相机厨房任务（`H=32`）使用 `benchmarks/static/cosmos_robocasa/run.sh`，传入 `--robocasa-source`、`--controller-config`、`--task TurnOffMicrowave --layout-id 1 --style-id 1 --schedule paper_async --overlap-actions 2 --reference-run <sync-dir>`，复用同一套 `--precision` / `--quant-tier` 参数。
+### 2. 选择实验
 
-#### B. 静态异步（π0.5＋LIBERO）
+首次运行 `./repro init` 后，在 `.local/repro.json` 填写所选实验的路径。按[环境指南](environments/README.md#3-choose-a-case)准备对应的模型与模拟器。已有的 Conda 或 venv 解释器可以直接绑定。
 
-对比同步基线与 `paper_async`（`n′=2`，默认 `n=5`）：
+| 实验 | 环境命令 | 复现步骤 |
+| --- | --- | --- |
+| Cosmos + LIBERO | `./repro setup cosmos_libero` | [`./repro run cosmos_libero`](docs/reproduce.md#cosmos-libero) |
+| Cosmos + RoboCasa | `./repro setup cosmos_robocasa` | [`./repro run cosmos_robocasa`](docs/reproduce.md#robocasa) |
+| π0.5 + LIBERO | `./repro doctor pi05_libero` | [`./repro run pi05_libero`](docs/reproduce.md#pi05) |
+| LingBot + RoboTwin | `./repro doctor lingbot_robotwin` | [`./repro run lingbot_robotwin`](docs/reproduce.md#lingbot) |
+| KINETIX | `./repro setup kinetix` | [`./repro run kinetix`](docs/reproduce.md#kinetix) |
+| DynamicVLA + DOM | `./repro setup dynamicvla_dom` | [`./repro run dynamicvla_dom`](docs/reproduce.md#dom) |
+
+从[统一任务清单](configs/tasks.yaml)选择任务，使用 [YAML 配方](configs/README.md) 规划和执行扫描。
 
 ```bash
-# 同步基线
-bash benchmarks/static/pi05_libero/run.sh \
-  --sim-source /path/to/vlash-sim \
-  --checkpoint /path/to/pi05_libero_finetuned_v044 \
-  --tokenizer /path/to/paligemma-3b-pt-224 \
-  --suite libero_object --episodes 10 --batch-size 1 --seed 42 \
-  --execute-horizon 5 --sampling-steps 10 \
-  --schedule sync --gpu 0 --output-dir runs/static/pi05_libero/sync
-
-# 论文异步 (n'=2)
-bash benchmarks/static/pi05_libero/run.sh \
-  --sim-source /path/to/vlash-sim \
-  --checkpoint /path/to/pi05_libero_finetuned_v044 \
-  --tokenizer /path/to/paligemma-3b-pt-224 \
-  --suite libero_object --episodes 10 --batch-size 1 --seed 42 \
-  --execute-horizon 5 --sampling-steps 10 \
-  --schedule paper_async --overlap-actions 2 --gpu 0 \
-  --output-dir runs/static/pi05_libero/async-n2
+./repro study tasks
+./repro study plan static_quantization
 ```
 
-#### C. 动态质量–延迟 & §4.5 Predictive TISED（KINETIX）
+### 3. 预检后运行
 
-仓内原生 JAX/Jax2D 零外部仿真依赖——单卡直接运行 `sampling steps × latency` 网格，并执行 §4.5 预测器（规划 → 核对 → 校准 → 冻结预测 → 留出验证）：
+以 KINETIX 为例，先检查一个回合的计划。正式执行时去掉 `--dry-run` 并加 `--gpu 0`。进度条和 ETA 显示在当前终端，录像默认关闭。
 
 ```bash
-# 单卡质量–延迟网格（fine：在原生物理网格上近似分数延迟）
-bash benchmarks/dynamic/kinetix/run.sh \
-  --policy-dir /path/to/rtc-policies \
-  --levels catapult --sampling-steps 1,3,5 --latencies-ms 0,25,50 \
-  --mapping fine --episodes 16 --seed 0 --gpu 0 \
-  --output-dir runs/dynamic/kinetix/grid
-
-# 先为每个任务生成 s=1..5 的零延迟数据，再进行核对、校准、冻结和验证。
-tasks=catapult,trampoline,mjc_half_cheetah,mjc_walker
-python benchmarks/dynamic/kinetix/studies/flow_quality.py \
-  --policy-dir /path/to/rtc-policies --levels "$tasks" \
-  --python /path/to/kinetix-env/bin/python --gpus 0 \
-  --episodes 512 --seed 0 --output-dir runs/dynamic/kinetix/quality-0ms
-python benchmarks/dynamic/kinetix/studies/latency_study.py plan \
-  --quality-run runs/dynamic/kinetix/quality-0ms \
-  --policy-dir /path/to/rtc-policies --tasks "$tasks" \
-  --episodes 512 --start-seed 0 --output-dir runs/dynamic/kinetix/study
-python benchmarks/dynamic/kinetix/studies/latency_study.py finish \
-  --study-dir runs/dynamic/kinetix/study --gpus 0 \
-  --python /path/to/kinetix-env/bin/python --analysis-python /path/to/analysis-env/bin/python
+./repro doctor kinetix
+./repro run kinetix --levels grasp_easy --episodes 1 --dry-run \
+  --output-dir runs/first-grasp
 ```
 
-#### D. 零权重跨设备推理加速测试（Ada / Orin / Thor）
-
-无需下载权重和仿真器，直接测量 `original` / `lossless` / `lossy` 三协议端到端延迟（`--precisions auto` 在 Ampere/Ada 自动测 `int8`/`int4`，在 Blackwell/Thor 自动测 `fp8`/`fp4`）：
-
-```bash
-python benchmarks/inference/bench_synthetic.py \
-  --model psi0 --protocols original lossless lossy --precisions auto \
-  --gpu 0 --warmup 3 --repeats 10 --profile \
-  --output-dir runs/hw-bench/psi0
-```
-
-DynamicVLA＋DOM 双进程流式运行与更多多步实操见 [DynamicVLA＋DOM 指南](benchmarks/dynamic/dynamicvla_dom/README.md)、[实验实操](docs/hands-on.md) 与 [§4.5 预测器](docs/kinetix-latency-study.md)。
+[静态量化与异步](docs/hands-on.md#static) · [动态质量与延迟](docs/hands-on.md#dynamic) · [跨设备计时](docs/reproduce.md#latency) · [§4.5 预测器](docs/kinetix-latency-study.md) · [指标定义](docs/protocols/speedup-metrics.md)
 
 <a id="architecture"></a>
 
@@ -269,7 +192,7 @@ flowchart TB
 
 ## 指标与实验输出
 
-每次运行按入口保存配置与资源身份、逐回合记录、请求轨迹、日志和可选视频。静态入口与 KINETIX 的视频默认关闭，DOM 默认开启。产物字段与时间范围见各 case 的输出表。
+每次运行按入口保存配置与资源身份、逐回合记录、请求轨迹、日志和可选视频。所有 case 入口默认关闭录像。需要视频时加 `--record-video`。产物字段与时间范围见各 case 的输出表。
 
 | 指标 | 口径 |
 | --- | --- |
@@ -283,7 +206,7 @@ flowchart TB
 已有静态实验可直接重新统计，无需加载模型：
 
 ```bash
-python tools/summarize_experiment.py \
+./repro summary \
   --input runs/static/cosmos_robocasa/demo-001 --per-task
 ```
 

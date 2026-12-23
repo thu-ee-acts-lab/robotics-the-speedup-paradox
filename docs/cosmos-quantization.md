@@ -33,11 +33,10 @@ The recipe keeps native DiT normalization and attention. Check a fusion against 
 
 Start with tactic `1` on the measured Ada setup (`TORCH_CUDA_ARCH_LIST=8.9`); benchmark tactics on the target device.
 
-Activate the case environment from the [setup guide](environment_setup.en.md). Capture inputs with [capture_libero.py](../benchmarks/inference/capture/capture_libero.py) or [capture_robocasa.py](../benchmarks/inference/capture/capture_robocasa.py), using the actual reset instruction saved in its manifest.
+Configure the case in the [reproduction launcher](../environments/README.md). Capture inputs with [capture_libero.py](../benchmarks/inference/capture/capture_libero.py) or [capture_robocasa.py](../benchmarks/inference/capture/capture_robocasa.py), using the actual reset instruction saved in its manifest.
 
 ```bash
-python benchmarks/inference/run.py \
-  --case cosmos_libero --gpu 0 \
+./repro policy cosmos_libero --gpu 0 \
   --input /path/to/observation.npz --task 'the matching captured instruction' \
   --steps 5 --seed 195 --warmup 5 --repeats 13 \
   --precision int4 --quant-scope dit --integer-tactic 1 \
@@ -48,7 +47,7 @@ python benchmarks/inference/run.py \
   --output-dir runs/optimization/cosmos-libero/int4-001 --profile
 ```
 
-Use `--precision int8` for W8A8. RoboCasa requires a separate process, `--case cosmos_robocasa`, its resources and three-camera observation. The case selects H16 or H32.
+Use `--precision int8` for W8A8. RoboCasa uses `./repro policy cosmos_robocasa`, its resources and three-camera observation. The case selects H16 or H32.
 
 The command measures three configurations: original BF16, BF16 with the shared optimizations, and the integer candidate. To compare VAE switches on/off in the same loaded model, use `--variants` and `--ablate-shared`; the benchmark adds a BF16 reference for each shared configuration. More input, seed and rendering options are in the [benchmark guide](../benchmarks/inference/README.md).
 
@@ -56,14 +55,14 @@ Case launchers accept the same runtime, precision, scope, tactic and `--enable` 
 
 ## Shared VAE implementation
 
-[cosmos_prefix.py](../src/robotics_bench/optimizations/cosmos_prefix.py) shares the encoder gate and request lifecycle across these contracts:
+[prefix.py](../src/robotics_bench/optimizations/cosmos/prefix.py) shares the encoder gate and request lifecycle across these contracts:
 
 | Case | Raw / latent frames | Conditioning frames | Encoder frames executed | Action horizon |
 | --- | --- | --- | --- | --- |
 | LIBERO | 33 / 9 | 4 | 17, with the native 16-frame window | 16 |
 | RoboCasa | 41 / 11 | 5 | 17, with the native 16-frame window | 32 |
 
-The adapter preserves raw input, full latent projection, normalization, noise/DiT dimensions, RNG and per-request cache clearing; each denoise checks the conditioning mask. Both cases also share the [pointwise adapter](../src/robotics_bench/optimizations/cosmos_pointwise.py) and [kernel](../src/robotics_kernels/common/vae.py).
+The adapter preserves raw input, full latent projection, normalization, noise/DiT dimensions, RNG and per-request cache clearing; each denoise checks the conditioning mask. Both cases also share the [pointwise adapter](../src/robotics_bench/optimizations/cosmos/pointwise.py) and [kernel](../src/robotics_bench/optimizations/cosmos/kernels.py).
 
 Prefix cropping serves action output and omits the auxiliary `orig_clean_latent_frames` suffix. Leave the prefix switch off for planning/future-image consumers. Direct VAE calls outside engine action requests retain native encoding; rollout video is independent.
 

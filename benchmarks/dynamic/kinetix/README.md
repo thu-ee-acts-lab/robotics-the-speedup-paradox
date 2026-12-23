@@ -4,6 +4,8 @@
 
 只测时延时，使用本 case 的 [profile_latency.py](profile_latency.py)。[免权重计时指南](../../inference/latency.md)列出输入、命令和结果格式。
 
+<a id="delay-mapping"></a>
+
 ## 粗/细粒度控制协议切换（`--mapping`）
 
 协议核心实现位于 [protocol.py](../../../src/robotics_bench/dynamic/kinetix/protocol.py)，通过 `--mapping {coarse,fine}` 直接切换：
@@ -13,11 +15,14 @@
 
 ## 运行
 
-在激活 KINETIX JAX Python 环境（Python 3.11+）后，通过纯命令行运行：
+[Runtime setup](../../../environments/README.md) · [Reproduction guide](../../../docs/reproduce.md)
 
 ```bash
-bash benchmarks/dynamic/kinetix/run.sh \
-  --policy-dir /path/to/kinetix_policies \
+./repro doctor kinetix
+```
+
+```bash
+./repro run kinetix \
   --levels car_launch \
   --sampling-steps 1,2,3,4,5 \
   --latencies-ms 0,20,40 \

@@ -3,8 +3,8 @@
 从仓库根目录运行，无模型、GPU 或第三方运行依赖：
 
 ```bash
-python tools/compare_speedups.py --input examples/speedups/synthetic.json
-python tools/compare_speedups.py --input examples/speedups/synthetic.json --markdown
+./repro python core tools/compare_speedups.py --input examples/speedups/synthetic.json
+./repro python core tools/compare_speedups.py --input examples/speedups/synthetic.json --markdown
 ```
 
 默认stdout输出JSON，可显式加 `--json`；`--markdown` 输出表格。成功退出0，错误写stderr并退出2。样例均为synthetic，工具独立于manifest/trace v1。

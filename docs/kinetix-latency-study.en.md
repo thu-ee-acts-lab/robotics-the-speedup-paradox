@@ -4,7 +4,9 @@
 
 How many sampling steps should you use on a different GPU? This tutorial follows [paper §4.5, Predictive TISED](https://arxiv.org/html/2606.28529v3#S4.SS5): measure policy quality, the effect of delay and hardware inference time, use them to predict the best sampling count for each platform, then run experiments to check those predictions.
 
-Start with one task, follow the steps below, then add tasks or episodes. Set up the JAX environment and RTC checkpoint before starting.
+Set up the JAX environment and RTC checkpoints for Grasp, Half-cheetah and Walker. Each condition uses the same **1,024 paired seeds (0–1023)** and the `fine` delay mapping from §4.5 by default.
+
+The [study recipe](../configs/studies/predictive_tised.yaml) specifies the tasks, seeds and both calibration grids. Run `./repro study plan predictive_tised` to inspect the default delays and episode counts. Use the [combined workflow](reproduce.md#predictor) for a single command or follow the individual phases below.
 
 ## How the predictor works
 
@@ -39,13 +41,20 @@ flowchart LR
 
 The commands below run the predictor provided in this repository. See [the implementation](../benchmarks/dynamic/kinetix/studies/analyze_latency_study.py) if you want to inspect the fitting methods.
 
-This workflow uses [PCHIP interpolation and Hill or constant delay fits](../benchmarks/dynamic/kinetix/studies/fitting.py), with a lookup table for coarse delays. The default study uses four tasks and 512 paired seeds per cell. Figure 6 uses three tasks, 1,024 seeds per cell and different response families.
+The [fitter](../benchmarks/dynamic/kinetix/studies/fitting.py) uses fixed response families and binomial maximum likelihood on the calibration counts. It fits zero-delay quality first, then holds the fitted `G(5)` fixed at zero delay in fine mode so that `H(0)=1`.
+
+| Task | Zero-delay quality G | Fine delay response H |
+| --- | --- | --- |
+| Grasp | Constant estimated from pooled counts across all five steps | Decreasing logistic with a fitted floor |
+| Half-cheetah and Walker | Three-parameter logistic on normalized Ada latency | Linear |
+
+Coarse mode looks up the effective control interval and normalizes by observed zero-delay success. For the earlier four-task study, set `--levels` in Step 2 and `--tasks` in Step 3 to `catapult,trampoline,mjc_half_cheetah,mjc_walker`. Catapult and Trampoline also use logistic quality and linear delay. Existing frozen studies retain their predictions. Use a new directory for a new fit.
 
 The [record reader](../benchmarks/dynamic/kinetix/studies/records.py) accepts nested `options` and older flat run manifests. It maps `flow_steps` to `sampling_steps` and `inference_calls` to `chunk_count` when reading older trials. Hardware CSV files also accept `flow_steps`. Re-plan older studies with the original quality trials to use the new execution IDs. Reuse checks checkpoint paths, task settings, effective delays and seed coverage.
 
 ## Timing and experiment conditions
 
-Both modes retain `physics_dt=1/60 s` and `frame_skip=2`: one control command takes 33.333 ms. The policy predicts eight commands and executes four before replanning. Fine mixes old/new actuator commands within the native physics slots; coarse uses nearest-even rounding to control periods. `native-blend` and `legacy-round` are compatibility aliases. See the [KINETIX delay protocol](../benchmarks/dynamic/kinetix/README.md#fine细粒度延迟) for the equations.
+Both modes retain `physics_dt=1/60 s` and `frame_skip=2`: one control command takes 33.333 ms. The policy predicts eight commands and executes four before replanning. Fine mixes old/new actuator commands within the native physics slots; coarse uses nearest-even rounding to control periods. `native-blend` and `legacy-round` are compatibility aliases. See the [KINETIX delay protocol](../benchmarks/dynamic/kinetix/README.md#delay-mapping) for the equations.
 
 Calibration fixes s=5. Fine uses nine delays from 0 to 66.667 ms in 8.333 ms increments; coarse uses 0, 33.333 and 66.667 ms. Old/new commands share control noise, the initial old queue contains zero actions, and collision, joint and terminal checks retain the native physics grid.
 
@@ -53,26 +62,11 @@ The default hardware input is the [four-profile latency CSV](data/kinetix-hardwa
 
 ## 1. Prepare runtime and analysis environments
 
-Use the interpreters and checkpoint directory from an existing successful KINETIX run. On a new machine, first complete [CPU/analysis and KINETIX setup](environment_setup.en.md), which creates `.local/kinetix.env`. From the repository root, load that file; its policy directory must contain `worlds_l_catapult.pkl` for this walkthrough.
+Complete the [KINETIX setup](environment_setup.en.md#kinetix-dynamic-case). Set `cases.kinetix.policy-dir` in `.local/repro.json` to the directory containing the three RTC checkpoints. The launcher selects the JAX worker and CPU analysis environments.
 
 ```bash
-source .local/kinetix.env
-export ROBOTICS_CPU_PYTHON="${ROBOTICS_CPU_PYTHON:-$PWD/.venv/bin/python}"
-export KINETIX_ANALYSIS_PYTHON="${KINETIX_ANALYSIS_PYTHON:-$PWD/.local/envs/analysis/bin/python}"
-"$KINETIX_ANALYSIS_PYTHON" -c 'import numpy, scipy, matplotlib; print("Analysis environment ready")'
-```
-
-The runtime environment handles JAX/Flax and GPU simulation. The analysis environment handles NumPy, SciPy and Matplotlib. The orchestrator uses the Python standard library. Keep each virtual environment's `bin/python` path so its dependencies remain selected.
-
-Declare a fixed task/seed set and new output directories. `KINETIX_GPU=0` is an example; select an idle GPU on your machine:
-
-```bash
-export KINETIX_TASKS=catapult
-export KINETIX_EPISODES=32
-export KINETIX_START_SEED=0
-export KINETIX_GPU=0
-export KINETIX_QUALITY=runs/dynamic/kinetix/predictor_pilot_quality_001
-export KINETIX_STUDY=runs/dynamic/kinetix/predictor_pilot_001
+./repro setup kinetix
+./repro doctor kinetix
 ```
 
 ## 2. Measure zero-delay quality G(s)
@@ -80,66 +74,54 @@ export KINETIX_STUDY=runs/dynamic/kinetix/predictor_pilot_001
 Print the level and delay plan before starting JAX or the simulator.
 
 ```bash
-"$ROBOTICS_KINETIX_PYTHON" benchmarks/dynamic/kinetix/run.py \
-  --policy-dir "$ROBOTICS_KINETIX_POLICY_DIR" \
-  --levels catapult --sampling-steps 1,2,3,4,5 --latencies-ms 0 \
-  --mapping fine --episodes "$KINETIX_EPISODES" \
-  --seed "$KINETIX_START_SEED" \
-  --output-dir "$KINETIX_QUALITY/catapult" --dry-run
+./repro quality --levels grasp_easy,mjc_half_cheetah,mjc_walker \
+  --sampling-steps 1,2,3,4,5 --episodes 1024 --seed 0 --gpus 0 \
+  --output-dir runs/repro/quality --dry-run
 ```
 
 Then run the quality sweep. Each task gets a separate subdirectory containing the complete s=1–5 grid, matching the planner's expected layout:
 
 ```bash
-for task in ${KINETIX_TASKS//,/ }; do
-  "$ROBOTICS_KINETIX_PYTHON" benchmarks/dynamic/kinetix/run.py \
-    --policy-dir "$ROBOTICS_KINETIX_POLICY_DIR" \
-    --levels "$task" --sampling-steps 1,2,3,4,5 --latencies-ms 0 \
-    --mapping fine --episodes "$KINETIX_EPISODES" \
-    --seed "$KINETIX_START_SEED" --gpu "$KINETIX_GPU" \
-    --validate-native --output-dir "$KINETIX_QUALITY/$task"
-done
+./repro quality --levels grasp_easy,mjc_half_cheetah,mjc_walker \
+  --sampling-steps 1,2,3,4,5 --episodes 1024 --seed 0 --gpus 0 \
+  --output-dir runs/repro/quality
 ```
 
-Inspect `case-manifest.json`, `episodes.jsonl` and `summary.md` in each task directory. The example produces 5×32=160 quality episodes. Delay response is normalized by zero-delay s=5 success, so this anchor must be positive. If it is zero, check the checkpoint/task binding, establish a policy that can perform the task, and rebuild the quality baseline.
+The three tasks produce 3 × 5 × 1,024 = 15,360 zero-delay episodes. Inspect `case-manifest.json`, `episodes.jsonl` and `summary.md` for each task. If all trials at s=5 fail, check the checkpoint and task binding before calibrating delay.
 
 ## 3. Create a fixed study plan
 
 ```bash
-"$ROBOTICS_CPU_PYTHON" benchmarks/dynamic/kinetix/studies/latency_study.py plan \
-  --quality-run "$KINETIX_QUALITY" \
-  --policy-dir "$ROBOTICS_KINETIX_POLICY_DIR" \
-  --tasks "$KINETIX_TASKS" --episodes "$KINETIX_EPISODES" \
-  --start-seed "$KINETIX_START_SEED" --output-dir "$KINETIX_STUDY"
+./repro predictor plan --quality-run runs/repro/quality \
+  --tasks grasp_easy,mjc_half_cheetah,mjc_walker --episodes 1024 --start-seed 0 \
+  --output-dir runs/repro/predictor
 ```
 
 The command writes `study.json` and prints the planned work. Check the task settings and episode count before continuing. `status.json` appears when the next step starts.
 
+The default study covers 15,360 zero-delay episodes, 24,576 additional calibration episodes and 61,440 hardware-mapped validation episodes, totaling 101,376. Calibration reuses the zero-delay s=5 outcomes. Step 4 verification repeats are separate. Add `--include-coarse` to `plan` to run the optional coarse comparison. Existing plans keep their original modes and seed counts.
+
 ## 4. Verify zero-delay execution consistency
 
 ```bash
-"$ROBOTICS_CPU_PYTHON" benchmarks/dynamic/kinetix/studies/latency_study.py run \
-  --study-dir "$KINETIX_STUDY" --phase verification \
-  --python "$ROBOTICS_KINETIX_PYTHON" --gpus "$KINETIX_GPU"
+./repro predictor run --study-dir runs/repro/predictor --phase verification --gpus 0
 ```
 
-Verification repeats two existing seeds under both modes and s=1–5, checking native configuration, initialization and execution outcomes. After success, the verification phase in `status.json` is completed and the quality data can be used for calibration.
+Verification repeats two existing seeds at s=1–5 for each planned mode, checking native configuration, initialization and execution outcomes. After success, the verification phase in `status.json` is completed and the quality data can be used for calibration.
 
 ## 5. Calibrate delay response at s=5
 
 ```bash
-"$ROBOTICS_CPU_PYTHON" benchmarks/dynamic/kinetix/studies/latency_study.py run \
-  --study-dir "$KINETIX_STUDY" --phase calibration \
-  --python "$ROBOTICS_KINETIX_PYTHON" --gpus "$KINETIX_GPU"
+./repro predictor run --study-dir runs/repro/predictor --phase calibration --gpus 0
 ```
 
-This phase scans the fine/coarse delay grids above with the same seeds as the quality sweep. The zero-delay anchor reuses the quality data. Wait until calibration is completed before freezing; collecting all calibration cells first separates data-collection problems from fit diagnostics.
+This phase scans the planned delay grids with the same seeds as the quality sweep. The zero-delay anchor reuses the quality data. Wait until calibration is completed before freezing; collecting all calibration cells first separates data-collection problems from fit diagnostics.
 
 ## 6. Freeze predictions and inspect the recommended sampling count
 
 ```bash
-"$KINETIX_ANALYSIS_PYTHON" benchmarks/dynamic/kinetix/studies/analyze_latency_study.py freeze \
-  --study-dir "$KINETIX_STUDY"
+./repro python core benchmarks/dynamic/kinetix/studies/analyze_latency_study.py freeze \
+  --study-dir runs/repro/predictor
 ```
 
 Freezing writes `calibration/frozen-model.json`, `predictions.csv`, `cells.csv` and `report.md`. These contain the G/H models, predictions for every hardware condition, plotted curves and paths to the calibration ledgers. Hardware-mapped validation outcomes have not entered the fit.
@@ -147,10 +129,10 @@ Freezing writes `calibration/frozen-model.json`, `predictions.csv`, `cells.csv` 
 This read-only command joins the condition IDs in `predictions.csv` with the study plan and prints the recommended s for each task, mode and hardware profile:
 
 ```bash
-"$ROBOTICS_CPU_PYTHON" - <<'PY'
-import csv, json, os
+./repro python core - <<'PY'
+import csv, json
 from pathlib import Path
-root = Path(os.environ["KINETIX_STUDY"])
+root = Path("runs/repro/predictor")
 study = json.loads((root / "study.json").read_text())
 conditions = {c["id"]: c for c in study["conditions"]}
 groups = {}
@@ -172,9 +154,7 @@ Open `calibration/report.md` to inspect the fit, then use the command above to v
 ## 7. Evaluate hardware-mapped conditions
 
 ```bash
-"$ROBOTICS_CPU_PYTHON" benchmarks/dynamic/kinetix/studies/latency_study.py run \
-  --study-dir "$KINETIX_STUDY" --phase validation \
-  --python "$ROBOTICS_KINETIX_PYTHON" --gpus "$KINETIX_GPU"
+./repro predictor run --study-dir runs/repro/predictor --phase validation --gpus 0
 ```
 
 This step runs the simulator with each hardware delay from the CSV and records the results for comparison with the saved predictions.
@@ -184,8 +164,8 @@ Validation tries new combinations of sampling steps and delays with the same ran
 ## 8. Generate the report and read the four-panel figure
 
 ```bash
-"$KINETIX_ANALYSIS_PYTHON" benchmarks/dynamic/kinetix/studies/analyze_latency_study.py report \
-  --study-dir "$KINETIX_STUDY" --plots
+./repro python core benchmarks/dynamic/kinetix/studies/analyze_latency_study.py report \
+  --study-dir runs/repro/predictor --plots
 ```
 
 Start with `analysis/report.md`, then open each task/mode's `*-four-panel.png` or PDF:
@@ -209,7 +189,7 @@ Start with `analysis/report.md`, then open each task/mode's `*-four-panel.png` o
 
 ## Scale up or supply your own hardware measurements
 
-To add tasks or episodes, change `KINETIX_TASKS` and `KINETIX_EPISODES` in Step 1, choose new output directories, and start again from Step 2. Use the same variables for quality collection and `plan`.
+To change the task list or seed count, update both `quality` and `predictor plan` and use fresh output directories. Match `--levels` with `--tasks` and use the same `--episodes` and starting seed.
 
 Pass your CSV through the planner's `--hardware-profiles /path/to/profiles.csv`. It reads `profile_id,sampling_steps,latency_ms` and requires all four profile IDs above, each with s=1–5; additional provenance columns can be retained. Latencies are in milliseconds. Re-plan after changing the archive so the hardware input becomes part of the fixed provenance.
 
@@ -224,7 +204,7 @@ Pass your CSV through the planner's `--hardware-profiles /path/to/profiles.csv`.
 | `analysis/` | Error, selection, success-rate, figure and provenance outputs |
 
 ```bash
-"$ROBOTICS_CPU_PYTHON" benchmarks/dynamic/kinetix/studies/latency_study.py status --study-dir "$KINETIX_STUDY"
+./repro predictor status --study-dir runs/repro/predictor
 ```
 
 After interruption, repeat the same `run --phase ...` command. Completed jobs are skipped. An unfinished job restarts in a new attempt directory, keeping its previous files. To reuse matching jobs from another study, add `--reuse-study /path/to/previous-study` and keep that directory available.
@@ -232,10 +212,7 @@ After interruption, repeat the same `run --phase ...` command. Completed jobs ar
 Once familiar with the individual phases, let the controller run verification, calibration, freeze, validation and reporting in order:
 
 ```bash
-"$ROBOTICS_CPU_PYTHON" benchmarks/dynamic/kinetix/studies/latency_study.py finish \
-  --study-dir "$KINETIX_STUDY" \
-  --python "$ROBOTICS_KINETIX_PYTHON" \
-  --analysis-python "$KINETIX_ANALYSIS_PYTHON" --gpus "$KINETIX_GPU"
+./repro predictor finish --study-dir runs/repro/predictor --gpus 0
 ```
 
 `--gpus 0,1,2` assigns multiple idle GPUs. Each worker uses 16 CPU cores by default; adjust with `--cpus-per-worker`. The controller waits for the specified GPUs to become idle; use tmux for long runs. Each job retains single-environment stepping. Logs, models, figures and reports stay in ignored `runs/` directories; stable code and operating guides are tracked by Git.

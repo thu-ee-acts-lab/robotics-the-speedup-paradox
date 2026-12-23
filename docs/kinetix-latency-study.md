@@ -4,7 +4,9 @@
 
 这份教程回答一个问题：换一张 GPU 后，应该用多少个采样步？按照论文 [§4.5 Predictive TISED](https://arxiv.org/html/2606.28529v3#S4.SS5) 的方法，我们先测量策略质量、延迟带来的影响和硬件推理时间，再预测每个平台上表现最好的采样步数，最后运行实验检查预测。
 
-先用一个任务跑通下面的步骤，再增加任务或回合数。开始前需要配置好 JAX 环境和 RTC 模型权重。
+准备好 JAX 环境和 RTC 权重后，按下文运行 Grasp、Half-cheetah、Walker。每个条件使用相同的 **1,024 个配对 seed（0–1023）**，默认按论文 §4.5 使用 `fine` 延迟映射。
+
+[实验配方](../configs/studies/predictive_tised.yaml)统一定义任务、配对种子和两组校准网格。执行 `./repro study plan predictive_tised` 查看各阶段的延迟与回合数。可按[复现手册](reproduce.md#predictor)一次运行，也可按下文分阶段执行。
 
 ## 预测器如何工作
 
@@ -39,13 +41,20 @@ flowchart LR
 
 下面通过现有命令运行预测器。想了解拟合方法，可以查看[实现代码](../benchmarks/dynamic/kinetix/studies/analyze_latency_study.py)。
 
-仓内采用 [PCHIP 质量插值与 Hill 或常数延迟拟合](../benchmarks/dynamic/kinetix/studies/fitting.py)，coarse 模式按控制周期查表。默认四任务各用 512 个配对 seed。论文图 6 使用三任务、每条件 1024 个 seed 和另一组拟合函数。
+[拟合程序](../benchmarks/dynamic/kinetix/studies/fitting.py)按任务固定曲线类型，用成功次数和回合数做二项最大似然估计。先拟合零延迟质量，再把拟合得到的 `G(5)` 固定为 fine 延迟曲线的零点，保证 `H(0)=1`。
+
+| 任务 | 零延迟质量 G | fine 延迟响应 H |
+| --- | --- | --- |
+| Grasp | 合并五档成功次数估计常数 | 带下限的递减 Logistic |
+| Half-cheetah、Walker | 在 Ada 归一化时延上拟合三参数 Logistic | 线性 |
+
+`coarse` 按控制周期查表，以实测零延迟成功率归一化。要沿用原四任务研究，将第 2 步的 `--levels` 和第 3 步的 `--tasks` 改为 `catapult,trampoline,mjc_half_cheetah,mjc_walker`。Catapult 和 Trampoline 同样采用 Logistic 质量曲线与线性延迟响应。已冻结的研究沿用原预测，新配置请使用新的输出目录。
 
 [记录读取模块](../benchmarks/dynamic/kinetix/studies/records.py) 支持当前的嵌套 `options` 和旧版平铺清单。旧回合的 `flow_steps` 和 `inference_calls` 读入时映射为 `sampling_steps` 和 `chunk_count`。硬件 CSV 也接受旧列名 `flow_steps`。新版研究计划使用可读编号，旧实验可复用零延迟回合，需重新生成计划。复用按 checkpoint 路径、任务设置、实际延迟和 seed 覆盖核对。
 
 ## 时间与实验条件
 
-两种模式都保持 `physics_dt=1/60 s`、`frame_skip=2`，每条控制指令33.333 ms；预测8条动作、执行4条后刷新。fine按原生物理槽混合新旧执行器指令，coarse按控制周期nearest-even取整。`native-blend`、`legacy-round`分别是兼容别名。完整公式见 [KINETIX延迟模式](../benchmarks/dynamic/kinetix/README.md#fine细粒度延迟)。
+两种模式都保持 `physics_dt=1/60 s`、`frame_skip=2`，每条控制指令33.333 ms；预测8条动作、执行4条后刷新。fine按原生物理槽混合新旧执行器指令，coarse按控制周期nearest-even取整。`native-blend`、`legacy-round`分别是兼容别名。完整公式见 [KINETIX延迟模式](../benchmarks/dynamic/kinetix/README.md#delay-mapping)。
 
 本工作流使用9个fine校准延迟：0～66.667 ms，间隔8.333 ms；coarse使用0、33.333和66.667 ms。固定s=5进行延迟校准。新旧指令共用控制噪声，初始旧队列为零动作，碰撞、关节求解和终止检查保留原生物理网格。
 
@@ -54,26 +63,11 @@ flowchart LR
 <a id="环境与输入"></a>
 ## 1. 准备运行与分析环境
 
-已有跑通的KINETIX实验时，沿用其解释器与checkpoint目录。新机器先完成[CPU/分析及KINETIX环境配置](environment_setup.md)，生成 `.local/kinetix.env`。在仓库根目录加载该文件，确认策略目录包含本教程使用的 `worlds_l_catapult.pkl`。
+按 [KINETIX 环境说明](environment_setup.md#kinetix动态实验环境)准备三个任务的 RTC 权重，在 `.local/repro.json` 填写 `cases.kinetix.policy-dir`。启动器分别选择 JAX 运行环境和 CPU 分析环境。
 
 ```bash
-source .local/kinetix.env
-export ROBOTICS_CPU_PYTHON="${ROBOTICS_CPU_PYTHON:-$PWD/.venv/bin/python}"
-export KINETIX_ANALYSIS_PYTHON="${KINETIX_ANALYSIS_PYTHON:-$PWD/.local/envs/analysis/bin/python}"
-"$KINETIX_ANALYSIS_PYTHON" -c 'import numpy, scipy, matplotlib; print("Analysis environment ready")'
-```
-
-运行环境负责JAX/Flax和GPU仿真；分析环境负责NumPy、SciPy与Matplotlib；编排器使用Python标准库。保持虚拟环境的 `bin/python` 路径，以便加载对应环境。
-
-为本次实验声明一个固定的任务、seed集合和新输出目录。`KINETIX_GPU=0` 是示例，请改为本机空闲GPU编号：
-
-```bash
-export KINETIX_TASKS=catapult
-export KINETIX_EPISODES=32
-export KINETIX_START_SEED=0
-export KINETIX_GPU=0
-export KINETIX_QUALITY=runs/dynamic/kinetix/predictor_pilot_quality_001
-export KINETIX_STUDY=runs/dynamic/kinetix/predictor_pilot_001
+./repro setup kinetix
+./repro doctor kinetix
 ```
 
 <a id="运行工作流"></a>
@@ -82,66 +76,54 @@ export KINETIX_STUDY=runs/dynamic/kinetix/predictor_pilot_001
 先打印任务、关卡和时延计划。预检阶段无需启动 JAX 或模拟器。
 
 ```bash
-"$ROBOTICS_KINETIX_PYTHON" benchmarks/dynamic/kinetix/run.py \
-  --policy-dir "$ROBOTICS_KINETIX_POLICY_DIR" \
-  --levels catapult --sampling-steps 1,2,3,4,5 --latencies-ms 0 \
-  --mapping fine --episodes "$KINETIX_EPISODES" \
-  --seed "$KINETIX_START_SEED" \
-  --output-dir "$KINETIX_QUALITY/catapult" --dry-run
+./repro quality --levels grasp_easy,mjc_half_cheetah,mjc_walker \
+  --sampling-steps 1,2,3,4,5 --episodes 1024 --seed 0 --gpus 0 \
+  --output-dir runs/repro/quality --dry-run
 ```
 
 随后执行质量扫描。每个任务独占一个子目录，保存完整s=1～5结果；这正是规划器读取的布局：
 
 ```bash
-for task in ${KINETIX_TASKS//,/ }; do
-  "$ROBOTICS_KINETIX_PYTHON" benchmarks/dynamic/kinetix/run.py \
-    --policy-dir "$ROBOTICS_KINETIX_POLICY_DIR" \
-    --levels "$task" --sampling-steps 1,2,3,4,5 --latencies-ms 0 \
-    --mapping fine --episodes "$KINETIX_EPISODES" \
-    --seed "$KINETIX_START_SEED" --gpu "$KINETIX_GPU" \
-    --validate-native --output-dir "$KINETIX_QUALITY/$task"
-done
+./repro quality --levels grasp_easy,mjc_half_cheetah,mjc_walker \
+  --sampling-steps 1,2,3,4,5 --episodes 1024 --seed 0 --gpus 0 \
+  --output-dir runs/repro/quality
 ```
 
-检查每个任务目录中的 `case-manifest.json`、`episodes.jsonl` 和 `summary.md`。本例产生5×32=160个质量回合。延迟响应用s=5零延迟成功率作分母，因此该锚点必须大于0；若为0，先检查checkpoint/任务绑定，再确定可用于该任务的policy并重新建立质量基线。
+三个任务共 3 × 5 × 1,024 = 15,360 个零延迟回合。检查每个任务目录中的 `case-manifest.json`、`episodes.jsonl` 和 `summary.md`。若 s=5 全部失败，先核对权重与任务绑定，再做延迟校准。
 
 ## 3. 生成固定实验计划
 
 ```bash
-"$ROBOTICS_CPU_PYTHON" benchmarks/dynamic/kinetix/studies/latency_study.py plan \
-  --quality-run "$KINETIX_QUALITY" \
-  --policy-dir "$ROBOTICS_KINETIX_POLICY_DIR" \
-  --tasks "$KINETIX_TASKS" --episodes "$KINETIX_EPISODES" \
-  --start-seed "$KINETIX_START_SEED" --output-dir "$KINETIX_STUDY"
+./repro predictor plan --quality-run runs/repro/quality \
+  --tasks grasp_easy,mjc_half_cheetah,mjc_walker --episodes 1024 --start-seed 0 \
+  --output-dir runs/repro/predictor
 ```
 
 命令会生成 `study.json`，并打印计划执行的任务和回合数。确认设置后再继续；下一步开始运行时才会生成 `status.json`。
 
+默认计划覆盖 15,360 个零延迟回合、24,576 个新增校准回合和 61,440 个硬件映射验证回合，共 101,376 个回合。校准复用 s=5 的零延迟结果，第 4 步的一致性复查另计。需要额外对比 `coarse` 时，在 `plan` 命令中加 `--include-coarse`。已有计划沿用创建时的模式和 seed 数。
+
 ## 4. 核对零延迟运行一致性
 
 ```bash
-"$ROBOTICS_CPU_PYTHON" benchmarks/dynamic/kinetix/studies/latency_study.py run \
-  --study-dir "$KINETIX_STUDY" --phase verification \
-  --python "$ROBOTICS_KINETIX_PYTHON" --gpus "$KINETIX_GPU"
+./repro predictor run --study-dir runs/repro/predictor --phase verification --gpus 0
 ```
 
-该阶段在两种延迟模式、s=1～5上复查两个已有seed，核对原生配置、初态和执行结果。通过后，`status.json` 中verification阶段标为completed，质量数据可以用于后续校准。
+该阶段在计划选定的延迟模式下，对 s=1～5 各复查两个已有 seed，核对原生配置、初态和执行结果。通过后，`status.json` 中verification阶段标为completed，质量数据可以用于后续校准。
 
 ## 5. 固定s=5，校准延迟响应
 
 ```bash
-"$ROBOTICS_CPU_PYTHON" benchmarks/dynamic/kinetix/studies/latency_study.py run \
-  --study-dir "$KINETIX_STUDY" --phase calibration \
-  --python "$ROBOTICS_KINETIX_PYTHON" --gpus "$KINETIX_GPU"
+./repro predictor run --study-dir runs/repro/predictor --phase calibration --gpus 0
 ```
 
-这个阶段扫描上述fine/coarse延迟网格，保留与质量扫描相同的seed集合。零延迟锚点直接复用质量数据。等待calibration标为completed后执行冻结；先完成校准、再拟合，便于区分数据采集问题和模型拟合问题。
+这个阶段扫描计划中的延迟网格，保留与质量扫描相同的seed集合。零延迟锚点直接复用质量数据。等待calibration标为completed后执行冻结；先完成校准、再拟合，便于区分数据采集问题和模型拟合问题。
 
 ## 6. 冻结预测，先看推荐的采样步数
 
 ```bash
-"$KINETIX_ANALYSIS_PYTHON" benchmarks/dynamic/kinetix/studies/analyze_latency_study.py freeze \
-  --study-dir "$KINETIX_STUDY"
+./repro python core benchmarks/dynamic/kinetix/studies/analyze_latency_study.py freeze \
+  --study-dir runs/repro/predictor
 ```
 
 冻结会保存 `calibration/frozen-model.json`、`predictions.csv`、`cells.csv` 和 `report.md`。其中包含G/H模型、每个硬件条件的预测、绘图曲线以及校准数据的文件路径。此时尚未使用硬件映射验证结果。
@@ -149,10 +131,10 @@ done
 下面的只读命令把 `predictions.csv` 的条件编号与计划关联，显示每个任务、模式和硬件的推荐s：
 
 ```bash
-"$ROBOTICS_CPU_PYTHON" - <<'PY'
-import csv, json, os
+./repro python core - <<'PY'
+import csv, json
 from pathlib import Path
-root = Path(os.environ["KINETIX_STUDY"])
+root = Path("runs/repro/predictor")
 study = json.loads((root / "study.json").read_text())
 conditions = {c["id"]: c for c in study["conditions"]}
 groups = {}
@@ -174,9 +156,7 @@ PY
 ## 7. 运行硬件映射验证
 
 ```bash
-"$ROBOTICS_CPU_PYTHON" benchmarks/dynamic/kinetix/studies/latency_study.py run \
-  --study-dir "$KINETIX_STUDY" --phase validation \
-  --python "$ROBOTICS_KINETIX_PYTHON" --gpus "$KINETIX_GPU"
+./repro predictor run --study-dir runs/repro/predictor --phase validation --gpus 0
 ```
 
 这一步会按 CSV 中各硬件的延迟运行仿真，保存实际结果，稍后与已经保存的预测进行比较。
@@ -186,8 +166,8 @@ PY
 ## 8. 生成报告并解读四联图
 
 ```bash
-"$KINETIX_ANALYSIS_PYTHON" benchmarks/dynamic/kinetix/studies/analyze_latency_study.py report \
-  --study-dir "$KINETIX_STUDY" --plots
+./repro python core benchmarks/dynamic/kinetix/studies/analyze_latency_study.py report \
+  --study-dir runs/repro/predictor --plots
 ```
 
 先读 `analysis/report.md`，再看每个任务/模式的 `*-four-panel.png` 或PDF：
@@ -212,7 +192,7 @@ PY
 <a id="实验范围与任务选择"></a>
 ## 扩大规模与换用自己的硬件数据
 
-要增加任务或回合数，修改第1步的 `KINETIX_TASKS` 和 `KINETIX_EPISODES`，换一个输出目录，再从第2步开始运行。质量扫描与 `plan` 使用同一组变量。
+要调整任务或样本量，在 `quality` 与 `predictor plan` 中配对修改 `--levels` 和 `--tasks`，保持 `--episodes` 和起始 seed 相同，并使用新输出目录。
 
 自定义硬件档案通过plan的 `--hardware-profiles /path/to/profiles.csv` 指定。规划器读取 `profile_id,sampling_steps,latency_ms` 三列，并要求上述四个profile ID各包含s=1～5；额外来源列可保留。延迟单位为毫秒。更新档案后重新plan，使硬件数据进入固定来源记录。
 
@@ -228,7 +208,7 @@ PY
 | `analysis/` | 误差、选点、成功率、图表与来源记录 |
 
 ```bash
-"$ROBOTICS_CPU_PYTHON" benchmarks/dynamic/kinetix/studies/latency_study.py status --study-dir "$KINETIX_STUDY"
+./repro predictor status --study-dir runs/repro/predictor
 ```
 
 中断后，重新执行原来的 `run --phase ...` 命令即可。已完成的 job 会跳过，未完成的 job 会从头重跑，并把新结果放到新的 attempt 目录中，保留之前的文件。需要复用另一组实验时，加上 `--reuse-study /path/to/previous-study`，并保留那个目录。
@@ -236,10 +216,7 @@ PY
 熟悉分阶段操作后，可让控制器按顺序完成verification、calibration、freeze、validation和report：
 
 ```bash
-"$ROBOTICS_CPU_PYTHON" benchmarks/dynamic/kinetix/studies/latency_study.py finish \
-  --study-dir "$KINETIX_STUDY" \
-  --python "$ROBOTICS_KINETIX_PYTHON" \
-  --analysis-python "$KINETIX_ANALYSIS_PYTHON" --gpus "$KINETIX_GPU"
+./repro predictor finish --study-dir runs/repro/predictor --gpus 0
 ```
 
 `--gpus 0,1,2` 可分配多个空闲GPU，默认每个worker绑定16个CPU核，使用 `--cpus-per-worker` 调整。控制器等待指定GPU空闲后启动；长实验可在tmux中运行。每个job保持单环境步进。所有日志、模型、图表和报告保存在忽略的 `runs/`，稳定代码与操作文档由Git管理。

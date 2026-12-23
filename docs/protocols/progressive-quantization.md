@@ -45,7 +45,7 @@ seed、采样步数、设备和计时边界；加载、编译、打包权重、C
 在已有 Cosmos 环境和资源变量下运行，`--input`来自本仓观测捕获工具或明确声明的 fixture：
 
 ```bash
-python benchmarks/inference/run.py --case cosmos_libero \
+./repro policy cosmos_libero \
   --input /path/to/observation.npz --task 'the matching task instruction' \
   --gpu 0 --steps 5 --integer-tactic 1 --progressive-sweep \
   --enable modulation --enable gated_residual --enable cuda_graph \
@@ -64,12 +64,12 @@ Table5 采用 LIBERO 五步推理计时，附录静态 Cosmos 设置为一步。
 
 ```bash
 # 固定BF16 / 优化BF16 / INT8 / INT4
-python benchmarks/static/cosmos_libero/evaluate_pilot.py --gpu 0 \
+./repro pilot --gpu 0 \
   --suite libero_object --task-id 0 --initial-states 0 1 --steps 5 \
   --output-dir runs/optimization/cosmos/pilot-fixed-001
 
 # 在相同初态上比较渐进档位
-python benchmarks/static/cosmos_libero/evaluate_pilot.py --gpu 0 \
+./repro pilot --gpu 0 \
   --suite libero_object --task-id 0 --initial-states 0 1 --steps 5 \
   --tiers 0 1 3 7 10 --output-dir runs/optimization/cosmos/pilot-tiers-001
 ```

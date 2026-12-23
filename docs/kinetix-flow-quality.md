@@ -14,31 +14,29 @@
 | 控制 | 原生30 Hz，最多256条控制；首次原生终止即结束 |
 | 噪声 | 每控制步动作噪声标准差0.1 |
 | 时延 | 注入时延为0，host运行耗时不推进仿真 |
-| 配对 | 每格相同seed 0..127，共12×5×128=7680回合 |
+| 配对 | 默认三任务各格使用 seed 0..1023。下方历史全关卡示例使用 seed 0..127，共12×5×128=7680回合 |
 
 每个 seed 从任务初态开始，到首次成功、失败或预算耗尽时结束，成功标记取原生 `GoalR`／`returned_episode_solved`。环境、动作噪声和 policy 使用各自的随机流。总体步数中，失败回合按 256 步计入，成功回合用实际步数；运行异常单独报告。
 
 ## 参考来源与差异
 
 - [VLASH](https://github.com/mit-han-lab/vlash/tree/fa1e65c32b35109904de66e2404880a8bc1ed52b/benchmarks)固定[vlash-kinetix aab1c8e](https://github.com/Sakits/vlash-kinetix/tree/aab1c8e0f6b3ab5f7498d030dafd99707ace4d7f)。`num_flow_steps` 默认 5，评估默认 2048 样本并支持多 GPU 分片，统计首次回合；`step` 选择 checkpoint。
-- 本实验用原 RTC BC 权重、horizon=4、零延迟、噪声 0.1，扫描 s=1..5 及 128 个配对 seed；async 训练 checkpoint 是另一配置。
+- 下方历史实验用原 RTC BC 权重、horizon=4、零延迟、噪声 0.1，扫描 s=1..5 及 128 个配对 seed；async 训练 checkpoint 是另一配置。
 - 仓内 JAX FP32 结果与历史 Torch FP16、不同 RNG/批量组织的结果分别归档，质量曲线保留实际形状。
 
 ## 运行
 
-按[环境说明](../benchmarks/dynamic/kinetix/README.md)准备本地路径变量。下载不是运行入口的一部分。
+默认运行[论文预测器](kinetix-latency-study.md)的三个任务，每个条件 1,024 个配对 seed。下列命令显式指定历史 12 关、128 个 seed 的配置。按[环境说明](../benchmarks/dynamic/kinetix/README.md)填写 `.local/repro.json`。下载不是运行入口的一部分。
 
 ```bash
-source .local/kinetix.env
-
 # Preflight only; no simulation is started.
-"$ROBOTICS_KINETIX_PYTHON" -B benchmarks/dynamic/kinetix/studies/flow_quality.py \
-  --policy-dir "$ROBOTICS_KINETIX_POLICY_DIR" --gpus 1,2,3 \
+./repro quality \
+  --gpus 1,2,3 --levels all --episodes 128 \
   --output-dir runs/dynamic/kinetix/flow-quality-001 --dry-run
 
 # Use currently idle GPUs. One persistent process evaluates all s/seeds of a task.
-"$ROBOTICS_KINETIX_PYTHON" -B benchmarks/dynamic/kinetix/studies/flow_quality.py \
-  --policy-dir "$ROBOTICS_KINETIX_POLICY_DIR" --gpus 1,2,3 \
+./repro quality \
+  --gpus 1,2,3 --levels all --episodes 128 \
   --output-dir runs/dynamic/kinetix/flow-quality-001
 ```
 
@@ -58,7 +56,7 @@ source .local/kinetix.env
 ## 分析与绘图
 
 ```bash
-"$ROBOTICS_KINETIX_PYTHON" -B benchmarks/dynamic/kinetix/studies/analyze_flow_quality.py \
+./repro python core benchmarks/dynamic/kinetix/studies/analyze_flow_quality.py \
   --input runs/dynamic/kinetix/flow-quality-001
 ```
 

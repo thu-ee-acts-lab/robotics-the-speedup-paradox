@@ -34,29 +34,21 @@
 
 按架构设置 `TORCH_CUDA_ARCH_LIST`（A100=`8.0`、RTX 3090=`8.6`、AGX Orin=`8.7`、RTX 4090 / 6000 Ada=`8.9`；Jetson AGX 请先执行 `sudo nvpmodel -m 0 && sudo jetson_clocks`）：
 
+Bind `python.inference` in [the launcher settings](../environments/README.md#additional-scripts) to the target device’s benchmark environment.
+
+Use the [three-protocol YAML](../configs/studies/cross_device_inference.yaml) to compare devices. Its `auto` setting requests INT8 and INT4 on Ampere and Ada, FP8 and FP4 on Blackwell. Inspect `resolved_precisions` and each result in `summary.json`. The archive below retains the original settings for each measurement.
+
 ```bash
-# 1. Cosmos 纯 DiT，LIBERO 使用 cosmos_dit_libero
-CC=8.7
-device=agx-orin
-TORCH_CUDA_ARCH_LIST="$CC" MAX_JOBS=4 PYTHONPATH=src python benchmarks/inference/bench_synthetic.py \
-  --model cosmos_dit_robocasa --gpu 0 --tactics 0 1 --tiers 3 6 8 \
-  --warmup 3 --repeats 10 --output-dir runs/hw-bench/"$device"-cosmos-dit-robocasa
-
-# 2. PI0.5，旧版 DynamicVLA 预设使用 dynamicvla
-TORCH_CUDA_ARCH_LIST="$CC" MAX_JOBS=4 PYTHONPATH=src python benchmarks/inference/bench_synthetic.py \
-  --model pi05 --gpu 0 --tactics 0 --warmup 3 --repeats 10 \
-  --output-dir runs/hw-bench/"$device"-pi05
-
-# 3. Ψ₀（36-D 用 psi0，78-D SONIC 用 psi0_sonic）
-TORCH_CUDA_ARCH_LIST="$CC" MAX_JOBS=4 PYTHONPATH=src python benchmarks/inference/bench_synthetic.py \
-  --model psi0 --gpu 0 --tactics 2 --warmup 3 --repeats 10 --profile \
-  --output-dir runs/hw-bench/"$device"-psi0
-
-# 4. πR²（完整 1V+1D 用 pir2，缓存 VLM 稳态 DiT 控制拍用 pir2_dit_hit）
-TORCH_CUDA_ARCH_LIST="$CC" MAX_JOBS=4 PYTHONPATH=src python benchmarks/inference/bench_synthetic.py \
-  --model pir2 --gpu 0 --tactics 2 --warmup 3 --repeats 10 --profile \
-  --output-dir runs/hw-bench/"$device"-pir2
+./repro study plan cross_device_inference
 ```
+
+```bash
+TORCH_CUDA_ARCH_LIST=8.7 MAX_JOBS=4 \
+./repro study run cross_device_inference --select model=cosmos_dit_robocasa \
+  --profile-id agx_orin --gpu 0
+```
+
+Replace the model name with `pi05`, `psi0`, `pir2` or another key listed in the plan. Use one label per device and power setting.
 
 ### 2.2 Blackwell / Jetson AGX Thor (`SM10.0–11.0`，FP8 E4M3 / MXFP8 / NVFP4 W4A4)
 
@@ -68,26 +60,32 @@ export PATH=$CUDA_HOME/bin:$PATH
 export TRITON_PTXAS_PATH=$CUDA_HOME/bin/ptxas
 export TRITON_PTXAS_BLACKWELL_PATH=$CUDA_HOME/bin/ptxas
 
-python tools/build_blackwell.py --backend core \
+./repro python inference tools/build_blackwell.py --backend core \
   --cutlass-root /path/to/cutlass4x --arch 11.0a
+```
 
-# 运行默认 FP8 (cutlass_e4m3) + NVFP4 (W4A4) 全协议基准与算子 profile
-PYTHONPATH=src python benchmarks/inference/bench_synthetic.py \
-  --model psi0 --protocols original lossless lossy --precisions fp8 fp4 \
-  --warmup 3 --repeats 10 --profile --output-dir runs/hw-bench/thor-psi0
+The Ψ₀ and πR² presets enable operator profiling. Run each on the prepared device.
 
-# πR²（完整 1V+1D 与 DiT Cache-HIT）
-PYTHONPATH=src python benchmarks/inference/bench_synthetic.py \
-  --model pir2 --protocols original lossless lossy --precisions fp8 fp4 \
-  --warmup 3 --repeats 10 --profile --output-dir runs/hw-bench/thor-pir2
-PYTHONPATH=src python benchmarks/inference/bench_synthetic.py \
-  --model pir2_dit_hit --protocols original lossless lossy --precisions fp8 fp4 \
-  --warmup 3 --repeats 10 --profile --output-dir runs/hw-bench/thor-pir2-dit-hit
+```bash
+./repro study run cross_device_inference --select model=psi0 \
+  --profile-id thor --gpu 0
+```
 
-# 可选：开启单遍 MXFP8 prefill（M >= 128 自动走 block-32 MXFP8，对大 M 如 Cosmos DiT 收益显著）
-ROBOTICS_FP8_PREFILL_MXFP8_ROLES=all PYTHONPATH=src python benchmarks/inference/bench_synthetic.py \
-  --model cosmos_dit_robocasa --protocols lossy --precisions fp8 \
-  --warmup 3 --repeats 10 --profile --output-dir runs/hw-bench/thor-cosmos-dit-robocasa-mxfp8
+```bash
+./repro study run cross_device_inference --select model=pir2 \
+  --profile-id thor --gpu 0
+```
+
+```bash
+./repro study report cross_device_inference --profile-id thor
+```
+
+For the optional MXFP8 prefill experiment, copy the recipe to `.local/mxfp8.yaml`. Set `fixed.protocols` to `[lossy]`, `fixed.precisions` to `[fp8]` and `models.cosmos_dit_robocasa.profile` to `true`.
+
+```bash
+ROBOTICS_FP8_PREFILL_MXFP8_ROLES=all \
+./repro study run .local/mxfp8.yaml --select model=cosmos_dit_robocasa \
+  --profile-id thor --gpu 0
 ```
 
 ---
@@ -120,6 +118,8 @@ ROBOTICS_FP8_PREFILL_MXFP8_ROLES=all PYTHONPATH=src python benchmarks/inference/
 | **RTX 6000 Ada** (`SM8.9`, 142 SMs) | `INT8/INT4` (`t0`), torch 2.7.1+cu126, 2026-12-03 *(注1)* | 356.35 | 115.90 (3.075×) | 95.34 (3.738× / 1.216×) | 98.87 (3.604× / 1.172×) | **86.57 (4.116× / 1.339×)** | — *(注3)* |
 | **Jetson AGX Thor** (`SM11.0`, 20 SMs) | `FP8 (e4m3 / +mxfp8)` & `NVFP4`, MAXN, 2026-12-04 | 232.15 | 159.56 (1.455×) | e4m3: 149.29 (1.069×)<br>mxfp8: 142.94 (1.116×) | e4m3: 134.40 (1.187×)<br>**mxfp8: 127.79 (1.817× / 1.249×)** | 136.76 (1.697× / 1.167×) | **113.80 (2.040× / 1.402×)** |
 | **Jetson AGX Orin** (`SM8.7`, 16 SMs) | `INT8/INT4` (`t0`), MAXN 1300.5MHz, torch 2.8.0+cu126, 2026-12-04 | 896.66 | 435.27 (2.060×) | 321.19 (2.792× / 1.355×) | **303.59 (2.954× / 1.434×)** | **267.34 (3.354× / 1.628×)** | — *(注3)* |
+
+<a id="psi0-results"></a>
 
 ### 3.4 Ψ₀（Qwen3-VL-2B + 6L 双流 Flow-Matching Action DiT，`308` patches / `110` text tokens / `chunk=30` / `10 steps`）
 

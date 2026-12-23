@@ -18,17 +18,17 @@
 
 ```bash
 # 仅查看离线下载计划（纯标准库，不联网、不写文件）
-python tools/prepare_resources.py --case cosmos_libero --dry-run
-python tools/prepare_resources.py --case pi05_libero --dry-run
+./repro prepare --case cosmos_libero --dry-run
+./repro prepare --case pi05_libero --dry-run
 
 # 安装下载依赖
-python -m pip install -r tools/requirements-download.txt
+./repro setup
 
 # 下载模型与默认资产（输出结果中的 cli_flags 可直接传给对应 benchmarks/static/<case>/run.sh）
-python tools/prepare_resources.py --case cosmos_libero --root /data/robotics
+./repro prepare --case cosmos_libero --root /data/robotics
 
 # 复用已有本地目录（离线校验，不联网）
-python tools/prepare_resources.py --case cosmos_libero \
+./repro prepare --case cosmos_libero \
   --reuse policy=/path/to/Cosmos-Policy-LIBERO-Predict2-2B \
   --reuse vae=/path/to/Cosmos-Predict2-2B-Video2World \
   --reuse libero-assets="$HOME/.cache/libero/assets"

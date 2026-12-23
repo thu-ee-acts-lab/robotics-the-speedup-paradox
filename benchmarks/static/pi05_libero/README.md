@@ -6,13 +6,14 @@
 
 ## 运行
 
-在激活 π0.5/LIBERO 环境后，通过命令行传入资源路径：
+[Runtime setup](../../../environments/README.md) · [Reproduction guide](../../../docs/reproduce.md)
 
 ```bash
-bash benchmarks/static/pi05_libero/run.sh \
-  --sim-source /path/to/vlash \
-  --checkpoint /path/to/pi05_checkpoint \
-  --tokenizer /path/to/paligemma_tokenizer \
+./repro doctor pi05_libero
+```
+
+```bash
+./repro run pi05_libero \
   --suite libero_object \
   --episodes 1 \
   --gpu 0 \
